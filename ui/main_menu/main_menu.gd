@@ -193,6 +193,7 @@ func _set_status(msg: String, color: Color = UIThemeBuilder.ACCENT_GOLD) -> void
 
 
 func _on_solo_pressed() -> void:
+	AutoloadBridge.play_ui_click(get_tree())
 	var p_name: String = _get_clean_player_name()
 	_set_status("Đang khởi tạo Chơi Đơn và vào Căn cứ (Hideout)...", UIThemeBuilder.ACCENT_GREEN)
 	var ok: bool = AutoloadBridge.start_solo_session(get_tree(), is_hardcore_selected, p_name, selected_mask_color)
@@ -201,6 +202,7 @@ func _on_solo_pressed() -> void:
 
 
 func _on_host_pressed() -> void:
+	AutoloadBridge.play_ui_click(get_tree())
 	var port: int = _parse_port()
 	var p_name: String = _get_clean_player_name()
 	_set_status("Đang mở Phòng Co-op (Cổng %d, tối đa 4 người)..." % port, UIThemeBuilder.ACCENT_GOLD)
@@ -210,6 +212,7 @@ func _on_host_pressed() -> void:
 
 
 func _on_join_pressed() -> void:
+	AutoloadBridge.play_ui_click(get_tree())
 	var ip: String = ip_edit.text.strip_edges()
 	if ip.is_empty():
 		ip = "127.0.0.1"
@@ -234,4 +237,4 @@ func _on_connection_failed_reason(reason: String = "") -> void:
 
 
 func _on_quit_pressed() -> void:
-	get_tree().quit()
+	AutoloadBridge.safe_quit_game(get_tree())

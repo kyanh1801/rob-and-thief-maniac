@@ -238,10 +238,10 @@ text = "CẨM NANG ĐI TRỘM NHANH:"
 layout_mode = 2
 theme_override_colors/font_color = Color(0.84, 0.89, 0.96, 1)
 theme_override_font_sizes/font_size = 13
-text = "• [WASD] Di chuyển | [Shift] Chạy | [Ctrl] Ngồi rón rén | [1..0] Chọn ô Hotbar
-• [E] Nhặt đồ / Gạt cần bán đồ / Rút lui sớm ở Xe Tải | [G] Thả / Ném đồ
-• [F] Cạy khóa / Trói dây rút / Cắt kính | [Q] Ping đánh dấu xuyên tường 5s
-• [T] Giữ nói Bộ đàm | [V] Đổi góc nhìn khi lái xe / bò lết | Thì thầm vào Mic kẻo lộ!"
+text = "• [WASD] Di chuyển | [Shift] Chạy | [Ctrl] Ngồi chui cửa sổ | [R] Nạp đạn
+• [E] Nhặt / Gạt cần bán / Rút lui sớm / Giấu xác | [G] Ném đồ | [ESC] Tạm dừng
+• [F] Cạy khóa / Trói dây rút / Cắt kính | [Q] Ping đỏ 5s | [M] Tắt/Bật Mic
+• [T] Giữ nói Bộ đàm | [V] Đổi góc nhìn khi lái xe / bò lết"
 autowrap_mode = 3
 
 [node name="FooterRow" type="HBoxContainer" parent="CenterContainer/MainCard/RootVBox"]

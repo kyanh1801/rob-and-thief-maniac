@@ -13,13 +13,17 @@ static func spawn_players_if_live_session(
 	if tree == null:
 		return spawned
 
-	# In automated SceneTree headless unit tests where scenes are mounted ad-hoc on root
-	# (current_scene == null in headless display), skip auto-spawning players unless requested.
-	var is_headless_adhoc: bool = (
+	var nm: Node = tree.root.get_node_or_null("NetworkManager") if tree.root != null else null
+	var is_online: bool = (nm != null and "is_online_multiplayer" in nm and bool(nm.get("is_online_multiplayer")))
+
+	# Always spawn players in real windowed play, scene-tree transitions, OR online ENet Co-op!
+	# Only skip when offline unit tests mount a map ad-hoc onto root in headless SceneTree mode.
+	var is_offline_headless_adhoc: bool = (
 		DisplayServer.get_name() == "headless"
 		and tree.current_scene == null
+		and not is_online
 	)
-	if is_headless_adhoc:
+	if is_offline_headless_adhoc:
 		return spawned
 
 	return spawn_players_now(map_root, spawn_positions)
@@ -46,18 +50,37 @@ static func spawn_players_now(
 	var tree: SceneTree = map_root.get_tree()
 	var peers: Array[int] = [1]
 	var nm: Node = tree.root.get_node_or_null("NetworkManager") if (tree != null and tree.root != null) else null
-	if nm != null and "connected_peers" in nm:
-		var raw_peers: Variant = nm.get("connected_peers")
-		if typeof(raw_peers) == TYPE_ARRAY and (raw_peers as Array).size() > 0:
-			peers.clear()
-			for p_entry: Variant in (raw_peers as Array):
-				peers.append(int(p_entry))
+	if nm != null:
+		if nm.has_method("get_connected_peers"):
+			var cp: Variant = nm.call("get_connected_peers")
+			if typeof(cp) == TYPE_ARRAY and (cp as Array).size() > 0:
+				peers.clear()
+				for p_entry: Variant in (cp as Array):
+					peers.append(int(p_entry))
+		elif "connected_peers" in nm:
+			var raw_peers: Variant = nm.get("connected_peers")
+			if typeof(raw_peers) == TYPE_ARRAY and (raw_peers as Array).size() > 0:
+				peers.clear()
+				for p_entry2: Variant in (raw_peers as Array):
+					peers.append(int(p_entry2))
+
+	# Despawn disconnected peers cleanly
+	for existing_child: Node in players_holder.get_children():
+		if existing_child.name.begins_with("Player_"):
+			var suffix: String = existing_child.name.trim_prefix("Player_")
+			if suffix.is_valid_int() and not peers.has(suffix.to_int()):
+				existing_child.queue_free()
 
 	for idx: int in range(peers.size()):
 		var pid: int = peers[idx]
 		var existing_name: String = "Player_%d" % pid
-		if players_holder.get_node_or_null(existing_name) != null:
+		var existing_node: Node3D = players_holder.get_node_or_null(existing_name) as Node3D
+		if existing_node != null:
+			if nm != null and nm.has_method("get_player_mask_color") and existing_node.has_method("set_mask_color"):
+				existing_node.call("set_mask_color", nm.call("get_player_mask_color", pid))
+			spawned.append(existing_node)
 			continue
+
 		var ply: Node3D = player_ps.instantiate() as Node3D
 		if ply == null:
 			continue
@@ -73,35 +96,13 @@ static func spawn_players_now(
 		spawned.append(ply)
 
 	if DisplayServer.get_name() != "headless":
-		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+		var term: Node = tree.get_first_node_in_group("hideout_terminals_ui") if tree != null else null
+		var pause: Node = tree.get_first_node_in_group("pause_menu") if tree != null else null
+		var any_open: bool = (
+			(term != null and "is_open" in term and bool(term.get("is_open")))
+			or (pause != null and "is_open" in pause and bool(pause.get("is_open")))
+		)
+		if not any_open:
+			Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 
 	return spawned
-
-
-static func spawn_world_loot_item(
-	parent: Node3D,
-	node_name: String,
-	item_id: String,
-	local_pos: Vector3,
-	is_stolen: bool = true,
-	brought_pre_heist: bool = false
-) -> Node3D:
-	var item_path: String = "res://entities/items/world_item_3d.tscn"
-	if not ResourceLoader.exists(item_path):
-		return null
-	var ps: PackedScene = load(item_path) as PackedScene
-	if ps == null:
-		return null
-	var wi: Node3D = ps.instantiate() as Node3D
-	if wi == null:
-		return null
-	wi.name = node_name
-	parent.add_child(wi)
-	wi.position = local_pos
-	if wi.has_method("setup_from_item_id"):
-		wi.call("setup_from_item_id", item_id, brought_pre_heist, 1 if is_stolen else 0)
-	else:
-		wi.set("item_id", item_id)
-		wi.set("is_stolen_loot", is_stolen)
-		wi.set("brought_before_heist", brought_pre_heist)
-	return wi

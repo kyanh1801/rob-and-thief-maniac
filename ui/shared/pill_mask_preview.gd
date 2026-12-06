@@ -16,17 +16,17 @@ func _draw() -> void:
 	var w: float = size.x
 	var h: float = size.y
 	var cx: float = w * 0.5
-	var cy: float = h * 0.52
+	var cy: float = h * 0.50
+	var badge_r: float = minf(w, h) * 0.45
 
 	# Background badge
-	draw_circle(Vector2(cx, cy), minf(w, h) * 0.44, Color(0.08, 0.11, 0.17, 0.95))
-	draw_arc(Vector2(cx, cy), minf(w, h) * 0.44, 0.0, TAU, 32, Color(0.92, 0.95, 1.0, 0.85), 2.0)
+	draw_circle(Vector2(cx, cy), badge_r, Color(0.08, 0.11, 0.17, 0.96))
 
-	# Low-poly pill head + neck silhouette (thumb/pill shape)
-	var pill_w: float = minf(w, h) * 0.42
-	var pill_h: float = minf(w, h) * 0.62
-	var top_center: Vector2 = Vector2(cx, cy - pill_h * 0.22)
-	var bot_center: Vector2 = Vector2(cx, cy + pill_h * 0.24)
+	# Compact pill head + shoulders cleanly contained inside badge_r
+	var pill_w: float = minf(w, h) * 0.34
+	var pill_h: float = minf(w, h) * 0.48
+	var top_center: Vector2 = Vector2(cx, cy - pill_h * 0.20)
+	var bot_center: Vector2 = Vector2(cx, cy + pill_h * 0.20)
 
 	var shade_dark: Color = Color(
 		mask_color.r * 0.72,
@@ -34,35 +34,36 @@ func _draw() -> void:
 		mask_color.b * 0.72,
 		1.0
 	)
-	# Shoulders / collar base
+
+	# Shoulders tucked well inside badge_r (max dx = 0.62 * pill_w = 0.21*w, dy = +0.29*h -> r_dist = 0.36 < 0.45!)
 	var shoulder_pts: PackedVector2Array = PackedVector2Array([
-		Vector2(cx - pill_w * 0.85, cy + pill_h * 0.55),
-		Vector2(cx - pill_w * 0.52, cy + pill_h * 0.24),
-		Vector2(cx + pill_w * 0.52, cy + pill_h * 0.24),
-		Vector2(cx + pill_w * 0.85, cy + pill_h * 0.55),
+		Vector2(cx - pill_w * 0.68, cy + badge_r * 0.66),
+		Vector2(cx - pill_w * 0.48, cy + pill_h * 0.22),
+		Vector2(cx + pill_w * 0.48, cy + pill_h * 0.22),
+		Vector2(cx + pill_w * 0.68, cy + badge_r * 0.66),
 	])
 	draw_colored_polygon(shoulder_pts, shade_dark)
 
 	# Pill torso/neck body + rounded dome
 	draw_rect(
-		Rect2(cx - pill_w * 0.5, top_center.y, pill_w, bot_center.y - top_center.y + pill_w * 0.35),
+		Rect2(cx - pill_w * 0.5, top_center.y, pill_w, bot_center.y - top_center.y + pill_w * 0.28),
 		mask_color
 	)
 	draw_circle(top_center, pill_w * 0.5, mask_color)
 
 	# Knit beanie ridge at bottom of mask
 	draw_rect(
-		Rect2(cx - pill_w * 0.53, bot_center.y + pill_w * 0.15, pill_w * 1.06, pill_w * 0.18),
+		Rect2(cx - pill_w * 0.52, bot_center.y + pill_w * 0.10, pill_w * 1.04, pill_w * 0.15),
 		shade_dark
 	)
 
 	# Mouth hole cutout
 	draw_rect(
-		Rect2(cx - pill_w * 0.20, cy + pill_h * 0.06, pill_w * 0.40, pill_w * 0.14),
+		Rect2(cx - pill_w * 0.20, cy + pill_h * 0.05, pill_w * 0.40, pill_w * 0.13),
 		Color(0.14, 0.10, 0.12, 1.0)
 	)
 
-	# Asymmetric protruding Googly Eyes that track mouse cursor!
+	# Asymmetric protruding Googly Eyes that track mouse cursor
 	var mouse_local: Vector2 = get_local_mouse_position()
 	var left_eye_pos: Vector2 = Vector2(cx - pill_w * 0.23, top_center.y + pill_w * 0.06)
 	var right_eye_pos: Vector2 = Vector2(cx + pill_w * 0.24, top_center.y - pill_w * 0.03)
@@ -88,3 +89,6 @@ func _draw() -> void:
 
 	draw_circle(left_eye_pos + left_dir, left_r * 0.46, Color(0.06, 0.07, 0.09, 1.0))
 	draw_circle(right_eye_pos + right_dir, right_r * 0.48, Color(0.06, 0.07, 0.09, 1.0))
+
+	# Draw crisp white circular frame last on top
+	draw_arc(Vector2(cx, cy), badge_r, 0.0, TAU, 40, Color(0.92, 0.95, 1.0, 0.90), 2.2)
