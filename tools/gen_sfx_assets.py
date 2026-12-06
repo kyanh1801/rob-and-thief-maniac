@@ -1,0 +1,662 @@
+#!/usr/bin/env python3
+"""
+Procedural Crisp 16-bit 22050Hz Mono .wav SFX Synthesizer & Verifier
+for "Rob and thief" (Godot 4.6.1).
+
+Pure Python 3.12 stdlib only (wave, struct, math, random, pathlib, argparse, sys).
+Generates all 24 gameplay / combat / stealth / UI sound effects under assets/audio/sfx/.
+"""
+
+from __future__ import annotations
+
+import argparse
+import math
+import random
+import struct
+import sys
+import wave
+from pathlib import Path
+from typing import Callable, Dict, List, Tuple
+
+SAMPLE_RATE = 22050
+TWO_PI = 2.0 * math.pi
+
+
+# =============================================================================
+# 1. DSP Synthesis Primitives (Oscillators, Envelopes, Biquad/1-Pole Filters)
+# =============================================================================
+
+def clamp(x: float, lo: float = -1.0, hi: float = 1.0) -> float:
+    return lo if x < lo else (hi if x > hi else x)
+
+
+def soft_clip(x: float, drive: float = 1.4) -> float:
+    return math.tanh(x * drive)
+
+
+def env_ad(t: float, attack: float, decay: float, curve: float = 2.2) -> float:
+    if t < 0.0:
+        return 0.0
+    if t < attack:
+        return t / max(attack, 1e-5)
+    rem = t - attack
+    if rem >= decay:
+        return 0.0
+    return (1.0 - rem / max(decay, 1e-5)) ** curve
+
+
+def env_exp(t: float, attack: float, tau: float) -> float:
+    if t < 0.0:
+        return 0.0
+    if t < attack:
+        return t / max(attack, 1e-5)
+    return math.exp(-(t - attack) / max(tau, 1e-5))
+
+
+def one_pole_lowpass(samples: List[float], cutoff_hz: float) -> List[float]:
+    rc = 1.0 / (TWO_PI * max(cutoff_hz, 10.0))
+    dt = 1.0 / SAMPLE_RATE
+    alpha = dt / (rc + dt)
+    out = [0.0] * len(samples)
+    y = 0.0
+    for i, x in enumerate(samples):
+        y += alpha * (x - y)
+        out[i] = y
+    return out
+
+
+def one_pole_highpass(samples: List[float], cutoff_hz: float) -> List[float]:
+    lp = one_pole_lowpass(samples, cutoff_hz)
+    return [x - l for x, l in zip(samples, lp)]
+
+
+def biquad_bandpass(samples: List[float], center_hz: float, q: float = 2.5) -> List[float]:
+    w0 = TWO_PI * clamp(center_hz, 30.0, SAMPLE_RATE * 0.46) / SAMPLE_RATE
+    sin_w0 = math.sin(w0)
+    cos_w0 = math.cos(w0)
+    alpha = sin_w0 / (2.0 * max(q, 0.2))
+    b0 = alpha
+    b1 = 0.0
+    b2 = -alpha
+    a0 = 1.0 + alpha
+    a1 = -2.0 * cos_w0
+    a2 = 1.0 - alpha
+
+    b0 /= a0
+    b1 /= a0
+    b2 /= a0
+    a1 /= a0
+    a2 /= a0
+
+    out = [0.0] * len(samples)
+    x1 = x2 = y1 = y2 = 0.0
+    for i, x0 in enumerate(samples):
+        y0 = b0 * x0 + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2
+        x2, x1 = x1, x0
+        y2, y1 = y1, y0
+        out[i] = y0
+    return out
+
+
+def finalize_pcm(samples: List[float], target_peak: float = 0.88) -> bytes:
+    """Remove DC offset, apply smooth micro-fades at ends, normalize peak, pack 16-bit PCM."""
+    n = len(samples)
+    if n == 0:
+        raise ValueError("Empty sample buffer")
+    mean = sum(samples) / n
+    cleaned = [s - mean for s in samples]
+
+    fade_in = min(48, n // 8)
+    fade_out = min(180, n // 4)
+    for i in range(fade_in):
+        cleaned[i] *= i / max(fade_in, 1)
+    for i in range(fade_out):
+        cleaned[n - 1 - i] *= i / max(fade_out, 1)
+
+    peak = max(abs(s) for s in cleaned)
+    scale = (target_peak / peak) if peak > 1e-6 else 1.0
+    buf = bytearray(n * 2)
+    for i, s in enumerate(cleaned):
+        iv = int(round(clamp(s * scale, -1.0, 1.0) * 32767.0))
+        struct.pack_into("<h", buf, i * 2, iv)
+    return bytes(buf)
+
+
+def write_wav(path: Path, samples: List[float], target_peak: float = 0.88) -> int:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    pcm = finalize_pcm(samples, target_peak=target_peak)
+    with wave.open(str(path), "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(SAMPLE_RATE)
+        wf.writeframes(pcm)
+    return path.stat().st_size
+
+
+# =============================================================================
+# 2. 24 Procedural Gameplay SFX Patches
+# =============================================================================
+
+def sfx_step_walk() -> List[float]:
+    rng = random.Random(101)
+    n = int(0.14 * SAMPLE_RATE)
+    noise = one_pole_lowpass([rng.uniform(-1.0, 1.0) for _ in range(n)], 360.0)
+    out = [0.0] * n
+    phase = 0.0
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        freq = 95.0 - 42.0 * min(1.0, t / 0.09)
+        phase += TWO_PI * freq / SAMPLE_RATE
+        thump = math.sin(phase) * env_exp(t, 0.003, 0.028)
+        scuff = noise[i] * env_ad(t - 0.008, 0.006, 0.085, 1.8)
+        out[i] = 0.65 * thump + 0.55 * scuff
+    return out
+
+
+def sfx_step_sprint() -> List[float]:
+    rng = random.Random(102)
+    n = int(0.16 * SAMPLE_RATE)
+    grit = biquad_bandpass([rng.uniform(-1.0, 1.0) for _ in range(n)], 720.0, q=1.4)
+    out = [0.0] * n
+    phase = 0.0
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        freq = 145.0 * math.exp(-t * 16.0) + 48.0
+        phase += TWO_PI * freq / SAMPLE_RATE
+        punch = math.sin(phase) * env_exp(t, 0.002, 0.036)
+        sole = grit[i] * env_exp(t, 0.002, 0.042)
+        out[i] = soft_clip(0.85 * punch + 0.75 * sole, 1.5)
+    return out
+
+
+def sfx_lockpick_tick() -> List[float]:
+    rng = random.Random(103)
+    n = int(0.13 * SAMPLE_RATE)
+    scrape = biquad_bandpass([rng.uniform(-1.0, 1.0) for _ in range(n)], 3400.0, q=4.0)
+    out = [0.0] * n
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        # Twin tumbler pin clicks
+        c1 = math.sin(TWO_PI * 2480.0 * t + 1.5 * math.sin(TWO_PI * 3910.0 * t)) * env_exp(t, 0.001, 0.010)
+        c2 = math.sin(TWO_PI * 3220.0 * t + 1.3 * math.sin(TWO_PI * 4850.0 * t)) * env_exp(t - 0.048, 0.001, 0.012)
+        out[i] = 0.75 * c1 + 0.85 * c2 + 0.35 * scrape[i] * env_ad(t, 0.005, 0.09, 1.5)
+    return out
+
+
+def sfx_door_open() -> List[float]:
+    rng = random.Random(104)
+    n = int(0.38 * SAMPLE_RATE)
+    noise = one_pole_lowpass([rng.uniform(-1.0, 1.0) for _ in range(n)], 900.0)
+    out = [0.0] * n
+    phase = 0.0
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        latch = (math.sin(TWO_PI * 980.0 * t) + noise[i]) * env_exp(t, 0.001, 0.014)
+        creak_env = env_ad(t - 0.055, 0.04, 0.27, 1.4)
+        freq = 215.0 + 85.0 * math.sin(TWO_PI * 3.2 * t) + 18.0 * math.sin(TWO_PI * 29.0 * t)
+        phase += TWO_PI * freq / SAMPLE_RATE
+        creak = (0.65 * math.sin(phase) + 0.35 * math.sin(2.0 * phase)) * creak_env
+        out[i] = 0.85 * latch + 0.55 * creak
+    return out
+
+
+def sfx_door_smash() -> List[float]:
+    rng = random.Random(105)
+    n = int(0.55 * SAMPLE_RATE)
+    raw_noise = [rng.uniform(-1.0, 1.0) for _ in range(n)]
+    wood_crack = biquad_bandpass(raw_noise, 1150.0, q=1.1)
+    low_boom = one_pole_lowpass(raw_noise, 240.0)
+    out = [0.0] * n
+    phase = 0.0
+    splinter_times = (0.0, 0.038, 0.082, 0.145, 0.215)
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        freq = 125.0 * math.exp(-t * 11.0) + 36.0
+        phase += TWO_PI * freq / SAMPLE_RATE
+        sub = math.sin(phase) * env_exp(t, 0.002, 0.095)
+        cracks = sum(env_exp(t - st, 0.001, 0.026) for st in splinter_times) * wood_crack[i]
+        body = low_boom[i] * env_exp(t, 0.004, 0.14)
+        out[i] = soft_clip(1.1 * sub + 0.95 * cracks + 0.8 * body, 1.8)
+    return out
+
+
+def sfx_glass_cut() -> List[float]:
+    rng = random.Random(106)
+    n = int(0.42 * SAMPLE_RATE)
+    hiss = biquad_bandpass([rng.uniform(-1.0, 1.0) for _ in range(n)], 4300.0, q=5.5)
+    out = [0.0] * n
+    phase = 0.0
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        score_env = env_ad(t, 0.035, 0.31, 1.2)
+        freq = 2980.0 + 160.0 * math.sin(TWO_PI * 13.0 * t)
+        phase += TWO_PI * freq / SAMPLE_RATE
+        squeak = math.sin(phase) * 0.32 * score_env
+        pop = math.sin(TWO_PI * 460.0 * (t - 0.34)) * env_exp(t - 0.34, 0.001, 0.018)
+        out[i] = 0.9 * hiss[i] * score_env + squeak + 0.65 * pop
+    return out
+
+
+def sfx_glass_break() -> List[float]:
+    rng = random.Random(107)
+    n = int(0.62 * SAMPLE_RATE)
+    hp_noise = one_pole_highpass([rng.uniform(-1.0, 1.0) for _ in range(n)], 2200.0)
+    shards: List[Tuple[float, float, float, float]] = []
+    for k in range(18):
+        onset = 0.003 * k + rng.uniform(0.0, 0.18)
+        f1 = rng.uniform(1950.0, 6600.0)
+        f2 = f1 * rng.uniform(1.31, 1.73)
+        tau = rng.uniform(0.025, 0.075)
+        shards.append((onset, f1, f2, tau))
+    out = [0.0] * n
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        burst = hp_noise[i] * env_exp(t, 0.001, 0.085)
+        tinkle = 0.0
+        for onset, f1, f2, tau in shards:
+            if t >= onset:
+                dt = t - onset
+                e = math.exp(-dt / tau)
+                if e > 0.003:
+                    tinkle += (math.sin(TWO_PI * f1 * dt) + 0.6 * math.sin(TWO_PI * f2 * dt)) * e
+        out[i] = soft_clip(0.95 * burst + 0.22 * tinkle, 1.5)
+    return out
+
+
+def sfx_melee_swing() -> List[float]:
+    rng = random.Random(108)
+    n = int(0.22 * SAMPLE_RATE)
+    raw = [rng.uniform(-1.0, 1.0) for _ in range(n)]
+    mid = biquad_bandpass(raw, 620.0, q=1.5)
+    hi = biquad_bandpass(raw, 1350.0, q=2.0)
+    out = [0.0] * n
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        u = t / 0.22
+        bell = math.sin(math.pi * clamp(u, 0.0, 1.0)) ** 1.6
+        mix = (1.0 - u) * hi[i] + u * mid[i]
+        air_sub = math.sin(TWO_PI * (190.0 - 90.0 * u) * t) * 0.25 * bell
+        out[i] = (mix + air_sub) * bell
+    return out
+
+
+def sfx_hit_ko_thud() -> List[float]:
+    rng = random.Random(109)
+    n = int(0.28 * SAMPLE_RATE)
+    slap = biquad_bandpass([rng.uniform(-1.0, 1.0) for _ in range(n)], 950.0, q=1.4)
+    out = [0.0] * n
+    p1 = p2 = 0.0
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        f1 = 195.0 * math.exp(-t * 22.0) + 50.0
+        f2 = 430.0 * math.exp(-t * 14.0) + 190.0
+        p1 += TWO_PI * f1 / SAMPLE_RATE
+        p2 += TWO_PI * f2 / SAMPLE_RATE
+        meat = math.sin(p1) * env_exp(t, 0.001, 0.055)
+        bonk = math.sin(p2) * env_exp(t, 0.002, 0.038) * 0.48
+        crack = slap[i] * env_exp(t, 0.001, 0.022)
+        out[i] = soft_clip(1.0 * meat + bonk + 0.85 * crack, 1.7)
+    return out
+
+
+def sfx_hit_blade() -> List[float]:
+    rng = random.Random(110)
+    n = int(0.25 * SAMPLE_RATE)
+    hiss = biquad_bandpass([rng.uniform(-1.0, 1.0) for _ in range(n)], 2900.0, q=2.2)
+    out = [0.0] * n
+    p_low = 0.0
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        p_low += TWO_PI * (160.0 * math.exp(-t * 20.0) + 55.0) / SAMPLE_RATE
+        thud = math.sin(p_low) * env_exp(t, 0.001, 0.040)
+        steel = (
+            math.sin(TWO_PI * 2120.0 * t) + 0.5 * math.sin(TWO_PI * 3390.0 * t)
+        ) * env_exp(t, 0.001, 0.055)
+        slash = hiss[i] * env_exp(t, 0.001, 0.035)
+        out[i] = soft_clip(0.75 * thud + 0.55 * steel + 0.90 * slash, 1.6)
+    return out
+
+
+def sfx_shot_silenced() -> List[float]:
+    rng = random.Random(111)
+    n = int(0.20 * SAMPLE_RATE)
+    puff = biquad_bandpass([rng.uniform(-1.0, 1.0) for _ in range(n)], 1500.0, q=1.6)
+    out = [0.0] * n
+    phase = 0.0
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        freq = 540.0 * math.exp(-t * 36.0) + 95.0
+        phase += TWO_PI * freq / SAMPLE_RATE
+        pew = math.sin(phase) * env_exp(t, 0.001, 0.026)
+        gas = puff[i] * env_exp(t, 0.001, 0.024)
+        slide_clack = math.sin(TWO_PI * 1950.0 * (t - 0.036)) * env_exp(t - 0.036, 0.001, 0.009)
+        out[i] = soft_clip(0.95 * pew + 0.75 * gas + 0.45 * slide_clack, 1.5)
+    return out
+
+
+def sfx_shot_ak47() -> List[float]:
+    rng = random.Random(112)
+    n = int(0.38 * SAMPLE_RATE)
+    raw = [rng.uniform(-1.0, 1.0) for _ in range(n)]
+    crack = biquad_bandpass(raw, 1750.0, q=1.0)
+    tail = one_pole_lowpass(raw, 680.0)
+    out = [0.0] * n
+    phase = 0.0
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        freq = 210.0 * math.exp(-t * 25.0) + 46.0
+        phase += TWO_PI * freq / SAMPLE_RATE
+        chest = math.sin(phase) * env_exp(t, 0.001, 0.048)
+        snap = crack[i] * env_exp(t, 0.0005, 0.032)
+        echo = tail[i] * env_exp(t, 0.004, 0.115)
+        bolt = math.sin(TWO_PI * 2350.0 * (t - 0.055)) * env_exp(t - 0.055, 0.001, 0.012)
+        out[i] = soft_clip(1.35 * chest + 1.25 * snap + 0.75 * echo + 0.25 * bolt, 2.1)
+    return out
+
+
+def sfx_shot_barrett() -> List[float]:
+    rng = random.Random(113)
+    n = int(0.85 * SAMPLE_RATE)
+    raw = [rng.uniform(-1.0, 1.0) for _ in range(n)]
+    blast = one_pole_lowpass(raw, 950.0)
+    rumble = one_pole_lowpass(raw, 210.0)
+    crack = biquad_bandpass(raw, 2100.0, q=1.2)
+    out = [0.0] * n
+    phase = 0.0
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        freq = 135.0 * math.exp(-t * 12.0) + 29.0
+        phase += TWO_PI * freq / SAMPLE_RATE
+        cannon_sub = math.sin(phase) * env_exp(t, 0.001, 0.18)
+        muzzle = blast[i] * env_exp(t, 0.001, 0.095)
+        supersonic = crack[i] * env_exp(t, 0.0005, 0.038)
+        thunder = rumble[i] * env_exp(t - 0.03, 0.02, 0.28)
+        ring = math.sin(TWO_PI * 785.0 * t) * env_exp(t, 0.005, 0.14) * 0.18
+        out[i] = soft_clip(1.5 * cannon_sub + 1.2 * muzzle + 1.1 * supersonic + 0.95 * thunder + ring, 2.4)
+    return out
+
+
+def sfx_reload_click() -> List[float]:
+    rng = random.Random(114)
+    n = int(0.44 * SAMPLE_RATE)
+    scrape = biquad_bandpass([rng.uniform(-1.0, 1.0) for _ in range(n)], 1850.0, q=2.2)
+    out = [0.0] * n
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        # 1) Mag release at 0.02s, 2) Mag seat lock at 0.18s, 3) Slide rack at 0.31s
+        m_out = (math.sin(TWO_PI * 620.0 * (t - 0.02)) + scrape[i]) * env_exp(t - 0.02, 0.001, 0.022)
+        m_in = (math.sin(TWO_PI * 940.0 * (t - 0.18)) + 0.8 * math.sin(TWO_PI * 1880.0 * (t - 0.18))) * env_exp(
+            t - 0.18, 0.001, 0.020
+        )
+        rack1 = scrape[i] * env_ad(t - 0.29, 0.012, 0.055, 1.4)
+        rack2 = (math.sin(TWO_PI * 1420.0 * (t - 0.345)) + scrape[i]) * env_exp(t - 0.345, 0.001, 0.024)
+        out[i] = soft_clip(0.75 * m_out + 0.95 * m_in + 0.7 * rack1 + 0.95 * rack2, 1.6)
+    return out
+
+
+def sfx_item_pickup() -> List[float]:
+    rng = random.Random(115)
+    n = int(0.18 * SAMPLE_RATE)
+    rustle = biquad_bandpass([rng.uniform(-1.0, 1.0) for _ in range(n)], 1400.0, q=1.8)
+    out = [0.0] * n
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        n1 = math.sin(TWO_PI * 587.33 * t) * env_exp(t, 0.002, 0.036)
+        n2 = (math.sin(TWO_PI * 880.0 * (t - 0.055)) + 0.35 * math.sin(TWO_PI * 1760.0 * (t - 0.055))) * env_exp(
+            t - 0.055, 0.002, 0.048
+        )
+        grab = rustle[i] * env_exp(t, 0.002, 0.028)
+        out[i] = 0.75 * n1 + 0.85 * n2 + 0.40 * grab
+    return out
+
+
+def sfx_heavy_thud() -> List[float]:
+    rng = random.Random(116)
+    n = int(0.42 * SAMPLE_RATE)
+    raw = [rng.uniform(-1.0, 1.0) for _ in range(n)]
+    low = one_pole_lowpass(raw, 220.0)
+    clank = biquad_bandpass(raw, 520.0, q=3.0)
+    out = [0.0] * n
+    phase = 0.0
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        freq = 92.0 * math.exp(-t * 14.0) + 31.0
+        phase += TWO_PI * freq / SAMPLE_RATE
+        impact1 = math.sin(phase) * env_exp(t, 0.002, 0.085)
+        bounce2 = math.sin(TWO_PI * 54.0 * (t - 0.14)) * env_exp(t - 0.14, 0.002, 0.045) * 0.45
+        metal = (clank[i] + 0.4 * math.sin(TWO_PI * 365.0 * t)) * env_exp(t, 0.001, 0.055)
+        out[i] = soft_clip(1.2 * impact1 + bounce2 + 0.65 * low[i] * env_exp(t, 0.003, 0.09) + 0.5 * metal, 1.8)
+    return out
+
+
+def sfx_cash_lever() -> List[float]:
+    rng = random.Random(117)
+    n = int(0.72 * SAMPLE_RATE)
+    noise = biquad_bandpass([rng.uniform(-1.0, 1.0) for _ in range(n)], 2600.0, q=2.5)
+    out = [0.0] * n
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        # Heavy mechanical lever clunk at 0.02s -> Cash register CHA-CHING bell at 0.16s!
+        clunk = (math.sin(TWO_PI * 165.0 * t) + 0.6 * math.sin(TWO_PI * 390.0 * t)) * env_exp(t - 0.01, 0.002, 0.045)
+        ching_t = t - 0.16
+        bell = (
+            0.70 * math.sin(TWO_PI * 1318.5 * ching_t)
+            + 0.55 * math.sin(TWO_PI * 2637.0 * ching_t)
+            + 0.35 * math.sin(TWO_PI * 3951.1 * ching_t)
+        ) * env_exp(ching_t, 0.001, 0.21)
+        coins = noise[i] * (
+            0.5 * env_exp(t - 0.16, 0.002, 0.04)
+            + 0.4 * env_exp(t - 0.23, 0.002, 0.04)
+            + 0.3 * env_exp(t - 0.30, 0.002, 0.05)
+        )
+        out[i] = soft_clip(0.85 * clunk + 0.95 * bell + 0.55 * coins, 1.5)
+    return out
+
+
+def sfx_police_siren() -> List[float]:
+    n = int(1.10 * SAMPLE_RATE)
+    out = [0.0] * n
+    phase = 0.0
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        # Urgent dual-cycle yelp/wail sweep between 660 Hz and 1260 Hz
+        lfo = 0.5 - 0.5 * math.cos(TWO_PI * 1.82 * t)
+        freq = 660.0 + 600.0 * lfo
+        phase += TWO_PI * freq / SAMPLE_RATE
+        tone = 0.72 * math.sin(phase) + 0.22 * math.sin(2.0 * phase) + 0.08 * math.sin(3.0 * phase)
+        env = min(1.0, t / 0.04) * min(1.0, (1.10 - t) / 0.06)
+        out[i] = soft_clip(tone * env, 1.3)
+    return out
+
+
+def sfx_taser_zap() -> List[float]:
+    rng = random.Random(119)
+    n = int(0.38 * SAMPLE_RATE)
+    spark = biquad_bandpass([rng.uniform(-1.0, 1.0) for _ in range(n)], 3100.0, q=2.8)
+    out = [0.0] * n
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        # 52 Hz high-voltage arc pulse train
+        cyc = (t * 52.0) % 1.0
+        pulse = math.exp(-cyc * 7.5)
+        buzz = 1.0 if math.sin(TWO_PI * 104.0 * t) >= 0.0 else -1.0
+        arc = (0.65 * spark[i] + 0.35 * buzz * math.sin(TWO_PI * 2450.0 * t)) * pulse
+        env = min(1.0, t / 0.01) * min(1.0, (0.38 - t) / 0.04)
+        out[i] = soft_clip(arc * env, 1.8)
+    return out
+
+
+def sfx_cuff_ratchet() -> List[float]:
+    rng = random.Random(120)
+    n = int(0.36 * SAMPLE_RATE)
+    metal_noise = biquad_bandpass([rng.uniform(-1.0, 1.0) for _ in range(n)], 3600.0, q=4.5)
+    teeth = (0.01, 0.048, 0.084, 0.118, 0.150, 0.182, 0.245)
+    out = [0.0] * n
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        s = 0.0
+        for idx, tt in enumerate(teeth):
+            if t >= tt:
+                dt = t - tt
+                f = 2750.0 + 140.0 * idx
+                tau = 0.018 if idx == len(teeth) - 1 else 0.009
+                s += (math.sin(TWO_PI * f * dt) + 0.7 * metal_noise[i]) * math.exp(-dt / tau)
+        out[i] = soft_clip(s * 0.7, 1.6)
+    return out
+
+
+def sfx_car_engine() -> List[float]:
+    rng = random.Random(121)
+    n = int(0.90 * SAMPLE_RATE)
+    chug = one_pole_lowpass([rng.uniform(-1.0, 1.0) for _ in range(n)], 320.0)
+    out = [0.0] * n
+    phase = 0.0
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        if t < 0.20:
+            # Starter cranking -> ignition flare!
+            rpm_hz = 38.0 + 18.0 * math.sin(TWO_PI * 9.0 * t)
+        elif t < 0.45:
+            u = (t - 0.20) / 0.25
+            rpm_hz = 55.0 + 58.0 * math.sin(math.pi * u)
+        else:
+            rpm_hz = 68.0 + 3.0 * math.sin(TWO_PI * 6.5 * t)
+        phase += TWO_PI * rpm_hz / SAMPLE_RATE
+        # Rich 4-stroke harmonic purr
+        cyl = (
+            0.60 * math.sin(phase)
+            + 0.38 * math.sin(2.0 * phase)
+            + 0.22 * math.sin(3.0 * phase)
+            + 0.12 * math.sin(4.0 * phase)
+        )
+        am = 0.78 + 0.22 * math.sin(2.0 * phase)
+        env = min(1.0, t / 0.03) * min(1.0, (0.90 - t) / 0.08)
+        out[i] = soft_clip((cyl * am + 0.35 * chug[i]) * env, 1.5)
+    return out
+
+
+def sfx_ui_click() -> List[float]:
+    n = int(0.07 * SAMPLE_RATE)
+    out = [0.0] * n
+    phase = 0.0
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        freq = 1280.0 * math.exp(-t * 32.0) + 520.0
+        phase += TWO_PI * freq / SAMPLE_RATE
+        out[i] = math.sin(phase) * env_exp(t, 0.001, 0.015)
+    return out
+
+
+def sfx_player_hurt() -> List[float]:
+    rng = random.Random(123)
+    n = int(0.26 * SAMPLE_RATE)
+    crunch = biquad_bandpass([rng.uniform(-1.0, 1.0) for _ in range(n)], 820.0, q=1.5)
+    out = [0.0] * n
+    p_hit = p_vox = 0.0
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        p_hit += TWO_PI * (165.0 * math.exp(-t * 18.0) + 48.0) / SAMPLE_RATE
+        p_vox += TWO_PI * (290.0 - 115.0 * min(1.0, t / 0.22)) / SAMPLE_RATE
+        hit = math.sin(p_hit) * env_exp(t, 0.001, 0.055)
+        grunt = (0.65 * math.sin(p_vox) + 0.35 * math.sin(2.0 * p_vox)) * env_ad(t - 0.01, 0.015, 0.19, 1.6)
+        out[i] = soft_clip(0.95 * hit + 0.55 * grunt + 0.70 * crunch[i] * env_exp(t, 0.001, 0.04), 1.7)
+    return out
+
+
+def sfx_ping_mark() -> List[float]:
+    n = int(0.34 * SAMPLE_RATE)
+    out = [0.0] * n
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        # Crisp high-tech sonar/hacker ping: G6 (1567.98 Hz) -> C7 (2093.00 Hz)
+        p1 = (math.sin(TWO_PI * 1567.98 * t) + 0.30 * math.sin(TWO_PI * 3135.96 * t)) * env_exp(t, 0.002, 0.045)
+        p2 = (math.sin(TWO_PI * 2093.00 * (t - 0.055)) + 0.25 * math.sin(TWO_PI * 4186.01 * (t - 0.055))) * env_exp(
+            t - 0.055, 0.002, 0.085
+        )
+        out[i] = 0.75 * p1 + 0.90 * p2
+    return out
+
+
+SFX_MANIFEST: List[Tuple[str, Callable[[], List[float]]]] = [
+    ("step_walk.wav", sfx_step_walk),
+    ("step_sprint.wav", sfx_step_sprint),
+    ("lockpick_tick.wav", sfx_lockpick_tick),
+    ("door_open.wav", sfx_door_open),
+    ("door_smash.wav", sfx_door_smash),
+    ("glass_cut.wav", sfx_glass_cut),
+    ("glass_break.wav", sfx_glass_break),
+    ("melee_swing.wav", sfx_melee_swing),
+    ("hit_ko_thud.wav", sfx_hit_ko_thud),
+    ("hit_blade.wav", sfx_hit_blade),
+    ("shot_silenced.wav", sfx_shot_silenced),
+    ("shot_ak47.wav", sfx_shot_ak47),
+    ("shot_barrett.wav", sfx_shot_barrett),
+    ("reload_click.wav", sfx_reload_click),
+    ("item_pickup.wav", sfx_item_pickup),
+    ("heavy_thud.wav", sfx_heavy_thud),
+    ("cash_lever.wav", sfx_cash_lever),
+    ("police_siren.wav", sfx_police_siren),
+    ("taser_zap.wav", sfx_taser_zap),
+    ("cuff_ratchet.wav", sfx_cuff_ratchet),
+    ("car_engine.wav", sfx_car_engine),
+    ("ui_click.wav", sfx_ui_click),
+    ("player_hurt.wav", sfx_player_hurt),
+    ("ping_mark.wav", sfx_ping_mark),
+]
+
+
+def verify_wav_file(wav_path: Path) -> Dict[str, float]:
+    if not wav_path.is_file():
+        raise FileNotFoundError(f"Missing SFX WAV file: {wav_path}")
+    with wave.open(str(wav_path), "rb") as wf:
+        ch = wf.getnchannels()
+        sw = wf.getsampwidth()
+        sr = wf.getframerate()
+        nf = wf.getnframes()
+        comptype = wf.getcomptype()
+        raw = wf.readframes(nf)
+
+    if ch != 1 or sw != 2 or sr != SAMPLE_RATE or comptype != "NONE":
+        raise ValueError(f"{wav_path.name}: expected mono 16-bit PCM @ {SAMPLE_RATE}Hz, got ch={ch} sw={sw} sr={sr} comp={comptype}")
+    if nf < int(0.05 * SAMPLE_RATE) or len(raw) != nf * 2:
+        raise ValueError(f"{wav_path.name}: invalid frame count {nf}")
+
+    samples = struct.unpack(f"<{nf}h", raw)
+    peak = max(abs(s) for s in samples)
+    rms = math.sqrt(sum(s * s for s in samples) / nf)
+    if peak < 8000 or rms < 350.0:
+        raise ValueError(f"{wav_path.name}: waveform too quiet/silent (peak={peak}, rms={rms:.1f})")
+
+    return {"duration_s": nf / SAMPLE_RATE, "peak": float(peak), "rms": rms}
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Generate & verify 24 procedural .wav SFX assets.")
+    parser.add_argument("--verify", action="store_true", help="Generate and strictly verify all 24 .wav SFX files.")
+    parser.add_argument("--verify-only", action="store_true", help="Verify existing .wav SFX files without regenerating.")
+    args = parser.parse_args()
+
+    project_root = Path(__file__).resolve().parent.parent
+    sfx_root = project_root / "assets" / "audio" / "sfx"
+
+    if not args.verify_only:
+        total_bytes = 0
+        for filename, synth_fn in SFX_MANIFEST:
+            total_bytes += write_wav(sfx_root / filename, synth_fn())
+        print(f"[gen_sfx_assets] Generated {len(SFX_MANIFEST)} .wav SFX under '{sfx_root}' ({total_bytes:,} bytes total).")
+
+    if args.verify or args.verify_only:
+        for filename, _ in SFX_MANIFEST:
+            target = sfx_root / filename
+            stats = verify_wav_file(target)
+            print(
+                f"  [OK] {filename:<20} | size={target.stat().st_size:>6} B "
+                f"| dur={stats['duration_s']:.2f}s | peak={int(stats['peak']):>5} | rms={stats['rms']:>6.1f}"
+            )
+        print(f"[gen_sfx_assets] VERIFY PASSED: {len(SFX_MANIFEST)}/{len(SFX_MANIFEST)} 16-bit 22050Hz mono .wav SFX valid.")
+
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
