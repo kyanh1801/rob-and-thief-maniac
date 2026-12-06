@@ -1,0 +1,25 @@
+[gd_scene load_steps=4 format=3]
+
+[ext_resource type="Script" path="res://entities/npc/hiding_spot_3d.gd" id="1_hide"]
+
+[sub_resource type="BoxShape3D" id="BoxShape3D_zone"]
+size = Vector3(1.8, 1.6, 1.8)
+
+[sub_resource type="SphereMesh" id="SphereMesh_bush"]
+radius = 0.95
+height = 1.35
+radial_segments = 8
+rings = 4
+
+[node name="HidingSpot3D" type="Area3D"]
+collision_layer = 128
+collision_mask = 16
+script = ExtResource("1_hide")
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.8, 0)
+shape = SubResource("BoxShape3D_zone")
+
+[node name="VisualMesh" type="MeshInstance3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.55, 0)
+mesh = SubResource("SphereMesh_bush")

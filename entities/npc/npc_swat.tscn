@@ -1,0 +1,94 @@
+[gd_scene load_steps=10 format=3]
+
+[ext_resource type="Script" path="res://entities/npc/npc_brain_3d.gd" id="1_brain"]
+[ext_resource type="Script" path="res://entities/npc/npc_hitbox_3d.gd" id="2_hitbox"]
+
+[sub_resource type="CapsuleShape3D" id="CapsuleShape3D_body_phys"]
+radius = 0.26
+height = 1.24
+
+[sub_resource type="SphereShape3D" id="SphereShape3D_head_hit"]
+radius = 0.26
+
+[sub_resource type="CapsuleShape3D" id="CapsuleShape3D_torso_hit"]
+radius = 0.38
+height = 1.34
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_bar_bg"]
+transparency = 1
+shading_mode = 0
+albedo_color = Color(0.08, 0.08, 0.1, 0.92)
+billboard_mode = 1
+
+[sub_resource type="QuadMesh" id="QuadMesh_bar_bg"]
+size = Vector2(1.04, 0.14)
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_bar_fill"]
+shading_mode = 0
+albedo_color = Color(1, 0.22, 0.15, 1)
+billboard_mode = 1
+
+[sub_resource type="QuadMesh" id="QuadMesh_bar_fill"]
+size = Vector2(1, 0.1)
+
+[node name="NPCSwat" type="CharacterBody3D"]
+collision_layer = 0
+collision_mask = 3
+script = ExtResource("1_brain")
+role = 3
+npc_display_name_vi = "Đặc Nhiệm SWAT"
+model_glb_path = "res://assets/models/characters/npc_swat.glb"
+vision_range = 28.0
+patrol_speed = 3.6
+chase_speed = 5.8
+
+[node name="BodyCollider" type="CollisionShape3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.62, 0)
+shape = SubResource("CapsuleShape3D_body_phys")
+
+[node name="HeadHitbox" type="Area3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.58, 0)
+collision_layer = 8
+collision_mask = 0
+script = ExtResource("2_hitbox")
+is_head = true
+npc_brain_path = NodePath("..")
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="HeadHitbox"]
+shape = SubResource("SphereShape3D_head_hit")
+
+[node name="BodyHitbox" type="Area3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.68, 0)
+collision_layer = 8
+collision_mask = 0
+script = ExtResource("2_hitbox")
+is_head = false
+npc_brain_path = NodePath("..")
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="BodyHitbox"]
+shape = SubResource("CapsuleShape3D_torso_hit")
+
+[node name="VisualRoot" type="Node3D" parent="."]
+
+[node name="CallProgressBillboard" type="Node3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 2.22, 0)
+visible = false
+
+[node name="CallLabel" type="Label3D" parent="CallProgressBillboard"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.2, 0)
+billboard = 1
+modulate = Color(1, 0.28, 0.2, 1)
+text = "SWAT TRUY QUÉT!"
+font_size = 28
+outline_size = 8
+
+[node name="BarBg" type="MeshInstance3D" parent="CallProgressBillboard"]
+material_override = SubResource("StandardMaterial3D_bar_bg")
+mesh = SubResource("QuadMesh_bar_bg")
+
+[node name="BarFillPivot" type="Node3D" parent="CallProgressBillboard"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0.01)
+
+[node name="BarFill" type="MeshInstance3D" parent="CallProgressBillboard/BarFillPivot"]
+material_override = SubResource("StandardMaterial3D_bar_fill")
+mesh = SubResource("QuadMesh_bar_fill")

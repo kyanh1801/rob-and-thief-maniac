@@ -1,0 +1,48 @@
+[gd_scene load_steps=6 format=3]
+
+[ext_resource type="Script" path="res://entities/police_station/evidence_table_3d.gd" id="1_evtable"]
+
+[sub_resource type="BoxShape3D" id="BoxShape3D_table"]
+size = Vector3(1.8, 0.9, 0.95)
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_crate"]
+albedo_color = Color(0.88, 0.62, 0.14, 1)
+metallic = 0.35
+roughness = 0.45
+emission_enabled = true
+emission = Color(0.85, 0.5, 0.08, 1)
+emission_energy_multiplier = 0.45
+
+[sub_resource type="BoxMesh" id="BoxMesh_crate"]
+size = Vector3(0.76, 0.34, 0.5)
+
+[sub_resource type="BoxMesh" id="BoxMesh_fallback_top"]
+size = Vector3(1.8, 0.1, 0.95)
+
+[node name="EvidenceTable" type="StaticBody3D"]
+collision_layer = 163
+collision_mask = 1
+script = ExtResource("1_evtable")
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.45, 0)
+shape = SubResource("BoxShape3D_table")
+
+[node name="TableVisualRoot" type="Node3D" parent="."]
+
+[node name="ConfiscatedBundleRoot" type="Node3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.92, 0)
+visible = false
+
+[node name="BundleCrateMesh" type="MeshInstance3D" parent="ConfiscatedBundleRoot"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.17, 0)
+material_override = SubResource("StandardMaterial3D_crate")
+mesh = SubResource("BoxMesh_crate")
+
+[node name="BundleLabel" type="Label3D" parent="ConfiscatedBundleRoot"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.54, 0)
+billboard = 1
+modulate = Color(1, 0.86, 0.25, 1)
+text = "[E] NHẶT LẠI TANG VẬT BỊ TỊCH THU"
+font_size = 24
+outline_size = 7
