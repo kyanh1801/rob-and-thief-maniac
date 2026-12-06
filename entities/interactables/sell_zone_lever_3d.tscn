@@ -1,0 +1,46 @@
+[gd_scene load_steps=6 format=3]
+
+[ext_resource type="Script" path="res://entities/interactables/sell_zone_lever_3d.gd" id="1_sell"]
+
+[sub_resource type="BoxShape3D" id="BoxShape3D_zone"]
+size = Vector3(4, 2.6, 4)
+
+[sub_resource type="BoxMesh" id="BoxMesh_pad"]
+size = Vector3(4, 0.06, 4)
+
+[sub_resource type="BoxShape3D" id="BoxShape3D_lever"]
+size = Vector3(0.5, 1.35, 0.5)
+
+[sub_resource type="BoxMesh" id="BoxMesh_pedestal"]
+size = Vector3(0.36, 0.95, 0.36)
+
+[node name="SellZoneLever3D" type="Node3D"]
+script = ExtResource("1_sell")
+
+[node name="CollectionArea" type="Area3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2, 0)
+collision_layer = 128
+collision_mask = 48
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="CollectionArea"]
+shape = SubResource("BoxShape3D_zone")
+
+[node name="ZoneFloorPad" type="MeshInstance3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.03, 0)
+mesh = SubResource("BoxMesh_pad")
+
+[node name="LeverStandBody" type="StaticBody3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 2.55, 0, 0)
+collision_layer = 2
+collision_mask = 1
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="LeverStandBody"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.68, 0)
+shape = SubResource("BoxShape3D_lever")
+
+[node name="PedestalMesh" type="MeshInstance3D" parent="LeverStandBody"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.475, 0)
+mesh = SubResource("BoxMesh_pedestal")
+
+[node name="HandlePivot" type="Node3D" parent="LeverStandBody"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.95, 0)

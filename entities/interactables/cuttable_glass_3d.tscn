@@ -1,0 +1,20 @@
+[gd_scene load_steps=4 format=3]
+
+[ext_resource type="Script" path="res://entities/interactables/cuttable_glass_3d.gd" id="1_glass"]
+
+[sub_resource type="BoxShape3D" id="BoxShape3D_glass"]
+size = Vector3(1.4, 1.4, 0.06)
+
+[sub_resource type="BoxMesh" id="BoxMesh_glass"]
+size = Vector3(1.4, 1.4, 0.04)
+
+[node name="CuttableGlass3D" type="StaticBody3D"]
+collision_layer = 2
+collision_mask = 53
+script = ExtResource("1_glass")
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="."]
+shape = SubResource("BoxShape3D_glass")
+
+[node name="GlassMesh" type="MeshInstance3D" parent="."]
+mesh = SubResource("BoxMesh_glass")

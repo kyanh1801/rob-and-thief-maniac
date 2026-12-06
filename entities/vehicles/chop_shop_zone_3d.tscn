@@ -1,0 +1,22 @@
+[gd_scene load_steps=4 format=3]
+
+[ext_resource type="Script" path="res://entities/vehicles/chop_shop_zone_3d.gd" id="1_chop"]
+
+[sub_resource type="BoxShape3D" id="BoxShape3D_chop"]
+size = Vector3(4.5, 2.8, 6.2)
+
+[sub_resource type="BoxMesh" id="BoxMesh_pad"]
+size = Vector3(4.5, 0.05, 6.2)
+
+[node name="ChopShopZone3D" type="Area3D"]
+collision_layer = 128
+collision_mask = 64
+script = ExtResource("1_chop")
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.4, 0)
+shape = SubResource("BoxShape3D_chop")
+
+[node name="ChopShopPad" type="MeshInstance3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.025, 0)
+mesh = SubResource("BoxMesh_pad")
