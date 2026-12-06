@@ -577,6 +577,114 @@ def sfx_ping_mark() -> List[float]:
     return out
 
 
+def sfx_bullet_whiz() -> List[float]:
+    """Supersonic bullet snap + fast Doppler flyby whistle."""
+    rng = random.Random(125)
+    n = int(0.22 * SAMPLE_RATE)
+    air = biquad_bandpass([rng.uniform(-1.0, 1.0) for _ in range(n)], 2200.0, q=1.8)
+    out = [0.0] * n
+    phase = 0.0
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        u = t / 0.22
+        bell = math.sin(math.pi * clamp(u, 0.0, 1.0)) ** 1.8
+        # Fast Doppler sweep 2650 Hz -> 520 Hz
+        freq = 2650.0 * math.exp(-u * 1.65)
+        phase += TWO_PI * freq / SAMPLE_RATE
+        snap = air[i] * env_exp(t - 0.04, 0.001, 0.018)
+        whiz = (0.7 * math.sin(phase) + 0.55 * air[i]) * bell
+        out[i] = soft_clip(0.95 * whiz + 0.85 * snap, 1.6)
+    return out
+
+
+def sfx_heartbeat_low_hp() -> List[float]:
+    """Deep visceral LUB-DUB chest pulse for low-HP state."""
+    rng = random.Random(126)
+    n = int(0.68 * SAMPLE_RATE)
+    thump_noise = one_pole_lowpass([rng.uniform(-1.0, 1.0) for _ in range(n)], 140.0)
+    out = [0.0] * n
+    p1 = p2 = 0.0
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        # LUB at 0.03s (64 -> 38 Hz), DUB at 0.23s (76 -> 42 Hz)
+        f1 = 68.0 * math.exp(-max(0.0, t - 0.03) * 14.0) + 36.0
+        f2 = 78.0 * math.exp(-max(0.0, t - 0.23) * 16.0) + 40.0
+        p1 += TWO_PI * f1 / SAMPLE_RATE
+        p2 += TWO_PI * f2 / SAMPLE_RATE
+        lub = (math.sin(p1) + 0.35 * math.sin(2.0 * p1) + 0.3 * thump_noise[i]) * env_ad(t - 0.02, 0.015, 0.14, 2.0)
+        dub = (math.sin(p2) + 0.30 * math.sin(2.0 * p2) + 0.25 * thump_noise[i]) * env_ad(t - 0.22, 0.012, 0.12, 2.2)
+        out[i] = soft_clip(1.10 * lub + 0.90 * dub, 1.6)
+    return out
+
+
+def sfx_hitmarker_tick() -> List[float]:
+    """Ultra-crisp FPS hitmarker confirmation tick."""
+    rng = random.Random(127)
+    n = int(0.075 * SAMPLE_RATE)
+    snap = biquad_bandpass([rng.uniform(-1.0, 1.0) for _ in range(n)], 2400.0, q=2.5)
+    out = [0.0] * n
+    phase = 0.0
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        freq = 1850.0 * math.exp(-t * 48.0) + 380.0
+        phase += TWO_PI * freq / SAMPLE_RATE
+        out[i] = soft_clip((0.75 * math.sin(phase) + 0.85 * snap[i]) * env_exp(t, 0.0008, 0.014), 1.7)
+    return out
+
+
+def sfx_headshot_ding() -> List[float]:
+    """Satisfying metallic helmet CRACK-DING! for lethal headshots / KOs."""
+    rng = random.Random(128)
+    n = int(0.32 * SAMPLE_RATE)
+    crunch = biquad_bandpass([rng.uniform(-1.0, 1.0) for _ in range(n)], 1900.0, q=2.0)
+    out = [0.0] * n
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        impact = crunch[i] * env_exp(t, 0.001, 0.020)
+        bell = (
+            0.70 * math.sin(TWO_PI * 2349.32 * t)
+            + 0.48 * math.sin(TWO_PI * 3520.00 * t)
+            + 0.25 * math.sin(TWO_PI * 4978.03 * t)
+        ) * env_exp(t - 0.006, 0.001, 0.085)
+        out[i] = soft_clip(0.90 * impact + 0.95 * bell, 1.6)
+    return out
+
+
+def sfx_armor_deflect() -> List[float]:
+    """Metallic ricochet CLANG-pwing! when SWAT riot helmet / armor blocks hit."""
+    rng = random.Random(129)
+    n = int(0.25 * SAMPLE_RATE)
+    spark = biquad_bandpass([rng.uniform(-1.0, 1.0) for _ in range(n)], 3200.0, q=3.2)
+    out = [0.0] * n
+    phase = 0.0
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        # Upward ricochet pitch bend 1380 -> 2180 Hz
+        freq = 1380.0 + 800.0 * min(1.0, t / 0.16)
+        phase += TWO_PI * freq / SAMPLE_RATE
+        clang = (math.sin(phase) + 0.6 * math.sin(1.62 * phase)) * env_exp(t, 0.001, 0.065)
+        clack = spark[i] * env_exp(t, 0.001, 0.022)
+        out[i] = soft_clip(0.85 * clang + 0.80 * clack, 1.7)
+    return out
+
+
+def sfx_pocket_stash() -> List[float]:
+    """Tactile canvas pouch / zipper rustle when stashing held loot with [B]."""
+    rng = random.Random(130)
+    n = int(0.20 * SAMPLE_RATE)
+    cloth = biquad_bandpass([rng.uniform(-1.0, 1.0) for _ in range(n)], 1150.0, q=1.4)
+    zip_hiss = biquad_bandpass([rng.uniform(-1.0, 1.0) for _ in range(n)], 3400.0, q=3.0)
+    out = [0.0] * n
+    phase = 0.0
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        phase += TWO_PI * (240.0 + 180.0 * (t / 0.20)) / SAMPLE_RATE
+        pat = math.sin(phase) * env_exp(t - 0.08, 0.003, 0.032) * 0.45
+        swish = cloth[i] * env_ad(t, 0.02, 0.14, 1.4) + 0.55 * zip_hiss[i] * env_ad(t - 0.03, 0.015, 0.10, 1.6)
+        out[i] = soft_clip(swish + pat, 1.5)
+    return out
+
+
 SFX_MANIFEST: List[Tuple[str, Callable[[], List[float]]]] = [
     ("step_walk.wav", sfx_step_walk),
     ("step_sprint.wav", sfx_step_sprint),
@@ -602,6 +710,12 @@ SFX_MANIFEST: List[Tuple[str, Callable[[], List[float]]]] = [
     ("ui_click.wav", sfx_ui_click),
     ("player_hurt.wav", sfx_player_hurt),
     ("ping_mark.wav", sfx_ping_mark),
+    ("bullet_whiz.wav", sfx_bullet_whiz),
+    ("heartbeat_low_hp.wav", sfx_heartbeat_low_hp),
+    ("hitmarker_tick.wav", sfx_hitmarker_tick),
+    ("headshot_ding.wav", sfx_headshot_ding),
+    ("armor_deflect.wav", sfx_armor_deflect),
+    ("pocket_stash.wav", sfx_pocket_stash),
 ]
 
 
