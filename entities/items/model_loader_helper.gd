@@ -543,6 +543,33 @@ static func make_flat_material(
 	return mat
 
 
+static func is_light_carryable_loot(
+	context: Node,
+	item_id: String,
+	fallback_stolen: bool = false,
+	fallback_heavy: bool = false,
+	fallback_utility: String = ""
+) -> bool:
+	if item_id.is_empty():
+		return false
+	var registry: Node = get_autoload(context, "GameRegistry")
+	if registry != null and registry.has_method("is_light_carryable_loot"):
+		if not registry.has_method("has_item") or bool(registry.call("has_item", item_id)):
+			return bool(registry.call("is_light_carryable_loot", item_id))
+	var store: Node = get_autoload(context, "PlayerProfileStore")
+	if store != null and store.has_method("is_light_carryable_loot"):
+		return bool(store.call("is_light_carryable_loot", item_id))
+	if DEFAULT_ITEM_CATALOG.has(item_id):
+		var meta: Dictionary = DEFAULT_ITEM_CATALOG[item_id] as Dictionary
+		return (
+			bool(meta.get("is_stolen_loot", false))
+			and not bool(meta.get("is_heavy", false))
+			and str(meta.get("utility_type", "")).is_empty()
+			and not bool(meta.get("is_weapon", false))
+		)
+	return fallback_stolen and (not fallback_heavy) and fallback_utility.is_empty()
+
+
 static func resolve_item_metadata(context: Node, item_id: String) -> Dictionary:
 	var fallback: Dictionary = {}
 	if DEFAULT_ITEM_CATALOG.has(item_id):

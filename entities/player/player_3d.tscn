@@ -60,6 +60,12 @@ transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.2, -0.42)
 [node name="EquippedModelAnchor" type="Node3D" parent="HeadPivot/FPCamera/FPHandsRoot"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.16, -0.04, 0)
 
+[node name="LightLootCradleAnchor" type="Node3D" parent="HeadPivot/FPCamera/FPHandsRoot"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.03, -0.24)
+
+[node name="LightCarryAnchor" type="Marker3D" parent="HeadPivot/FPCamera"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.22, -0.68)
+
 [node name="HeavyCarryAnchor" type="Marker3D" parent="HeadPivot/FPCamera"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.48, -0.92)
 
