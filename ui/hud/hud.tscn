@@ -1,7 +1,8 @@
-[gd_scene load_steps=3 format=3]
+[gd_scene load_steps=4 format=3]
 
 [ext_resource type="Script" path="res://ui/hud/hud.gd" id="1_hud"]
 [ext_resource type="PackedScene" path="res://ui/hud/pause_menu.tscn" id="2_pause"]
+[ext_resource type="Script" path="res://ui/hud/hud_combat_fx_drawer.gd" id="3_fx"]
 
 [node name="HUD" type="CanvasLayer"]
 layer = 10
@@ -21,10 +22,20 @@ mouse_filter = 2
 layout_mode = 1
 anchors_preset = 10
 anchor_right = 1.0
-offset_bottom = 26.0
+offset_bottom = 32.0
 grow_horizontal = 2
 mouse_filter = 2
-color = Color(0.95, 0.08, 0.1, 0.65)
+color = Color(0.92, 0.06, 0.09, 0.68)
+
+[node name="TopSoftBand" type="ColorRect" parent="DamageFlashOverlay"]
+layout_mode = 1
+anchors_preset = 10
+anchor_right = 1.0
+offset_top = 32.0
+offset_bottom = 72.0
+grow_horizontal = 2
+mouse_filter = 2
+color = Color(0.88, 0.06, 0.08, 0.26)
 
 [node name="BottomEdge" type="ColorRect" parent="DamageFlashOverlay"]
 layout_mode = 1
@@ -32,20 +43,43 @@ anchors_preset = 12
 anchor_top = 1.0
 anchor_right = 1.0
 anchor_bottom = 1.0
-offset_top = -26.0
+offset_top = -32.0
 grow_horizontal = 2
 grow_vertical = 0
 mouse_filter = 2
-color = Color(0.95, 0.08, 0.1, 0.65)
+color = Color(0.92, 0.06, 0.09, 0.68)
+
+[node name="BottomSoftBand" type="ColorRect" parent="DamageFlashOverlay"]
+layout_mode = 1
+anchors_preset = 12
+anchor_top = 1.0
+anchor_right = 1.0
+anchor_bottom = 1.0
+offset_top = -72.0
+offset_bottom = -32.0
+grow_horizontal = 2
+grow_vertical = 0
+mouse_filter = 2
+color = Color(0.88, 0.06, 0.08, 0.26)
 
 [node name="LeftEdge" type="ColorRect" parent="DamageFlashOverlay"]
 layout_mode = 1
 anchors_preset = 9
 anchor_bottom = 1.0
-offset_right = 28.0
+offset_right = 36.0
 grow_vertical = 2
 mouse_filter = 2
-color = Color(0.95, 0.08, 0.1, 0.65)
+color = Color(0.92, 0.06, 0.09, 0.68)
+
+[node name="LeftSoftBand" type="ColorRect" parent="DamageFlashOverlay"]
+layout_mode = 1
+anchors_preset = 9
+anchor_bottom = 1.0
+offset_left = 36.0
+offset_right = 82.0
+grow_vertical = 2
+mouse_filter = 2
+color = Color(0.88, 0.06, 0.08, 0.26)
 
 [node name="RightEdge" type="ColorRect" parent="DamageFlashOverlay"]
 layout_mode = 1
@@ -53,11 +87,24 @@ anchors_preset = 11
 anchor_left = 1.0
 anchor_right = 1.0
 anchor_bottom = 1.0
-offset_left = -28.0
+offset_left = -36.0
 grow_horizontal = 0
 grow_vertical = 2
 mouse_filter = 2
-color = Color(0.95, 0.08, 0.1, 0.65)
+color = Color(0.92, 0.06, 0.09, 0.68)
+
+[node name="RightSoftBand" type="ColorRect" parent="DamageFlashOverlay"]
+layout_mode = 1
+anchors_preset = 11
+anchor_left = 1.0
+anchor_right = 1.0
+anchor_bottom = 1.0
+offset_left = -82.0
+offset_right = -36.0
+grow_horizontal = 0
+grow_vertical = 2
+mouse_filter = 2
+color = Color(0.88, 0.06, 0.08, 0.26)
 
 [node name="RootControl" type="Control" parent="."]
 layout_mode = 3
@@ -85,38 +132,49 @@ grow_vertical = 2
 mouse_filter = 2
 color = Color(0, 0, 0, 0)
 
+[node name="DirectionalHitIndicator" type="Control" parent="RootControl"]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+script = ExtResource("3_fx")
+
 [node name="TopCenterAnchor" type="CenterContainer" parent="RootControl"]
 layout_mode = 1
 anchors_preset = 5
 anchor_left = 0.5
 anchor_right = 0.5
-offset_left = -190.0
+offset_left = -180.0
 offset_top = 10.0
-offset_right = 190.0
-offset_bottom = 74.0
+offset_right = 180.0
+offset_bottom = 66.0
 grow_horizontal = 2
 mouse_filter = 2
 
 [node name="WantedCard" type="PanelContainer" parent="RootControl/TopCenterAnchor"]
-custom_minimum_size = Vector2(340, 56)
+visible = false
+custom_minimum_size = Vector2(280, 48)
 layout_mode = 2
 mouse_filter = 2
 
 [node name="VBox" type="VBoxContainer" parent="RootControl/TopCenterAnchor/WantedCard"]
 layout_mode = 2
 mouse_filter = 2
-theme_override_constants/separation = 2
+theme_override_constants/separation = 1
 
 [node name="StarsLabel" type="Label" parent="RootControl/TopCenterAnchor/WantedCard/VBox"]
 layout_mode = 2
-theme_override_font_sizes/font_size = 20
-text = "☆ ☆ ☆"
+theme_override_font_sizes/font_size = 18
+text = "★ ☆ ☆"
 horizontal_alignment = 1
 
 [node name="WantedSubLabel" type="Label" parent="RootControl/TopCenterAnchor/WantedCard/VBox"]
 layout_mode = 2
-theme_override_font_sizes/font_size = 12
-text = "0 Sao: Khu phố bình thường"
+theme_override_font_sizes/font_size = 11
+text = "TRUY NÃ CẤP 1"
 horizontal_alignment = 1
 
 [node name="TopRightCard" type="PanelContainer" parent="RootControl"]
@@ -124,17 +182,17 @@ layout_mode = 1
 anchors_preset = 1
 anchor_left = 1.0
 anchor_right = 1.0
-offset_left = -342.0
+offset_left = -316.0
 offset_top = 10.0
 offset_right = -12.0
-offset_bottom = 138.0
+offset_bottom = 122.0
 grow_horizontal = 0
 mouse_filter = 2
 
 [node name="VBox" type="VBoxContainer" parent="RootControl/TopRightCard"]
 layout_mode = 2
 mouse_filter = 2
-theme_override_constants/separation = 4
+theme_override_constants/separation = 3
 
 [node name="ClockRow" type="HBoxContainer" parent="RootControl/TopRightCard/VBox"]
 layout_mode = 2
@@ -144,21 +202,21 @@ mouse_filter = 2
 layout_mode = 2
 size_flags_horizontal = 3
 theme_override_colors/font_color = Color(1, 0.86, 0.3, 1)
-theme_override_font_sizes/font_size = 15
-text = "🕒 21:00 -> 07:00"
+theme_override_font_sizes/font_size = 14
+text = "21:00 -> 07:00"
 
 [node name="DayModeLabel" type="Label" parent="RootControl/TopRightCard/VBox/ClockRow"]
 layout_mode = 2
-theme_override_font_sizes/font_size = 13
+theme_override_font_sizes/font_size = 12
 text = "Ngày 1/3 [THƯỜNG]"
 
 [node name="QuotaLabel" type="Label" parent="RootControl/TopRightCard/VBox"]
 layout_mode = 2
-theme_override_font_sizes/font_size = 13
+theme_override_font_sizes/font_size = 12
 text = "Quota Nhóm: $0 / $650"
 
 [node name="QuotaBar" type="ProgressBar" parent="RootControl/TopRightCard/VBox"]
-custom_minimum_size = Vector2(0, 12)
+custom_minimum_size = Vector2(0, 10)
 layout_mode = 2
 mouse_filter = 2
 max_value = 650.0
@@ -167,7 +225,7 @@ show_percentage = false
 [node name="WalletCutLabel" type="Label" parent="RootControl/TopRightCard/VBox"]
 layout_mode = 2
 theme_override_colors/font_color = Color(0.32, 0.94, 0.56, 1)
-theme_override_font_sizes/font_size = 13
+theme_override_font_sizes/font_size = 12
 text = "Ví Riêng: $60  |  Hoa Hồng: 20%"
 
 [node name="BottomLeftCard" type="PanelContainer" parent="RootControl"]
@@ -176,8 +234,8 @@ anchors_preset = 2
 anchor_top = 1.0
 anchor_bottom = 1.0
 offset_left = 12.0
-offset_top = -272.0
-offset_right = 312.0
+offset_top = -238.0
+offset_right = 292.0
 offset_bottom = -82.0
 grow_vertical = 0
 mouse_filter = 2
@@ -185,20 +243,21 @@ mouse_filter = 2
 [node name="VBox" type="VBoxContainer" parent="RootControl/BottomLeftCard"]
 layout_mode = 2
 mouse_filter = 2
-theme_override_constants/separation = 4
+theme_override_constants/separation = 3
 
 [node name="StanceLabel" type="Label" parent="RootControl/BottomLeftCard/VBox"]
+visible = false
 layout_mode = 2
 theme_override_colors/font_color = Color(0.95, 0.97, 1, 1)
-theme_override_font_sizes/font_size = 13
-text = "Tư thế: Đứng đi bộ"
+theme_override_font_sizes/font_size = 12
+text = "Đang ngồi êm"
 clip_text = true
 
 [node name="AmmoLabel" type="Label" parent="RootControl/BottomLeftCard/VBox"]
 layout_mode = 2
 theme_override_colors/font_color = Color(0.3, 0.82, 1, 1)
 theme_override_font_sizes/font_size = 12
-text = "✋ Đang cầm: Tay Không"
+text = "Tay Không"
 clip_text = true
 
 [node name="HpRow" type="HBoxContainer" parent="RootControl/BottomLeftCard/VBox"]
@@ -207,13 +266,13 @@ mouse_filter = 2
 theme_override_constants/separation = 6
 
 [node name="HpLabel" type="Label" parent="RootControl/BottomLeftCard/VBox/HpRow"]
-custom_minimum_size = Vector2(112, 0)
+custom_minimum_size = Vector2(104, 0)
 layout_mode = 2
 theme_override_font_sizes/font_size = 11
 text = "Máu: 100/100"
 
 [node name="HpBar" type="ProgressBar" parent="RootControl/BottomLeftCard/VBox/HpRow"]
-custom_minimum_size = Vector2(0, 12)
+custom_minimum_size = Vector2(0, 10)
 layout_mode = 2
 size_flags_horizontal = 3
 size_flags_vertical = 4
@@ -227,13 +286,13 @@ mouse_filter = 2
 theme_override_constants/separation = 6
 
 [node name="ArmorLabel" type="Label" parent="RootControl/BottomLeftCard/VBox/ArmorRow"]
-custom_minimum_size = Vector2(112, 0)
+custom_minimum_size = Vector2(104, 0)
 layout_mode = 2
 theme_override_font_sizes/font_size = 11
 text = "Giáp C0 (0%)"
 
 [node name="ArmorBar" type="ProgressBar" parent="RootControl/BottomLeftCard/VBox/ArmorRow"]
-custom_minimum_size = Vector2(0, 12)
+custom_minimum_size = Vector2(0, 10)
 layout_mode = 2
 size_flags_horizontal = 3
 size_flags_vertical = 4
@@ -247,13 +306,13 @@ mouse_filter = 2
 theme_override_constants/separation = 6
 
 [node name="StaminaLabel" type="Label" parent="RootControl/BottomLeftCard/VBox/StaminaRow"]
-custom_minimum_size = Vector2(112, 0)
+custom_minimum_size = Vector2(104, 0)
 layout_mode = 2
 theme_override_font_sizes/font_size = 11
 text = "Thể lực: 100/100"
 
 [node name="StaminaBar" type="ProgressBar" parent="RootControl/BottomLeftCard/VBox/StaminaRow"]
-custom_minimum_size = Vector2(0, 12)
+custom_minimum_size = Vector2(0, 10)
 layout_mode = 2
 size_flags_horizontal = 3
 size_flags_vertical = 4
@@ -267,13 +326,13 @@ mouse_filter = 2
 theme_override_constants/separation = 6
 
 [node name="MicLabel" type="Label" parent="RootControl/BottomLeftCard/VBox/MicRow"]
-custom_minimum_size = Vector2(112, 0)
+custom_minimum_size = Vector2(104, 0)
 layout_mode = 2
 theme_override_font_sizes/font_size = 11
-text = "🎙 Mic: 0% [M]"
+text = "Mic: 0% [M]"
 
 [node name="MicBar" type="ProgressBar" parent="RootControl/BottomLeftCard/VBox/MicRow"]
-custom_minimum_size = Vector2(0, 12)
+custom_minimum_size = Vector2(0, 10)
 layout_mode = 2
 size_flags_horizontal = 3
 size_flags_vertical = 4
@@ -288,9 +347,9 @@ anchor_left = 0.5
 anchor_top = 1.0
 anchor_right = 0.5
 anchor_bottom = 1.0
-offset_left = -245.0
-offset_top = -114.0
-offset_right = 245.0
+offset_left = -220.0
+offset_top = -112.0
+offset_right = 220.0
 offset_bottom = -80.0
 grow_horizontal = 2
 grow_vertical = 0
@@ -300,7 +359,7 @@ mouse_filter = 2
 layout_mode = 2
 theme_override_colors/font_color = Color(1, 0.34, 0.34, 1)
 theme_override_font_sizes/font_size = 12
-text = "⚠ CẢNH BÁO: NÓI QUÁ TO! NPC NGHE THẤY! ([M] Tắt Mic)"
+text = "CẢNH BÁO: NÓI QUÁ TO! NPC NGHE THẤY! ([M] Tắt Mic)"
 horizontal_alignment = 1
 
 [node name="BottomCenterAnchor" type="CenterContainer" parent="RootControl"]
@@ -342,40 +401,40 @@ mouse_filter = 2
 theme_override_constants/separation = 4
 
 [node name="UtilLockpick" type="PanelContainer" parent="RootControl/BottomCenterAnchor/HotbarBarCard/HBox/UtilityRow"]
-custom_minimum_size = Vector2(76, 50)
+custom_minimum_size = Vector2(74, 50)
 layout_mode = 2
 mouse_filter = 2
 
 [node name="Label" type="Label" parent="RootControl/BottomCenterAnchor/HotbarBarCard/HBox/UtilityRow/UtilLockpick"]
 layout_mode = 2
 theme_override_font_sizes/font_size = 10
-text = "🔑 Kẹp khóa
+text = "Kẹp khóa
 x2"
 horizontal_alignment = 1
 vertical_alignment = 1
 
 [node name="UtilZiptie" type="PanelContainer" parent="RootControl/BottomCenterAnchor/HotbarBarCard/HBox/UtilityRow"]
-custom_minimum_size = Vector2(72, 50)
+custom_minimum_size = Vector2(70, 50)
 layout_mode = 2
 mouse_filter = 2
 
 [node name="Label" type="Label" parent="RootControl/BottomCenterAnchor/HotbarBarCard/HBox/UtilityRow/UtilZiptie"]
 layout_mode = 2
 theme_override_font_sizes/font_size = 10
-text = "➰ Dây rút
+text = "Dây rút
 x0"
 horizontal_alignment = 1
 vertical_alignment = 1
 
 [node name="UtilGlassCutter" type="PanelContainer" parent="RootControl/BottomCenterAnchor/HotbarBarCard/HBox/UtilityRow"]
-custom_minimum_size = Vector2(82, 50)
+custom_minimum_size = Vector2(80, 50)
 layout_mode = 2
 mouse_filter = 2
 
 [node name="Label" type="Label" parent="RootControl/BottomCenterAnchor/HotbarBarCard/HBox/UtilityRow/UtilGlassCutter"]
 layout_mode = 2
 theme_override_font_sizes/font_size = 10
-text = "💎 Cắt kính
+text = "Cắt kính
 Chưa có"
 horizontal_alignment = 1
 vertical_alignment = 1
@@ -396,16 +455,17 @@ grow_vertical = 2
 mouse_filter = 2
 
 [node name="CrosshairDot" type="ColorRect" parent="RootControl/CenterOverlay"]
+visible = false
 layout_mode = 1
 anchors_preset = 8
 anchor_left = 0.5
 anchor_top = 0.5
 anchor_right = 0.5
 anchor_bottom = 0.5
-offset_left = -3.0
-offset_top = -53.0
-offset_right = 3.0
-offset_bottom = -47.0
+offset_left = -2.0
+offset_top = -52.0
+offset_right = 2.0
+offset_bottom = -48.0
 grow_horizontal = 2
 grow_vertical = 2
 mouse_filter = 2
@@ -420,14 +480,14 @@ anchor_right = 0.5
 offset_left = -210.0
 offset_top = 0.0
 offset_right = 210.0
-offset_bottom = 40.0
+offset_bottom = 38.0
 grow_horizontal = 2
 mouse_filter = 2
 
 [node name="ToastLabel" type="Label" parent="RootControl/CenterOverlay/ToastCard"]
 layout_mode = 2
-theme_override_font_sizes/font_size = 14
-text = "Cần Skill Khuân Nặng Cấp 1"
+theme_override_font_sizes/font_size = 13
+text = "Cần Kỹ Năng Khuân Nặng Cấp 1"
 horizontal_alignment = 1
 
 [node name="PromptCard" type="PanelContainer" parent="RootControl/CenterOverlay"]
@@ -439,9 +499,9 @@ anchor_top = 1.0
 anchor_right = 0.5
 anchor_bottom = 1.0
 offset_left = -210.0
-offset_top = -66.0
+offset_top = -62.0
 offset_right = 210.0
-offset_bottom = -4.0
+offset_bottom = -8.0
 grow_horizontal = 2
 grow_vertical = 0
 mouse_filter = 2
@@ -454,7 +514,7 @@ theme_override_constants/separation = 2
 [node name="PromptMainLabel" type="Label" parent="RootControl/CenterOverlay/PromptCard/VBox"]
 layout_mode = 2
 theme_override_colors/font_color = Color(1, 0.88, 0.3, 1)
-theme_override_font_sizes/font_size = 15
+theme_override_font_sizes/font_size = 14
 text = "[E] Nhặt vật phẩm"
 horizontal_alignment = 1
 
@@ -462,7 +522,7 @@ horizontal_alignment = 1
 layout_mode = 2
 theme_override_colors/font_color = Color(0.75, 0.82, 0.92, 1)
 theme_override_font_sizes/font_size = 10
-text = "[E] Tương tác | [F] Kẹp khóa / Dây rút | [R] Nạp đạn | [Q] Ping | [ESC] Tạm dừng"
+text = "[F] Phụ trợ  |  [Q] Đánh dấu  |  [ESC] Tạm dừng"
 horizontal_alignment = 1
 
 [node name="BottomRightChatCard" type="PanelContainer" parent="RootControl"]
@@ -472,32 +532,37 @@ anchor_left = 1.0
 anchor_top = 1.0
 anchor_right = 1.0
 anchor_bottom = 1.0
-offset_left = -308.0
-offset_top = -256.0
+offset_left = -296.0
+offset_top = -238.0
 offset_right = -12.0
 offset_bottom = -82.0
 grow_horizontal = 0
 grow_vertical = 0
+mouse_filter = 2
 
 [node name="VBox" type="VBoxContainer" parent="RootControl/BottomRightChatCard"]
 layout_mode = 2
+mouse_filter = 2
 theme_override_constants/separation = 4
 
 [node name="ChatTitle" type="Label" parent="RootControl/BottomRightChatCard/VBox"]
+visible = false
 layout_mode = 2
 theme_override_colors/font_color = Color(0.78, 0.86, 0.96, 1)
 theme_override_font_sizes/font_size = 11
-text = "💬 CHAT NHÓM ([Enter] Nhập)"
+text = "CHAT NHÓM ([ESC] Đóng)"
 
 [node name="ChatLog" type="RichTextLabel" parent="RootControl/BottomRightChatCard/VBox"]
 layout_mode = 2
 size_flags_vertical = 3
+mouse_filter = 2
 theme_override_font_sizes/normal_font_size = 12
 theme_override_font_sizes/bold_font_size = 12
 bbcode_enabled = true
 scroll_following = true
 
 [node name="ChatInputRow" type="HBoxContainer" parent="RootControl/BottomRightChatCard/VBox"]
+visible = false
 layout_mode = 2
 theme_override_constants/separation = 4
 

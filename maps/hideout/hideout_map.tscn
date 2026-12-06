@@ -21,7 +21,7 @@ is_in_hideout = true
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -5.8, 0, -8.8)
 script = ExtResource("4_station")
 station_tab = 0
-station_title_vi = "🖥 CỬA HÀNG TRANG BỊ"
+station_title_vi = "CỬA HÀNG TRANG BỊ"
 prompt_text_vi = "[E] Mở Cửa Hàng Vũ Khí & Trang Bị"
 screen_color = Color(1, 0.82, 0.22, 1)
 
@@ -29,16 +29,16 @@ screen_color = Color(1, 0.82, 0.22, 1)
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.0, 0, -8.8)
 script = ExtResource("4_station")
 station_tab = 1
-station_title_vi = "⚡ BẢNG 8 NHÁNH SKILL"
-prompt_text_vi = "[E] Mở Bảng Nâng Cấp 8 Nhánh Skill Cá Nhân"
+station_title_vi = "BẢNG NÂNG CẤP KỸ NĂNG"
+prompt_text_vi = "[E] Mở Bảng Nâng Cấp 8 Nhánh Kỹ Năng"
 screen_color = Color(0.28, 0.82, 1, 1)
 
 [node name="MapBoardStation" type="StaticBody3D" parent="."]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 5.8, 0, -8.8)
 script = ExtResource("4_station")
 station_tab = 2
-station_title_vi = "🗺 BẢN ĐỒ PHI VỤ"
-prompt_text_vi = "[E] Mở Bảng Chọn Map & Hồ Sơ Mật"
+station_title_vi = "BẢN ĐỒ PHI VỤ"
+prompt_text_vi = "[E] Mở Bảng Chọn Bản Đồ & Hồ Sơ Mật"
 screen_color = Color(0.28, 0.94, 0.54, 1)
 
 [node name="ShopDeliverySpawn" type="Marker3D" parent="."]

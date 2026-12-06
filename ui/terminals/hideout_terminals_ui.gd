@@ -231,7 +231,7 @@ func refresh_all_tabs() -> void:
 	var peer_id: int = AutoloadBridge.get_local_peer_id(get_tree())
 	var wallet: int = AutoloadBridge.get_wallet_cash(get_tree(), peer_id)
 	var cut_pct: int = AutoloadBridge.get_cut_percent_display(get_tree(), peer_id)
-	wallet_header_label.text = "💰 Ví Riêng: $%d  |  Hoa Hồng: %d%%" % [wallet, cut_pct]
+	wallet_header_label.text = "Ví Riêng: $%d  |  Hoa Hồng: %d%%" % [wallet, cut_pct]
 	_populate_shop_tab(peer_id, wallet)
 	_populate_skills_tab(peer_id, wallet)
 	_populate_maps_tab(peer_id, wallet)
@@ -327,7 +327,7 @@ func _populate_shop_tab(peer_id: int, wallet: int) -> void:
 
 		var locked_reason: String = ""
 		if item_id == "hacker_deck" and hacker_lv < 1:
-			locked_reason = "🔒 Cần học Skill Hacker Cấp 1"
+			locked_reason = "[Khóa] Cần Kỹ Năng Hacker Cấp 1"
 		elif item_id == "glass_cutter" and has_cutter:
 			locked_reason = "✓ Đã sở hữu Dao cắt kính vĩnh viễn"
 		elif item_id.begins_with("armor_"):
@@ -674,7 +674,7 @@ func _populate_maps_tab(peer_id: int, wallet: int) -> void:
 	var c3: bool = _has_clue(gs, "secret_dossier_3")
 	var clue_cnt: int = int(c1) + int(c2) + int(c3)
 	clue_summary_label.text = (
-		"📂 TIẾN ĐỘ HỒ SƠ MẬT MỞ MAP ĐẶC BIỆT: %d / 3   |   [%s] Hồ Sơ #1 (Khu Ngoại Ô)   [%s] Hồ Sơ #2 (Biệt Thự)   [%s] Hồ Sơ #3 (Biệt Thự)"
+		"TIẾN ĐỘ HỒ SƠ MẬT MỞ MAP ĐẶC BIỆT: %d / 3   |   [%s] Hồ Sơ #1 (Khu Ngoại Ô)   [%s] Hồ Sơ #2 (Biệt Thự)   [%s] Hồ Sơ #3 (Biệt Thự)"
 		% [clue_cnt, "✓" if c1 else "✗", "✓" if c2 else "✗", "✓" if c3 else "✗"]
 	)
 
@@ -771,7 +771,7 @@ func _populate_maps_tab(peer_id: int, wallet: int) -> void:
 		elif mtype == "clues_only" and not unlocked:
 			var lock_lbl: Label = Label.new()
 			lock_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-			lock_lbl.text = "🔒 Đang khóa — Hãy tìm đủ 3 Hồ Sơ Mật trong két sắt các phi vụ trước (%d/3 đã thu thập)." % clue_cnt
+			lock_lbl.text = "[Đang khóa] Tìm đủ 3 Hồ Sơ Mật trong két sắt các phi vụ trước (%d/3 đã thu thập)." % clue_cnt
 			lock_lbl.add_theme_font_size_override("font_size", 13)
 			lock_lbl.add_theme_color_override("font_color", UIThemeBuilder.ACCENT_PURPLE)
 			action_row.add_child(lock_lbl)
@@ -787,7 +787,7 @@ func _populate_maps_tab(peer_id: int, wallet: int) -> void:
 			var btn_launch: Button = Button.new()
 			btn_launch.custom_minimum_size = Vector2(260.0, 40.0)
 			if is_host:
-				btn_launch.text = "🚐 BẮT ĐẦU PHI VỤ ĐÊM (21:00)"
+				btn_launch.text = "BẮT ĐẦU PHI VỤ ĐÊM (21:00)"
 				btn_launch.disabled = false
 			else:
 				btn_launch.text = "Chờ Chủ Phòng (Host) chọn Map"
