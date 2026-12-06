@@ -1,0 +1,1708 @@
+class_name NPCBrain3D
+extends CharacterBody3D
+
+enum NPCRole {
+	CIVILIAN = 0,
+	GUARD = 1,
+	POLICE = 2,
+	SWAT = 3,
+}
+
+enum State {
+	SLEEPING = 0,
+	IDLE_PATROL = 1,
+	ALERT_PATROL = 2,
+	INVESTIGATING = 3,
+	CALLING_POLICE_5S = 4,
+	COMBAT_CHASE = 5,
+	KNOCKED_OUT = 6,
+	ZIP_TIED = 7,
+	ELIMINATED = 8,
+}
+
+const LAYER_WORLD_WALL: int = 1 << 0
+const LAYER_DOOR_BREAKABLE: int = 1 << 1
+const LAYER_PLAYER_BODY: int = 1 << 2
+const LAYER_NPC_HITBOX: int = 1 << 3
+const LAYER_CARRYABLE_HEAVY: int = 1 << 4
+const LAYER_ZONE_TRIGGER: int = 1 << 7
+
+signal state_changed(old_state: int, new_state: int)
+signal woke_up_from_noise(noise_pos: Vector3, source_type: String)
+signal police_call_started(caller: NPCBrain3D, is_lethal: bool, target_body: NPCBrain3D)
+signal police_call_canceled(caller: NPCBrain3D)
+signal police_call_completed(caller: NPCBrain3D, wanted_stars: int, is_lethal: bool, target_body: NPCBrain3D)
+signal npc_knocked_out(npc: NPCBrain3D, duration: float)
+signal npc_zip_tied(npc: NPCBrain3D)
+signal npc_eliminated(npc: NPCBrain3D, weapon_id: String)
+signal player_handcuffed(officer: NPCBrain3D, player: Node3D)
+
+@export var role: NPCRole = NPCRole.CIVILIAN
+@export var npc_display_name_vi: String = "Dân Thường"
+@export var model_glb_path: String = "res://assets/models/characters/npc_civilian.glb"
+@export var max_hp: float = 100.0
+@export var ko_duration_seconds: float = 60.0
+@export var call_duration_seconds: float = 5.0
+@export var vision_range: float = 15.0
+@export var vision_fov_deg: float = 125.0
+@export var hearing_sensitivity: float = 1.0
+@export var noise_wake_threshold: float = 0.5
+@export var patrol_speed: float = 2.4
+@export var panic_run_speed: float = 4.6
+@export var chase_speed: float = 5.0
+@export var arrest_range: float = 2.25
+@export var patrol_waypoints: PackedVector3Array = PackedVector3Array()
+@export var patrol_waypoint_nodes: Array[NodePath] = []
+@export var is_station_officer: bool = false
+
+var state: State = State.SLEEPING
+var hp: float = 100.0
+var ko_hp: float = 100.0
+var ko_recovery_timer: float = 0.0
+var call_timer: float = 0.0
+
+## Strict One-Time Anti-Infinite-Loop Report Flags
+var incident_reported_once: bool = false
+var self_wakeup_reported_once: bool = false
+var intruder_reported_once: bool = false
+var was_reported_as_corpse: bool = false
+
+## Sleep / Carry / Cover Flags
+var has_woken_permanently: bool = false
+var is_zip_tied: bool = false
+var is_hidden_in_cover: bool = false
+var is_being_carried: bool = false
+var is_heavy_carryable: bool = false
+var weight_class: String = "HEAVY_TWO_HAND"
+
+## Active Police Call Tracking
+var pending_report_target: NPCBrain3D = null
+var pending_report_lethal: bool = false
+var pending_report_self_wakeup: bool = false
+var pending_report_intruder: bool = false
+
+## Combat & Navigation State
+var current_target_player: Node3D = null
+var last_known_threat_pos: Vector3 = Vector3.ZERO
+var has_threat_pos: bool = false
+var investigation_target: Vector3 = Vector3.ZERO
+var investigate_timer: float = 0.0
+var attack_cooldown_timer: float = 0.0
+var vision_scan_timer: float = 0.0
+var ping_highlight_timer: float = 0.0
+var is_ping_highlighted: bool = false
+var carrier_node: Node3D = null
+
+var head_hitbox: NPCHitbox3D = null
+var body_hitbox: NPCHitbox3D = null
+var body_collider: CollisionShape3D = null
+var visual_root: Node3D = null
+var ziptie_visual: MeshInstance3D = null
+var call_billboard_root: Node3D = null
+var call_label_3d: Label3D = null
+var call_bar_fill_pivot: Node3D = null
+
+var _resolved_waypoints: Array[Vector3] = []
+var _waypoint_index: int = 0
+var _panic_target_pos: Vector3 = Vector3.ZERO
+var _panic_retarget_timer: float = 0.0
+var _spawn_origin: Vector3 = Vector3.ZERO
+var _recent_shot_ids: Array[int] = []
+var _ping_overlay_material: StandardMaterial3D = null
+var _rng: RandomNumberGenerator = RandomNumberGenerator.new()
+
+
+func _init() -> void:
+	collision_layer = 0
+	collision_mask = LAYER_WORLD_WALL | LAYER_DOOR_BREAKABLE
+	_rng.randomize()
+
+
+func _ready() -> void:
+	_spawn_origin = _safe_world_pos()
+	hp = max_hp
+	ko_hp = max_hp
+	add_to_group("npc")
+	add_to_group("npcs")
+	add_to_group("pingable")
+	add_to_group("interactable")
+	_apply_role_defaults()
+	_ensure_structure()
+	_build_default_waypoints()
+	_connect_noise_bus()
+	_initialize_starting_state()
+	_update_physics_layers_for_state()
+	_update_call_billboard()
+
+
+func _apply_role_defaults() -> void:
+	match role:
+		NPCRole.CIVILIAN:
+			if npc_display_name_vi.is_empty():
+				npc_display_name_vi = "Dân Thường"
+			if model_glb_path.is_empty():
+				model_glb_path = "res://assets/models/characters/npc_civilian.glb"
+		NPCRole.GUARD:
+			if npc_display_name_vi == "Dân Thường" or npc_display_name_vi.is_empty():
+				npc_display_name_vi = "Bảo Vệ"
+			if model_glb_path.ends_with("npc_civilian.glb") or model_glb_path.is_empty():
+				model_glb_path = "res://assets/models/characters/npc_guard.glb"
+			vision_range = maxf(vision_range, 18.0)
+			patrol_speed = maxf(patrol_speed, 2.8)
+			chase_speed = maxf(chase_speed, 4.9)
+			add_to_group("npc_guard")
+		NPCRole.POLICE:
+			if npc_display_name_vi == "Dân Thường" or npc_display_name_vi.is_empty():
+				npc_display_name_vi = "Cảnh Sát"
+			if model_glb_path.ends_with("npc_civilian.glb") or model_glb_path.is_empty():
+				model_glb_path = "res://assets/models/characters/npc_police.glb"
+			vision_range = maxf(vision_range, 20.0)
+			patrol_speed = maxf(patrol_speed, 3.0)
+			chase_speed = maxf(chase_speed, 5.3)
+			add_to_group("npc_police")
+		NPCRole.SWAT:
+			if npc_display_name_vi == "Dân Thường" or npc_display_name_vi.is_empty():
+				npc_display_name_vi = "Đặc Nhiệm SWAT"
+			if model_glb_path.ends_with("npc_civilian.glb") or model_glb_path.is_empty():
+				model_glb_path = "res://assets/models/characters/npc_swat.glb"
+			vision_range = maxf(vision_range, 28.0)
+			patrol_speed = maxf(patrol_speed, 3.6)
+			chase_speed = maxf(chase_speed, 5.8)
+			add_to_group("npc_swat")
+
+
+func _initialize_starting_state() -> void:
+	if role == NPCRole.CIVILIAN and not has_woken_permanently:
+		_set_state(State.SLEEPING)
+	elif role == NPCRole.SWAT:
+		has_woken_permanently = true
+		_set_state(State.COMBAT_CHASE)
+	else:
+		# Guards and Street/Station Police start awake patrolling from 21:00
+		has_woken_permanently = true
+		_set_state(State.ALERT_PATROL)
+
+
+func _ensure_structure() -> void:
+	# 1. Inner CharacterBody3D physics capsule (strictly inside BodyHitbox so Area3D hitboxes intercept rays first)
+	var existing_col: Node = get_node_or_null("BodyCollider")
+	if existing_col is CollisionShape3D:
+		body_collider = existing_col as CollisionShape3D
+	else:
+		body_collider = CollisionShape3D.new()
+		body_collider.name = "BodyCollider"
+		var cap := CapsuleShape3D.new()
+		cap.radius = 0.26
+		cap.height = 1.24
+		body_collider.shape = cap
+		body_collider.position = Vector3(0.0, 0.62, 0.0)
+		add_child(body_collider)
+
+	# 2. HeadHitbox (Layer 4 NPC_Hitbox, is_head = true)
+	var existing_head: Node = get_node_or_null("HeadHitbox")
+	if existing_head is NPCHitbox3D:
+		head_hitbox = existing_head as NPCHitbox3D
+	else:
+		head_hitbox = NPCHitbox3D.new()
+		head_hitbox.name = "HeadHitbox"
+		head_hitbox.position = Vector3(0.0, 1.58, 0.0)
+		var head_shape := CollisionShape3D.new()
+		head_shape.name = "CollisionShape3D"
+		var sphere := SphereShape3D.new()
+		sphere.radius = 0.26
+		head_shape.shape = sphere
+		head_hitbox.add_child(head_shape)
+		add_child(head_hitbox)
+	head_hitbox.is_head = true
+	head_hitbox.npc_brain = self
+
+	# 3. BodyHitbox (Layer 4 NPC_Hitbox, is_head = false)
+	var existing_body: Node = get_node_or_null("BodyHitbox")
+	if existing_body is NPCHitbox3D:
+		body_hitbox = existing_body as NPCHitbox3D
+	else:
+		body_hitbox = NPCHitbox3D.new()
+		body_hitbox.name = "BodyHitbox"
+		body_hitbox.position = Vector3(0.0, 0.68, 0.0)
+		var body_shape := CollisionShape3D.new()
+		body_shape.name = "CollisionShape3D"
+		var torso_cap := CapsuleShape3D.new()
+		torso_cap.radius = 0.38
+		torso_cap.height = 1.34
+		body_shape.shape = torso_cap
+		body_hitbox.add_child(body_shape)
+		add_child(body_hitbox)
+	body_hitbox.is_head = false
+	body_hitbox.npc_brain = self
+
+	# 4. VisualRoot (.glb model if imported, otherwise procedural low-poly character mesh)
+	var existing_vis: Node = get_node_or_null("VisualRoot")
+	if existing_vis is Node3D:
+		visual_root = existing_vis as Node3D
+	else:
+		visual_root = Node3D.new()
+		visual_root.name = "VisualRoot"
+		add_child(visual_root)
+	if visual_root.get_child_count() == 0:
+		_populate_visual_model()
+
+	# 5. Zip-tie visual indicator on back/wrists
+	var existing_zt: Node = visual_root.get_node_or_null("ZiptieVisual")
+	if existing_zt is MeshInstance3D:
+		ziptie_visual = existing_zt as MeshInstance3D
+	else:
+		ziptie_visual = MeshInstance3D.new()
+		ziptie_visual.name = "ZiptieVisual"
+		var zt_mesh := BoxMesh.new()
+		zt_mesh.size = Vector3(0.32, 0.06, 0.12)
+		ziptie_visual.mesh = zt_mesh
+		var zt_mat := StandardMaterial3D.new()
+		zt_mat.albedo_color = Color(0.95, 0.85, 0.15, 1.0)
+		zt_mat.roughness = 0.4
+		ziptie_visual.material_override = zt_mat
+		ziptie_visual.position = Vector3(0.0, 0.78, 0.22)
+		ziptie_visual.visible = false
+		visual_root.add_child(ziptie_visual)
+
+	# 6. 3D Billboard Progress Bar (0.0 -> 5.0s) above NPC head
+	var existing_bb: Node = get_node_or_null("CallProgressBillboard")
+	if existing_bb is Node3D:
+		call_billboard_root = existing_bb as Node3D
+		call_label_3d = call_billboard_root.get_node_or_null("CallLabel") as Label3D
+		call_bar_fill_pivot = call_billboard_root.get_node_or_null("BarFillPivot") as Node3D
+	else:
+		call_billboard_root = Node3D.new()
+		call_billboard_root.name = "CallProgressBillboard"
+		call_billboard_root.position = Vector3(0.0, 2.22, 0.0)
+		add_child(call_billboard_root)
+
+		call_label_3d = Label3D.new()
+		call_label_3d.name = "CallLabel"
+		call_label_3d.position = Vector3(0.0, 0.20, 0.0)
+		call_label_3d.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+		call_label_3d.font_size = 28
+		call_label_3d.outline_size = 8
+		call_label_3d.modulate = Color(1.0, 0.28, 0.20, 1.0)
+		call_label_3d.text = "ĐANG GỌI CẢNH SÁT!"
+		call_billboard_root.add_child(call_label_3d)
+
+		var bar_bg := MeshInstance3D.new()
+		bar_bg.name = "BarBg"
+		var bg_quad := QuadMesh.new()
+		bg_quad.size = Vector2(1.04, 0.14)
+		bar_bg.mesh = bg_quad
+		var bg_mat := StandardMaterial3D.new()
+		bg_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		bg_mat.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
+		bg_mat.albedo_color = Color(0.08, 0.08, 0.10, 0.92)
+		bg_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		bar_bg.material_override = bg_mat
+		call_billboard_root.add_child(bar_bg)
+
+		call_bar_fill_pivot = Node3D.new()
+		call_bar_fill_pivot.name = "BarFillPivot"
+		call_bar_fill_pivot.position = Vector3(0.0, 0.0, 0.01)
+		call_billboard_root.add_child(call_bar_fill_pivot)
+
+		var bar_fill := MeshInstance3D.new()
+		bar_fill.name = "BarFill"
+		var fill_quad := QuadMesh.new()
+		fill_quad.size = Vector2(1.0, 0.10)
+		bar_fill.mesh = fill_quad
+		var fill_mat := StandardMaterial3D.new()
+		fill_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		fill_mat.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
+		fill_mat.albedo_color = Color(1.0, 0.22, 0.15, 1.0)
+		bar_fill.material_override = fill_mat
+		call_bar_fill_pivot.add_child(bar_fill)
+
+		call_billboard_root.visible = false
+
+
+func _populate_visual_model() -> void:
+	var loaded_model: bool = false
+	if not model_glb_path.is_empty() and ResourceLoader.exists(model_glb_path):
+		var packed: Resource = load(model_glb_path)
+		if packed is PackedScene:
+			var inst: Node = (packed as PackedScene).instantiate()
+			if inst is Node3D:
+				inst.name = "ModelInstance"
+				visual_root.add_child(inst)
+				loaded_model = true
+	if loaded_model:
+		return
+
+	# Procedural flat-shaded PBR fallback matching Head/Torso/Arms/Legs structure
+	var outfit_color: Color = Color(0.45, 0.55, 0.65, 1.0)
+	var head_color: Color = Color(0.88, 0.73, 0.60, 1.0)
+	var emissive_visor: bool = false
+	var visor_color: Color = Color(1.0, 0.2, 0.1, 1.0)
+
+	match role:
+		NPCRole.CIVILIAN:
+			outfit_color = Color(0.46, 0.58, 0.72, 1.0)
+		NPCRole.GUARD:
+			outfit_color = Color(0.20, 0.22, 0.26, 1.0)
+			emissive_visor = true
+			visor_color = Color(1.0, 0.65, 0.12, 1.0)
+		NPCRole.POLICE:
+			outfit_color = Color(0.12, 0.24, 0.56, 1.0)
+		NPCRole.SWAT:
+			outfit_color = Color(0.10, 0.11, 0.13, 1.0)
+			head_color = Color(0.12, 0.13, 0.16, 1.0)
+			emissive_visor = true
+			visor_color = Color(1.0, 0.16, 0.12, 1.0)
+
+	var cloth_mat := StandardMaterial3D.new()
+	cloth_mat.albedo_color = outfit_color
+	cloth_mat.roughness = 0.88
+
+	var skin_mat := StandardMaterial3D.new()
+	skin_mat.albedo_color = head_color
+	skin_mat.roughness = 0.85
+
+	var torso := MeshInstance3D.new()
+	torso.name = "Torso"
+	var torso_box := BoxMesh.new()
+	torso_box.size = Vector3(0.48, 0.62, 0.28)
+	torso.mesh = torso_box
+	torso.material_override = cloth_mat
+	torso.position = Vector3(0.0, 1.02, 0.0)
+	visual_root.add_child(torso)
+
+	var head := MeshInstance3D.new()
+	head.name = "Head"
+	var head_cap := CapsuleMesh.new()
+	head_cap.radius = 0.17
+	head_cap.height = 0.40
+	head.mesh = head_cap
+	head.material_override = skin_mat
+	head.position = Vector3(0.0, 1.56, 0.0)
+	visual_root.add_child(head)
+
+	if emissive_visor:
+		var visor := MeshInstance3D.new()
+		visor.name = "Visor"
+		var v_box := BoxMesh.new()
+		v_box.size = Vector3(0.26, 0.07, 0.08)
+		visor.mesh = v_box
+		var v_mat := StandardMaterial3D.new()
+		v_mat.albedo_color = visor_color
+		v_mat.emission_enabled = true
+		v_mat.emission = visor_color
+		v_mat.emission_energy_multiplier = 2.4
+		visor.material_override = v_mat
+		visor.position = Vector3(0.0, 0.03, -0.15)
+		head.add_child(visor)
+
+	for side_idx: int in [-1, 1]:
+		var arm := MeshInstance3D.new()
+		arm.name = "LeftArm" if side_idx < 0 else "RightArm"
+		var arm_box := BoxMesh.new()
+		arm_box.size = Vector3(0.14, 0.56, 0.14)
+		arm.mesh = arm_box
+		arm.material_override = cloth_mat
+		arm.position = Vector3(float(side_idx) * 0.33, 1.00, 0.0)
+		visual_root.add_child(arm)
+
+		var leg := MeshInstance3D.new()
+		leg.name = "LeftLeg" if side_idx < 0 else "RightLeg"
+		var leg_box := BoxMesh.new()
+		leg_box.size = Vector3(0.17, 0.68, 0.18)
+		leg.mesh = leg_box
+		leg.material_override = cloth_mat
+		leg.position = Vector3(float(side_idx) * 0.14, 0.34, 0.0)
+		visual_root.add_child(leg)
+
+
+func _build_default_waypoints() -> void:
+	_resolved_waypoints.clear()
+	for np: NodePath in patrol_waypoint_nodes:
+		if not np.is_empty() and is_inside_tree():
+			var marker: Node = get_node_or_null(np)
+			if marker is Node3D:
+				_resolved_waypoints.append((marker as Node3D).global_position)
+	for wp: Vector3 in patrol_waypoints:
+		_resolved_waypoints.append(wp)
+	if _resolved_waypoints.is_empty():
+		var o: Vector3 = _spawn_origin
+		_resolved_waypoints = [
+			o + Vector3(2.8, 0.0, 0.0),
+			o + Vector3(2.8, 0.0, 2.8),
+			o + Vector3(-2.8, 0.0, 2.8),
+			o + Vector3(-2.8, 0.0, -2.2),
+		]
+
+
+func _connect_noise_bus() -> void:
+	if not is_inside_tree():
+		return
+	var nb: Node = get_tree().root.get_node_or_null("NoiseBus")
+	if nb != null and nb.has_signal("noise_emitted"):
+		var cb: Callable = Callable(self, "_on_noise_bus_emitted")
+		if not nb.is_connected("noise_emitted", cb):
+			nb.connect("noise_emitted", cb)
+
+
+func _on_noise_bus_emitted(
+	arg0: Variant = null,
+	arg1: Variant = null,
+	arg2: Variant = "",
+	arg3: Variant = -1,
+	_arg4: Variant = null
+) -> void:
+	if arg0 is Dictionary:
+		var d: Dictionary = arg0 as Dictionary
+		var d_pos: Vector3 = d.get("position", d.get("pos", Vector3.ZERO)) as Vector3
+		var d_rad: float = float(d.get("radius", 0.0))
+		var d_src: String = String(d.get("source_type", d.get("type", "")))
+		var d_pid: int = int(d.get("peer_id", -1))
+		hear_noise(d_pos, d_rad, d_src, d_pid)
+		return
+	if arg0 is Vector3:
+		var n_pos: Vector3 = arg0 as Vector3
+		var n_rad: float = float(arg1) if arg1 != null else 0.0
+		var n_src: String = String(arg2) if arg2 != null else ""
+		var n_pid: int = int(arg3) if arg3 != null else -1
+		hear_noise(n_pos, n_rad, n_src, n_pid)
+
+
+func hear_noise(noise_pos: Vector3, radius: float, source_type: String = "", _peer_id: int = -1) -> bool:
+	if is_incapacitated():
+		return false
+	if radius <= 0.0:
+		return false
+	var src_lower: String = source_type.to_lower()
+	if src_lower == "npc_footstep" or src_lower == "ambient":
+		return false
+
+	var effective_radius: float = radius * hearing_sensitivity
+	var dist: float = global_position.distance_to(noise_pos)
+	if dist > effective_radius or radius < noise_wake_threshold:
+		return false
+
+	# Civilian asleep at 21:00 -> wakes up permanently for the night & continuously patrols rooms!
+	if state == State.SLEEPING:
+		wake_up_permanently(noise_pos, source_type)
+		return true
+
+	# Hacker Lv2 Fake Camera Alarm lures Guards & Police directly to the camera's coordinates!
+	var is_fake_camera_alarm: bool = src_lower.contains("fake") or src_lower.contains("camera")
+	if is_fake_camera_alarm and state != State.CALLING_POLICE_5S:
+		investigate_point(noise_pos, 9.0)
+		return true
+
+	if state in [State.IDLE_PATROL, State.ALERT_PATROL, State.INVESTIGATING]:
+		investigate_point(noise_pos, 5.5)
+		return true
+
+	return false
+
+
+func wake_up_permanently(first_check_pos: Vector3 = Vector3.INF, source_type: String = "noise") -> void:
+	if is_incapacitated():
+		return
+	has_woken_permanently = true
+	var self_pos: Vector3 = _safe_world_pos()
+	var check_pt: Vector3 = self_pos if first_check_pos == Vector3.INF else first_check_pos
+	if first_check_pos != Vector3.INF:
+		# Prepend noise origin so civilian checks where the sound came from while continuously patrolling
+		if _resolved_waypoints.is_empty():
+			_build_default_waypoints()
+		_resolved_waypoints.insert(0, Vector3(check_pt.x, self_pos.y, check_pt.z))
+		_waypoint_index = 0
+	_set_state(State.ALERT_PATROL)
+	_set_ragdoll_pose(false)
+	woke_up_from_noise.emit(check_pt, source_type)
+
+
+func investigate_point(target_pos: Vector3, duration: float = 6.0) -> void:
+	if is_incapacitated() or state == State.CALLING_POLICE_5S:
+		return
+	has_woken_permanently = true
+	var self_pos: Vector3 = _safe_world_pos()
+	investigation_target = Vector3(target_pos.x, self_pos.y, target_pos.z)
+	investigate_timer = maxf(duration, 1.5)
+	_set_state(State.INVESTIGATING)
+
+
+func _physics_process(delta: float) -> void:
+	if ping_highlight_timer > 0.0:
+		ping_highlight_timer = maxf(0.0, ping_highlight_timer - delta)
+		if ping_highlight_timer <= 0.0:
+			_clear_ping_overlay()
+
+	if attack_cooldown_timer > 0.0:
+		attack_cooldown_timer = maxf(0.0, attack_cooldown_timer - delta)
+
+	if is_being_carried:
+		if carrier_node != null and is_instance_valid(carrier_node):
+			var forward_dir: Vector3 = -carrier_node.global_transform.basis.z.normalized()
+			global_position = carrier_node.global_position + Vector3(0.0, 1.05, 0.0) + forward_dir * 0.85
+		return
+
+	match state:
+		State.SLEEPING:
+			_apply_gravity_and_friction(delta)
+		State.IDLE_PATROL, State.ALERT_PATROL:
+			_process_patrol(delta)
+			_process_vision_checks(delta)
+		State.INVESTIGATING:
+			_process_investigating(delta)
+			_process_vision_checks(delta)
+		State.CALLING_POLICE_5S:
+			_process_calling_police_5s(delta)
+		State.COMBAT_CHASE:
+			_process_combat_chase(delta)
+			_process_vision_checks(delta)
+		State.KNOCKED_OUT:
+			_apply_gravity_and_friction(delta)
+			if not is_zip_tied:
+				ko_recovery_timer -= delta
+				if ko_recovery_timer <= 0.0:
+					_recover_from_knockout()
+		State.ZIP_TIED, State.ELIMINATED:
+			_apply_gravity_and_friction(delta)
+
+
+func _apply_gravity_and_friction(delta: float) -> void:
+	if not is_on_floor():
+		velocity.y -= 18.0 * delta
+	else:
+		if velocity.y < 0.0:
+			velocity.y = 0.0
+	velocity.x = move_toward(velocity.x, 0.0, 14.0 * delta)
+	velocity.z = move_toward(velocity.z, 0.0, 14.0 * delta)
+	if velocity.length_squared() > 0.0004:
+		move_and_slide()
+
+
+func _move_toward_point(target_pos: Vector3, move_spd: float, delta: float) -> float:
+	var flat_delta: Vector3 = Vector3(target_pos.x - global_position.x, 0.0, target_pos.z - global_position.z)
+	var dist: float = flat_delta.length()
+	if dist > 0.15:
+		var dir: Vector3 = flat_delta / dist
+		velocity.x = dir.x * move_spd
+		velocity.z = dir.z * move_spd
+		if visual_root != null and not is_incapacitated():
+			var target_yaw: float = atan2(-dir.x, -dir.z)
+			visual_root.rotation.y = lerp_angle(visual_root.rotation.y, target_yaw, minf(1.0, 10.0 * delta))
+	else:
+		velocity.x = 0.0
+		velocity.z = 0.0
+
+	if not is_on_floor():
+		velocity.y -= 18.0 * delta
+	elif velocity.y < 0.0:
+		velocity.y = 0.0
+
+	move_and_slide()
+	return dist
+
+
+func _process_patrol(delta: float) -> void:
+	# Police & SWAT automatically transition into pursuit when Wanted Stars >= 1 (or >= 3 for SWAT)
+	if role == NPCRole.POLICE and _get_wanted_stars() >= 1:
+		var wanted_target: Node3D = _find_nearest_active_player(38.0)
+		if wanted_target != null:
+			current_target_player = wanted_target
+			_set_state(State.COMBAT_CHASE)
+			return
+	elif role == NPCRole.SWAT:
+		_set_state(State.COMBAT_CHASE)
+		return
+
+	if _resolved_waypoints.is_empty():
+		_build_default_waypoints()
+	if _resolved_waypoints.is_empty():
+		_apply_gravity_and_friction(delta)
+		return
+
+	var wp: Vector3 = _resolved_waypoints[_waypoint_index % _resolved_waypoints.size()]
+	var dist: float = _move_toward_point(wp, patrol_speed, delta)
+	if dist <= 0.55 or is_on_wall():
+		_waypoint_index = (_waypoint_index + 1) % _resolved_waypoints.size()
+
+
+func _process_investigating(delta: float) -> void:
+	investigate_timer -= delta
+	var dist: float = _move_toward_point(investigation_target, patrol_speed * 1.18, delta)
+	if dist <= 0.75:
+		if visual_root != null:
+			visual_root.rotation.y += 2.2 * delta
+	if investigate_timer <= 0.0:
+		_set_state(State.ALERT_PATROL)
+
+
+func _process_vision_checks(delta: float) -> void:
+	vision_scan_timer -= delta
+	if vision_scan_timer > 0.0:
+		return
+	vision_scan_timer = 0.15
+
+	if not is_inside_tree() or is_incapacitated() or state == State.SLEEPING or state == State.CALLING_POLICE_5S:
+		return
+
+	# 1. Check for un-reported knocked-out / zip-tied / eliminated NPC bodies first
+	var npcs: Array[Node] = get_tree().get_nodes_in_group("npc")
+	for node: Node in npcs:
+		if node == self or not (node is NPCBrain3D):
+			continue
+		var other: NPCBrain3D = node as NPCBrain3D
+		if can_see_unreported_body(other):
+			notify_saw_body(other)
+			if state == State.CALLING_POLICE_5S:
+				return
+
+	# 2. Check for intruding players
+	var players: Array[Node3D] = _get_all_player_nodes()
+	for p: Node3D in players:
+		if _is_player_jailed(p):
+			continue
+		if _has_vision_to_node(p):
+			spot_player(p)
+			if state == State.CALLING_POLICE_5S or state == State.COMBAT_CHASE:
+				return
+
+
+func can_see_unreported_body(other: NPCBrain3D) -> bool:
+	if other == null or not is_instance_valid(other) or other == self:
+		return false
+	if not other.is_incapacitated():
+		return false
+	if other.is_hidden_in_cover:
+		return false
+	if other.incident_reported_once:
+		return false
+	if is_incapacitated() or state == State.SLEEPING:
+		return false
+	return _has_vision_to_node(other)
+
+
+func notify_saw_body(other: NPCBrain3D) -> bool:
+	if other == null or not is_instance_valid(other):
+		return false
+	if not other.is_incapacitated():
+		return false
+	if other.is_hidden_in_cover:
+		return false
+	if other.incident_reported_once:
+		return false
+	var body_is_lethal: bool = other.state == State.ELIMINATED
+	return try_trigger_police_call(body_is_lethal, other)
+
+
+func spot_player(player: Node3D) -> void:
+	if player == null or not is_instance_valid(player) or is_incapacitated():
+		return
+	if _is_player_jailed(player):
+		return
+
+	current_target_player = player
+	last_known_threat_pos = player.global_position
+	has_threat_pos = true
+
+	if role == NPCRole.CIVILIAN:
+		if not intruder_reported_once:
+			try_trigger_police_call(false, null)
+	elif role == NPCRole.GUARD:
+		if not intruder_reported_once:
+			try_trigger_police_call(false, null)
+		else:
+			_set_state(State.COMBAT_CHASE)
+	elif role == NPCRole.POLICE or role == NPCRole.SWAT:
+		if _get_wanted_stars() < 1:
+			_raise_wanted_stars_non_lethal()
+		_set_state(State.COMBAT_CHASE)
+
+
+func try_trigger_police_call(reason_is_lethal: bool, target_body: NPCBrain3D = null) -> bool:
+	if state in [State.KNOCKED_OUT, State.ZIP_TIED, State.ELIMINATED]:
+		return false
+	if target_body != null:
+		if target_body.is_hidden_in_cover:
+			return false
+		if target_body.incident_reported_once:
+			return false
+
+	var incoming_is_lethal: bool = reason_is_lethal or (target_body != null and target_body.state == State.ELIMINATED)
+	if state == State.CALLING_POLICE_5S:
+		# Allow upgrading an in-progress non-lethal call to 3-star SWAT if an unreported ELIMINATED corpse is spotted!
+		if incoming_is_lethal and not pending_report_lethal:
+			pending_report_lethal = true
+			pending_report_target = target_body
+			_update_call_billboard()
+			return true
+		return false
+
+	has_woken_permanently = true
+	pending_report_target = target_body
+	pending_report_lethal = incoming_is_lethal
+	pending_report_self_wakeup = false
+	pending_report_intruder = (target_body == null)
+	call_timer = 0.0
+	_pick_next_erratic_panic_point()
+	_set_state(State.CALLING_POLICE_5S)
+	_update_call_billboard()
+	police_call_started.emit(self, pending_report_lethal, target_body)
+	return true
+
+
+func _process_calling_police_5s(delta: float) -> void:
+	# If another witness already reported this exact body while we were dialing, stop cleanly
+	if pending_report_target != null and is_instance_valid(pending_report_target):
+		if pending_report_target.incident_reported_once:
+			_cancel_police_call(false)
+			_set_state(State.ALERT_PATROL)
+			return
+
+	# Upgrade an in-progress non-lethal call to lethal SWAT if running past an unreported dead corpse
+	if not pending_report_lethal and is_inside_tree():
+		for node: Node in get_tree().get_nodes_in_group("npc"):
+			if node != self and node is NPCBrain3D:
+				var other_npc: NPCBrain3D = node as NPCBrain3D
+				if other_npc.state == State.ELIMINATED and can_see_unreported_body(other_npc):
+					try_trigger_police_call(true, other_npc)
+					break
+
+	# Run erratically around interior waypoints while calling police
+	_panic_retarget_timer -= delta
+	var dist: float = _move_toward_point(_panic_target_pos, panic_run_speed, delta)
+	if dist <= 0.65 or _panic_retarget_timer <= 0.0 or is_on_wall():
+		_pick_next_erratic_panic_point()
+
+	advance_police_call(delta)
+
+
+func advance_police_call(delta: float) -> void:
+	if state != State.CALLING_POLICE_5S:
+		return
+	call_timer += maxf(delta, 0.0)
+	_update_call_billboard()
+	if call_timer >= call_duration_seconds:
+		_complete_police_call()
+
+
+func get_call_progress_ratio() -> float:
+	if call_duration_seconds <= 0.001:
+		return 1.0
+	return clampf(call_timer / call_duration_seconds, 0.0, 1.0)
+
+
+func _pick_next_erratic_panic_point() -> void:
+	_panic_retarget_timer = _rng.randf_range(0.55, 1.25)
+	if not _resolved_waypoints.is_empty() and _rng.randf() < 0.65:
+		var idx: int = _rng.randi_range(0, _resolved_waypoints.size() - 1)
+		_panic_target_pos = _resolved_waypoints[idx] + Vector3(_rng.randf_range(-1.4, 1.4), 0.0, _rng.randf_range(-1.4, 1.4))
+	else:
+		var origin_pt: Vector3 = _safe_world_pos()
+		_panic_target_pos = origin_pt + Vector3(_rng.randf_range(-4.0, 4.0), 0.0, _rng.randf_range(-4.0, 4.0))
+
+
+func _safe_world_pos() -> Vector3:
+	return global_position if is_inside_tree() else position
+
+
+func _cancel_police_call(emit_cancel_sig: bool = true) -> void:
+	var was_calling: bool = (state == State.CALLING_POLICE_5S)
+	call_timer = 0.0
+	pending_report_target = null
+	pending_report_lethal = false
+	pending_report_self_wakeup = false
+	pending_report_intruder = false
+	_update_call_billboard()
+	if was_calling and emit_cancel_sig:
+		police_call_canceled.emit(self)
+
+
+func _complete_police_call() -> void:
+	var reported_body: NPCBrain3D = pending_report_target
+	var was_lethal: bool = pending_report_lethal
+
+	# Mark strict one-time anti-infinite-loop flags ONLY after full 5.0s completion!
+	if reported_body != null and is_instance_valid(reported_body):
+		reported_body.incident_reported_once = true
+		if reported_body.state == State.ELIMINATED:
+			reported_body.was_reported_as_corpse = true
+	if pending_report_self_wakeup:
+		self_wakeup_reported_once = true
+		incident_reported_once = true
+	if pending_report_intruder:
+		intruder_reported_once = true
+
+	var final_stars: int = 1
+	if was_lethal:
+		final_stars = _set_wanted_stars_to_swat()
+	else:
+		final_stars = _raise_wanted_stars_non_lethal()
+
+	call_timer = 0.0
+	pending_report_target = null
+	pending_report_lethal = false
+	pending_report_self_wakeup = false
+	pending_report_intruder = false
+	_update_call_billboard()
+
+	_broadcast_police_dispatch(global_position, final_stars, was_lethal)
+	police_call_completed.emit(self, final_stars, was_lethal, reported_body)
+
+	if role in [NPCRole.GUARD, NPCRole.POLICE, NPCRole.SWAT] and current_target_player != null and is_instance_valid(current_target_player):
+		_set_state(State.COMBAT_CHASE)
+	else:
+		_set_state(State.ALERT_PATROL)
+
+
+func _update_call_billboard() -> void:
+	if call_billboard_root == null:
+		return
+	var active: bool = (state == State.CALLING_POLICE_5S)
+	call_billboard_root.visible = active
+	if not active:
+		return
+	var ratio: float = get_call_progress_ratio()
+	if call_bar_fill_pivot != null:
+		call_bar_fill_pivot.scale.x = maxf(ratio, 0.001)
+		call_bar_fill_pivot.position.x = -0.5 * (1.0 - ratio)
+	if call_label_3d != null:
+		var remain: float = maxf(0.0, call_duration_seconds - call_timer)
+		call_label_3d.text = "GỌI CẢNH SÁT %.1fs" % remain
+
+
+func _process_combat_chase(delta: float) -> void:
+	if current_target_player == null or not is_instance_valid(current_target_player) or _is_player_jailed(current_target_player):
+		current_target_player = _find_nearest_active_player(45.0 if role == NPCRole.SWAT else 28.0)
+
+	if current_target_player == null:
+		if role == NPCRole.SWAT and has_threat_pos:
+			var dist_last: float = _move_toward_point(last_known_threat_pos, chase_speed, delta)
+			if dist_last <= 1.2:
+				has_threat_pos = false
+		else:
+			_set_state(State.ALERT_PATROL)
+		return
+
+	var target_pos: Vector3 = current_target_player.global_position
+	last_known_threat_pos = target_pos
+	has_threat_pos = true
+	var dist_to_player: float = global_position.distance_to(target_pos)
+	var player_downed: bool = _is_player_downed_crawling(current_target_player)
+
+	# Police (and SWAT closing in) handcuff DOWNED_CRAWLING players and send them to JailCell!
+	if player_downed:
+		if role in [NPCRole.POLICE, NPCRole.SWAT]:
+			if dist_to_player <= arrest_range:
+				if try_handcuff_player(current_target_player):
+					current_target_player = null
+					return
+			_move_toward_point(target_pos, chase_speed, delta)
+			return
+		else:
+			# Guard switches to another standing intruder if current one is downed
+			var next_standing: Node3D = _find_nearest_standing_player(22.0)
+			if next_standing != null:
+				current_target_player = next_standing
+			else:
+				_set_state(State.ALERT_PATROL)
+			return
+
+	# Combat vs Standing Player
+	match role:
+		NPCRole.SWAT:
+			if dist_to_player <= 18.0 and _has_clear_line_of_fire(current_target_player):
+				if dist_to_player > 8.5:
+					_move_toward_point(target_pos, chase_speed * 0.65, delta)
+				else:
+					_move_toward_point(global_position, 0.0, delta)
+				if attack_cooldown_timer <= 0.0:
+					attack_cooldown_timer = 0.55
+					_damage_player(current_target_player, 30.0, "swat_rifle")
+			else:
+				_move_toward_point(target_pos, chase_speed, delta)
+		NPCRole.POLICE:
+			if dist_to_player <= 2.1:
+				_move_toward_point(target_pos, chase_speed * 0.4, delta)
+				if attack_cooldown_timer <= 0.0:
+					attack_cooldown_timer = 1.05
+					_damage_player(current_target_player, 28.0, "police_baton")
+			elif dist_to_player <= 6.8 and _has_clear_line_of_fire(current_target_player):
+				_move_toward_point(target_pos, chase_speed * 0.85, delta)
+				if attack_cooldown_timer <= 0.0:
+					attack_cooldown_timer = 2.1
+					_damage_player(current_target_player, 22.0, "police_taser")
+			else:
+				_move_toward_point(target_pos, chase_speed, delta)
+		NPCRole.GUARD:
+			if dist_to_player <= 2.15:
+				_move_toward_point(target_pos, chase_speed * 0.4, delta)
+				if attack_cooldown_timer <= 0.0:
+					attack_cooldown_timer = 1.15
+					_damage_player(current_target_player, 24.0, "guard_baton")
+			else:
+				_move_toward_point(target_pos, chase_speed, delta)
+		_:
+			_set_state(State.ALERT_PATROL)
+
+
+func try_handcuff_player(player: Node3D) -> bool:
+	if player == null or not is_instance_valid(player):
+		return false
+	if is_incapacitated():
+		return false
+	if role not in [NPCRole.POLICE, NPCRole.SWAT]:
+		return false
+	if not _is_player_downed_crawling(player):
+		return false
+	if _is_player_jailed(player):
+		return false
+
+	var station: Node = _find_police_station()
+	if station != null and station.has_method("arrest_player"):
+		station.call("arrest_player", player)
+		player_handcuffed.emit(self, player)
+		return true
+
+	# Fallback if tested without a PoliceStationController node in tree
+	var peer_id: int = _extract_player_peer_id(player)
+	var pps: Node = get_tree().root.get_node_or_null("PlayerProfileStore") if is_inside_tree() else null
+	if pps != null and pps.has_method("confiscate_all_player_gear"):
+		pps.call("confiscate_all_player_gear", peer_id)
+	if player.has_method("set_cuffed_in_jail"):
+		player.call("set_cuffed_in_jail", global_position)
+	player_handcuffed.emit(self, player)
+	return true
+
+
+## Combat / Damage / KO / Zip-Tie / Carry APIs
+
+func take_weapon_hit(hit_info: Dictionary = {}) -> Dictionary:
+	_ensure_structure()
+	var hit_pos_var: Variant = hit_info.get("position", hit_info.get("hit_pos", null))
+	if hit_pos_var is Vector3 and not is_incapacitated():
+		var hp_vec: Vector3 = hit_pos_var as Vector3
+		if hp_vec.y >= global_position.y + 1.38 and head_hitbox != null:
+			return head_hitbox.take_weapon_hit(hit_info)
+	if body_hitbox != null:
+		return body_hitbox.take_weapon_hit(hit_info)
+	return {"handled": false}
+
+
+func apply_non_lethal_stun_damage(
+	stun_amount: float,
+	impulse: Vector3 = Vector3.ZERO,
+	attacker_peer_id: int = -1,
+	weapon_id: String = ""
+) -> void:
+	if state == State.ELIMINATED:
+		return
+	_check_station_attack_escalation(false)
+
+	if state == State.ZIP_TIED:
+		apply_ragdoll_impulse(impulse * 0.5)
+		return
+	if state == State.KNOCKED_OUT:
+		# Non-lethal hits NEVER kill an already knocked-out NPC; just refresh KO timer & jolt
+		ko_recovery_timer = maxf(ko_recovery_timer, ko_duration_seconds)
+		apply_ragdoll_impulse(impulse * 0.55)
+		return
+
+	has_woken_permanently = true
+	ko_hp = maxf(0.0, ko_hp - maxf(stun_amount, 0.0))
+	if ko_hp <= 0.0:
+		knockout_npc(impulse, ko_duration_seconds, attacker_peer_id, weapon_id)
+	else:
+		apply_ragdoll_impulse(impulse * 0.25)
+		_react_to_non_fatal_attack(attacker_peer_id)
+
+
+func apply_lethal_damage(
+	dmg_amount: float,
+	impulse: Vector3 = Vector3.ZERO,
+	attacker_peer_id: int = -1,
+	weapon_id: String = ""
+) -> void:
+	if state == State.ELIMINATED:
+		return
+	_check_station_attack_escalation(true)
+
+	has_woken_permanently = true
+	hp = maxf(0.0, hp - maxf(dmg_amount, 0.0))
+	if hp <= 0.0:
+		eliminate_npc(impulse, attacker_peer_id, weapon_id)
+	else:
+		apply_ragdoll_impulse(impulse * 0.3)
+		if not is_incapacitated():
+			_react_to_non_fatal_attack(attacker_peer_id)
+
+
+func knockout_npc(
+	impulse: Vector3 = Vector3.ZERO,
+	duration: float = 60.0,
+	_attacker_peer_id: int = -1,
+	_weapon_id: String = ""
+) -> void:
+	if state == State.ELIMINATED:
+		return
+	_check_station_attack_escalation(false)
+	if state == State.CALLING_POLICE_5S:
+		_cancel_police_call(true)
+
+	has_woken_permanently = true
+	ko_hp = 0.0
+	if state == State.ZIP_TIED:
+		apply_ragdoll_impulse(impulse * 0.5)
+		return
+
+	ko_recovery_timer = maxf(duration, 0.1)
+	is_heavy_carryable = true
+	add_to_group("carryable_corpse")
+	_set_state(State.KNOCKED_OUT)
+	_set_ragdoll_pose(true)
+	apply_ragdoll_impulse(impulse)
+	_update_physics_layers_for_state()
+	npc_knocked_out.emit(self, ko_recovery_timer)
+
+
+func eliminate_npc(
+	impulse: Vector3 = Vector3.ZERO,
+	_attacker_peer_id: int = -1,
+	weapon_id: String = ""
+) -> void:
+	if state == State.ELIMINATED:
+		apply_ragdoll_impulse(impulse * 0.4)
+		return
+
+	_check_station_attack_escalation(true)
+	if state == State.CALLING_POLICE_5S:
+		_cancel_police_call(true)
+
+	# If previously reported only as non-lethal KO, allow one corpse discovery escalation to 3-star SWAT
+	if incident_reported_once and not was_reported_as_corpse:
+		incident_reported_once = false
+
+	hp = 0.0
+	ko_hp = 0.0
+	ko_recovery_timer = 0.0
+	is_heavy_carryable = true
+	add_to_group("carryable_corpse")
+	_set_state(State.ELIMINATED)
+	_set_ragdoll_pose(true)
+	apply_ragdoll_impulse(impulse)
+	_update_physics_layers_for_state()
+	npc_eliminated.emit(self, weapon_id)
+
+
+func _recover_from_knockout() -> void:
+	if state != State.KNOCKED_OUT or is_zip_tied:
+		return
+	if is_being_carried:
+		end_carry(Vector3.ZERO)
+
+	ko_hp = max_hp
+	is_heavy_carryable = false
+	is_hidden_in_cover = false
+	remove_from_group("carryable_corpse")
+	_set_ragdoll_pose(false)
+	_update_physics_layers_for_state()
+
+	# Waking up from KO without being zip-tied triggers 5s police call (strictly once via self_wakeup_reported_once!)
+	if not self_wakeup_reported_once:
+		pending_report_target = null
+		pending_report_lethal = false
+		pending_report_self_wakeup = true
+		pending_report_intruder = false
+		call_timer = 0.0
+		_pick_next_erratic_panic_point()
+		_set_state(State.CALLING_POLICE_5S)
+		_update_call_billboard()
+		police_call_started.emit(self, false, null)
+	else:
+		_set_state(State.ALERT_PATROL)
+
+
+func apply_ziptie(consume_from_peer_id: int = -1) -> bool:
+	if state != State.KNOCKED_OUT:
+		return false
+	if consume_from_peer_id > 0:
+		if not _try_consume_player_ziptie(consume_from_peer_id):
+			return false
+
+	is_zip_tied = true
+	ko_recovery_timer = 0.0
+	is_heavy_carryable = true
+	_set_state(State.ZIP_TIED)
+	if ziptie_visual != null:
+		ziptie_visual.visible = true
+	_update_physics_layers_for_state()
+	npc_zip_tied.emit(self)
+	return true
+
+
+func try_ziptie_by_player(player: Node) -> bool:
+	if state != State.KNOCKED_OUT or player == null:
+		return false
+	var peer_id: int = _extract_player_peer_id(player)
+	return apply_ziptie(peer_id)
+
+
+func use_utility(player: Node) -> bool:
+	return try_ziptie_by_player(player)
+
+
+## Carry & Bush/Closet Hiding APIs (Gated by PlayerProfileStore.can_lift_heavy(peer_id))
+
+func can_be_carried() -> bool:
+	return is_incapacitated() and not is_being_carried
+
+
+func can_player_carry(peer_id: int) -> bool:
+	if not can_be_carried():
+		return false
+	return _check_can_lift_heavy(peer_id)
+
+
+func try_pickup_body(peer_id: int, holder: Node3D = null) -> bool:
+	if not can_be_carried():
+		return false
+	if not _check_can_lift_heavy(peer_id):
+		return false
+	is_being_carried = true
+	carrier_node = holder
+	set_hidden_in_cover(false)
+	collision_layer = 0
+	velocity = Vector3.ZERO
+	return true
+
+
+func begin_carry(holder: Node3D, peer_id: int = -1) -> bool:
+	var resolved_pid: int = peer_id if peer_id > 0 else _extract_player_peer_id(holder)
+	return try_pickup_body(resolved_pid, holder)
+
+
+func on_picked_up(holder: Node3D) -> bool:
+	return begin_carry(holder)
+
+
+func drop_body(drop_pos: Vector3, throw_impulse: Vector3 = Vector3.ZERO, hide_in_cover: bool = false) -> void:
+	is_being_carried = false
+	carrier_node = null
+	global_position = drop_pos
+	_update_physics_layers_for_state()
+	apply_ragdoll_impulse(throw_impulse)
+	if throw_impulse.length() >= 4.5:
+		_emit_body_drop_noise(drop_pos, clampf(throw_impulse.length() * 1.15, 5.0, 14.0))
+	if hide_in_cover or _is_overlapping_hiding_spot():
+		set_hidden_in_cover(true)
+
+
+func end_carry(throw_impulse: Vector3 = Vector3.ZERO) -> void:
+	drop_body(global_position, throw_impulse, false)
+
+
+func on_dropped(throw_impulse: Vector3 = Vector3.ZERO) -> void:
+	end_carry(throw_impulse)
+
+
+func hide_body_in_cover(peer_id: int, cover_pos: Vector3 = Vector3.INF) -> bool:
+	if not is_incapacitated():
+		return false
+	if not _check_can_lift_heavy(peer_id):
+		return false
+	is_being_carried = false
+	carrier_node = null
+	if cover_pos != Vector3.INF:
+		global_position = cover_pos
+	_update_physics_layers_for_state()
+	set_hidden_in_cover(true)
+	return true
+
+
+func set_hidden_in_cover(hidden: bool) -> void:
+	is_hidden_in_cover = hidden
+	if visual_root != null:
+		visual_root.scale = Vector3(0.88, 0.88, 0.88) if hidden else Vector3.ONE
+
+
+func interact(player: Node) -> bool:
+	if player is Node3D and is_incapacitated() and not is_being_carried:
+		var pid: int = _extract_player_peer_id(player)
+		return try_pickup_body(pid, player as Node3D)
+	return false
+
+
+func get_interaction_prompt(player: Node = null) -> String:
+	if not is_incapacitated() or is_being_carried:
+		return ""
+	var pid: int = _extract_player_peer_id(player) if player != null else 1
+	var can_lift: bool = _check_can_lift_heavy(pid)
+	var lift_hint: String = "[E] Bế xác đem giấu" if can_lift else "Cần Skill Khuân Nặng Cấp 1 để bế xác"
+	if state == State.KNOCKED_OUT and not is_zip_tied:
+		return "%s | [F] Trói dây rút" % lift_hint
+	return lift_hint
+
+
+## Ping 5s Through-Wall Red Highlight
+
+func apply_ping_highlight(duration: float = 5.0) -> void:
+	ping_highlight_timer = maxf(duration, 0.1)
+	is_ping_highlighted = true
+	if _ping_overlay_material == null:
+		_ping_overlay_material = StandardMaterial3D.new()
+		_ping_overlay_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		_ping_overlay_material.no_depth_test = true
+		_ping_overlay_material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		_ping_overlay_material.albedo_color = Color(1.0, 0.14, 0.14, 0.55)
+		_ping_overlay_material.grow = true
+		_ping_overlay_material.grow_amount = 0.03
+	if visual_root != null:
+		_apply_material_overlay_recursive(visual_root, _ping_overlay_material)
+
+
+func set_ping_highlighted(duration: float = 5.0) -> void:
+	apply_ping_highlight(duration)
+
+
+func _clear_ping_overlay() -> void:
+	is_ping_highlighted = false
+	if visual_root != null:
+		_apply_material_overlay_recursive(visual_root, null)
+
+
+func _apply_material_overlay_recursive(node: Node, mat: Material) -> void:
+	if node is MeshInstance3D and node != ziptie_visual:
+		(node as MeshInstance3D).material_overlay = mat
+	for child: Node in node.get_children():
+		_apply_material_overlay_recursive(child, mat)
+
+
+## State & Ragdoll Visual Helpers
+
+func is_knocked_out() -> bool:
+	return state == State.KNOCKED_OUT
+
+
+func is_knocked_out_or_ziptied() -> bool:
+	return state == State.KNOCKED_OUT or state == State.ZIP_TIED
+
+
+func is_incapacitated_non_lethal() -> bool:
+	return state == State.KNOCKED_OUT or state == State.ZIP_TIED
+
+
+func is_eliminated() -> bool:
+	return state == State.ELIMINATED
+
+
+func is_incapacitated() -> bool:
+	return state in [State.KNOCKED_OUT, State.ZIP_TIED, State.ELIMINATED]
+
+
+func was_hit_by_shot_id(shot_id: int) -> bool:
+	return _recent_shot_ids.has(shot_id)
+
+
+func record_shot_id(shot_id: int) -> void:
+	_recent_shot_ids.append(shot_id)
+	if _recent_shot_ids.size() > 16:
+		_recent_shot_ids.pop_front()
+
+
+func apply_ragdoll_impulse(impulse: Vector3) -> void:
+	velocity += Vector3(impulse.x, maxf(impulse.y, 0.0), impulse.z)
+
+
+func _set_ragdoll_pose(downed: bool) -> void:
+	if visual_root == null:
+		return
+	if downed:
+		visual_root.rotation.x = deg_to_rad(-86.0)
+		visual_root.position.y = 0.22
+		if head_hitbox != null:
+			head_hitbox.position = Vector3(0.0, 0.35, -0.78)
+		if body_hitbox != null:
+			body_hitbox.position = Vector3(0.0, 0.48, 0.0)
+	else:
+		visual_root.rotation.x = 0.0
+		visual_root.position.y = 0.0
+		if ziptie_visual != null:
+			ziptie_visual.visible = is_zip_tied
+		if head_hitbox != null:
+			head_hitbox.position = Vector3(0.0, 1.58, 0.0)
+		if body_hitbox != null:
+			body_hitbox.position = Vector3(0.0, 0.68, 0.0)
+
+
+func _update_physics_layers_for_state() -> void:
+	if is_being_carried:
+		collision_layer = 0
+	elif is_incapacitated():
+		# Layer 5 Carryable_Heavy enabled when knocked out / zip-tied / eliminated
+		collision_layer = LAYER_CARRYABLE_HEAVY
+	else:
+		collision_layer = 0
+
+
+func _set_state(new_state: State) -> void:
+	if state == new_state:
+		return
+	var prev: int = int(state)
+	state = new_state
+	_update_physics_layers_for_state()
+	_update_call_billboard()
+	state_changed.emit(prev, int(new_state))
+
+
+func _react_to_non_fatal_attack(attacker_peer_id: int) -> void:
+	var attacker_node: Node3D = _find_player_by_peer_id(attacker_peer_id)
+	if attacker_node != null:
+		spot_player(attacker_node)
+	elif state == State.SLEEPING:
+		wake_up_permanently(global_position, "attack")
+
+
+func _check_station_attack_escalation(is_lethal_attack: bool) -> void:
+	var station: Node = _find_police_station()
+	var near_station: bool = is_station_officer
+	if not near_station and role == NPCRole.POLICE and station is Node3D:
+		if global_position.distance_to((station as Node3D).global_position) <= 26.0:
+			near_station = true
+	if near_station:
+		if station != null and station.has_method("on_station_attacked"):
+			station.call("on_station_attacked", global_position, is_lethal_attack)
+		else:
+			_set_wanted_stars_to_swat()
+
+
+## Autoload & Player Integration Bridges
+
+func _check_can_lift_heavy(peer_id: int) -> bool:
+	if not is_inside_tree():
+		return false
+	var pps: Node = get_tree().root.get_node_or_null("PlayerProfileStore")
+	if pps == null:
+		return false
+	if pps.has_method("can_lift_heavy"):
+		return bool(pps.call("can_lift_heavy", peer_id))
+	if pps.has_method("get_skill_level"):
+		return int(pps.call("get_skill_level", peer_id, "heavy_lift_lv")) >= 1
+	var profiles_var: Variant = pps.get("profiles")
+	if profiles_var is Dictionary and (profiles_var as Dictionary).has(peer_id):
+		var prof: Variant = (profiles_var as Dictionary)[peer_id]
+		if prof is Dictionary:
+			return int((prof as Dictionary).get("heavy_lift_lv", 0)) >= 1
+		if prof is Object:
+			var lv: Variant = (prof as Object).get("heavy_lift_lv")
+			if lv != null:
+				return int(lv) >= 1
+	return false
+
+
+func _try_consume_player_ziptie(peer_id: int) -> bool:
+	if not is_inside_tree():
+		return true
+	var pps: Node = get_tree().root.get_node_or_null("PlayerProfileStore")
+	if pps == null:
+		return true
+	if pps.has_method("consume_ziptie"):
+		return bool(pps.call("consume_ziptie", peer_id))
+	if pps.has_method("use_ziptie"):
+		return bool(pps.call("use_ziptie", peer_id))
+	if pps.has_method("get_ziptie_count") and pps.has_method("add_zipties"):
+		var cnt: int = int(pps.call("get_ziptie_count", peer_id))
+		if cnt <= 0:
+			return false
+		pps.call("add_zipties", peer_id, -1)
+		return true
+	var profiles_var: Variant = pps.get("profiles")
+	if profiles_var is Dictionary and (profiles_var as Dictionary).has(peer_id):
+		var prof: Variant = (profiles_var as Dictionary)[peer_id]
+		if prof is Dictionary:
+			var pdict: Dictionary = prof as Dictionary
+			var zc: int = int(pdict.get("ziptie_count", 0))
+			if zc <= 0:
+				return false
+			pdict["ziptie_count"] = zc - 1
+			return true
+	return false
+
+
+func _get_wanted_stars() -> int:
+	if not is_inside_tree():
+		return 0
+	var gs: Node = get_tree().root.get_node_or_null("GameSession")
+	if gs == null:
+		return 0
+	if gs.has_method("get_wanted_stars"):
+		return int(gs.call("get_wanted_stars"))
+	var ws: Variant = gs.get("wanted_stars")
+	if ws != null:
+		return int(ws)
+	return 0
+
+
+func _raise_wanted_stars_non_lethal() -> int:
+	if not is_inside_tree():
+		return 1
+	var gs: Node = get_tree().root.get_node_or_null("GameSession")
+	if gs == null:
+		return 1
+	var cur: int = _get_wanted_stars()
+	if cur >= 2:
+		return cur
+	if gs.has_method("add_wanted_stars"):
+		gs.call("add_wanted_stars", 1)
+		return _get_wanted_stars()
+	if gs.has_method("set_wanted_stars"):
+		gs.call("set_wanted_stars", mini(cur + 1, 2))
+		return _get_wanted_stars()
+	gs.set("wanted_stars", mini(cur + 1, 2))
+	return _get_wanted_stars()
+
+
+func _set_wanted_stars_to_swat() -> int:
+	if not is_inside_tree():
+		return 3
+	var gs: Node = get_tree().root.get_node_or_null("GameSession")
+	if gs == null:
+		return 3
+	if gs.has_method("add_wanted_stars"):
+		gs.call("add_wanted_stars", 3)
+	elif gs.has_method("set_wanted_stars"):
+		gs.call("set_wanted_stars", 3)
+	else:
+		gs.set("wanted_stars", 3)
+	return 3
+
+
+func _broadcast_police_dispatch(incident_pos: Vector3, wanted_stars: int, is_lethal: bool) -> void:
+	if not is_inside_tree():
+		return
+	for group_name: String in ["police_station", "wanted_spawner"]:
+		for node: Node in get_tree().get_nodes_in_group(group_name):
+			if node.has_method("on_police_incident_reported"):
+				node.call("on_police_incident_reported", incident_pos, wanted_stars, is_lethal)
+	for node: Node in get_tree().get_nodes_in_group("npc"):
+		if node is NPCBrain3D and node != self:
+			var officer: NPCBrain3D = node as NPCBrain3D
+			if officer.role in [NPCRole.POLICE, NPCRole.SWAT] and not officer.is_incapacitated():
+				officer.last_known_threat_pos = incident_pos
+				officer.has_threat_pos = true
+				if officer.state in [State.IDLE_PATROL, State.ALERT_PATROL]:
+					officer.investigate_point(incident_pos, 14.0)
+
+
+func _emit_body_drop_noise(pos: Vector3, radius: float) -> void:
+	if not is_inside_tree():
+		return
+	var nb: Node = get_tree().root.get_node_or_null("NoiseBus")
+	if nb != null and nb.has_method("emit_noise"):
+		nb.call("emit_noise", pos, radius, "body_drop", -1)
+
+
+func _is_overlapping_hiding_spot() -> bool:
+	if not is_inside_tree():
+		return false
+	for spot: Node in get_tree().get_nodes_in_group("hiding_spot"):
+		if spot is Area3D:
+			var area: Area3D = spot as Area3D
+			if global_position.distance_to(area.global_position) <= 2.2:
+				return true
+	return false
+
+
+func _find_police_station() -> Node:
+	if not is_inside_tree():
+		return null
+	var stations: Array[Node] = get_tree().get_nodes_in_group("police_station")
+	if not stations.is_empty():
+		return stations[0]
+	return null
+
+
+func _get_all_player_nodes() -> Array[Node3D]:
+	var out: Array[Node3D] = []
+	if not is_inside_tree():
+		return out
+	for g: String in ["players", "player"]:
+		for n: Node in get_tree().get_nodes_in_group(g):
+			if n is Node3D and not out.has(n as Node3D):
+				out.append(n as Node3D)
+	return out
+
+
+func _find_player_by_peer_id(peer_id: int) -> Node3D:
+	for p: Node3D in _get_all_player_nodes():
+		if _extract_player_peer_id(p) == peer_id:
+			return p
+	return null
+
+
+func _find_nearest_active_player(max_dist: float) -> Node3D:
+	var best: Node3D = null
+	var best_d: float = max_dist
+	for p: Node3D in _get_all_player_nodes():
+		if _is_player_jailed(p):
+			continue
+		var d: float = global_position.distance_to(p.global_position)
+		if d <= best_d:
+			best_d = d
+			best = p
+	return best
+
+
+func _find_nearest_standing_player(max_dist: float) -> Node3D:
+	var best: Node3D = null
+	var best_d: float = max_dist
+	for p: Node3D in _get_all_player_nodes():
+		if _is_player_jailed(p) or _is_player_downed_crawling(p):
+			continue
+		var d: float = global_position.distance_to(p.global_position)
+		if d <= best_d:
+			best_d = d
+			best = p
+	return best
+
+
+func _extract_player_peer_id(player: Node) -> int:
+	if player == null:
+		return 1
+	var raw_pid: Variant = player.get("peer_id")
+	if raw_pid != null and int(raw_pid) > 0:
+		return int(raw_pid)
+	if player.name.is_valid_int() and player.name.to_int() > 0:
+		return player.name.to_int()
+	var auth: int = player.get_multiplayer_authority()
+	return auth if auth > 0 else 1
+
+
+func _is_player_downed_crawling(player: Node3D) -> bool:
+	if player == null or not is_instance_valid(player):
+		return false
+	if _is_player_jailed(player):
+		return false
+	if player.has_method("is_downed_crawling"):
+		return bool(player.call("is_downed_crawling"))
+	if player.has_method("is_downed"):
+		return bool(player.call("is_downed"))
+	var downed_flag: Variant = player.get("is_downed")
+	if downed_flag is bool and (downed_flag as bool):
+		return true
+	for prop_name: String in ["current_state", "state"]:
+		var st_var: Variant = player.get(prop_name)
+		if st_var is String:
+			if (st_var as String).to_upper().contains("DOWNED"):
+				return true
+		elif st_var is int:
+			var scr: Variant = player.get_script()
+			if scr is Script:
+				var consts: Dictionary = (scr as Script).get_script_constant_map()
+				for enum_key: String in ["State", "PlayerState"]:
+					if consts.has(enum_key) and consts[enum_key] is Dictionary:
+						var state_enum: Dictionary = consts[enum_key] as Dictionary
+						if state_enum.has("DOWNED_CRAWLING") and int(state_enum["DOWNED_CRAWLING"]) == int(st_var):
+							return true
+				if consts.has("DOWNED_CRAWLING") and int(consts["DOWNED_CRAWLING"]) == int(st_var):
+					return true
+			if prop_name == "current_state" and int(st_var) == 3:
+				return true
+	var hp_var: Variant = player.get("hp")
+	if hp_var == null:
+		hp_var = player.get("current_hp")
+	if hp_var != null and float(hp_var) <= 0.0:
+		return true
+	return false
+
+
+func _is_player_jailed(player: Node3D) -> bool:
+	if player == null or not is_instance_valid(player):
+		return false
+	if player.has_method("is_cuffed_or_jailed"):
+		return bool(player.call("is_cuffed_or_jailed"))
+	if player.has_method("is_cuffed_in_jail"):
+		return bool(player.call("is_cuffed_in_jail"))
+	if player.has_method("is_jailed"):
+		return bool(player.call("is_jailed"))
+	var jailed_flag: Variant = player.get("is_jailed")
+	if jailed_flag is bool and (jailed_flag as bool):
+		return true
+	var cuffed_flag: Variant = player.get("is_cuffed")
+	if cuffed_flag is bool and (cuffed_flag as bool):
+		return true
+	for prop_name: String in ["current_state", "state"]:
+		var st_var: Variant = player.get(prop_name)
+		if st_var is String:
+			var s: String = (st_var as String).to_upper()
+			if s.contains("JAIL") or s.contains("CUFF"):
+				return true
+		elif st_var is int:
+			var scr: Variant = player.get_script()
+			if scr is Script:
+				var consts: Dictionary = (scr as Script).get_script_constant_map()
+				for enum_key: String in ["State", "PlayerState"]:
+					if consts.has(enum_key) and consts[enum_key] is Dictionary:
+						var state_enum: Dictionary = consts[enum_key] as Dictionary
+						for k: String in ["CUFFED_JAILED", "JAILED", "ARRESTED"]:
+							if state_enum.has(k) and int(state_enum[k]) == int(st_var):
+								return true
+			if prop_name == "current_state" and int(st_var) == 4:
+				return true
+	var station: Node = _find_police_station()
+	if station != null and station.has_method("is_peer_jailed"):
+		var pid: int = _extract_player_peer_id(player)
+		if bool(station.call("is_peer_jailed", pid)):
+			return true
+	return false
+
+
+func _damage_player(player: Node3D, raw_dmg: float, _attack_id: String) -> void:
+	if player == null or not is_instance_valid(player):
+		return
+	if player.has_method("apply_damage"):
+		player.call("apply_damage", raw_dmg)
+	elif player.has_method("take_damage"):
+		player.call("take_damage", raw_dmg)
+
+
+func _has_vision_to_node(target: Node3D) -> bool:
+	if target == null or not is_instance_valid(target):
+		return false
+	var eye_pos: Vector3 = global_position + Vector3(0.0, 1.55, 0.0)
+	var target_pos: Vector3 = target.global_position + Vector3(0.0, 0.75, 0.0)
+	var to_target: Vector3 = target_pos - eye_pos
+	var dist: float = to_target.length()
+	if dist > vision_range:
+		return false
+	if dist > 2.0 and visual_root != null:
+		var forward: Vector3 = -visual_root.global_transform.basis.z.normalized()
+		var flat_to: Vector3 = Vector3(to_target.x, 0.0, to_target.z).normalized()
+		var flat_fwd: Vector3 = Vector3(forward.x, 0.0, forward.z).normalized()
+		if flat_to.length_squared() > 0.001 and flat_fwd.length_squared() > 0.001:
+			var cos_half_fov: float = cos(deg_to_rad(vision_fov_deg * 0.5))
+			if flat_fwd.dot(flat_to) < cos_half_fov:
+				return false
+	return _ray_unobstructed_by_wall(eye_pos, target_pos)
+
+
+func _has_clear_line_of_fire(target: Node3D) -> bool:
+	if target == null or not is_instance_valid(target):
+		return false
+	var muzzle: Vector3 = global_position + Vector3(0.0, 1.45, 0.0)
+	var chest: Vector3 = target.global_position + Vector3(0.0, 0.95, 0.0)
+	return _ray_unobstructed_by_wall(muzzle, chest)
+
+
+func _ray_unobstructed_by_wall(from_pos: Vector3, to_pos: Vector3) -> bool:
+	if not is_inside_tree() or get_world_3d() == null:
+		return true
+	var space: PhysicsDirectSpaceState3D = get_world_3d().direct_space_state
+	if space == null:
+		return true
+	var query: PhysicsRayQueryParameters3D = PhysicsRayQueryParameters3D.create(
+		from_pos,
+		to_pos,
+		LAYER_WORLD_WALL | LAYER_DOOR_BREAKABLE
+	)
+	query.collide_with_areas = false
+	query.collide_with_bodies = true
+	query.exclude = [get_rid()]
+	var hit: Dictionary = space.intersect_ray(query)
+	return hit.is_empty()
