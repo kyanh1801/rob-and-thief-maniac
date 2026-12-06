@@ -1,0 +1,30 @@
+[gd_scene load_steps=5 format=3]
+
+[ext_resource type="Script" path="res://entities/interactables/security_camera_3d.gd" id="1_cam"]
+
+[sub_resource type="BoxShape3D" id="BoxShape3D_cam"]
+size = Vector3(0.36, 0.28, 0.48)
+
+[sub_resource type="BoxMesh" id="BoxMesh_housing"]
+size = Vector3(0.24, 0.18, 0.38)
+
+[sub_resource type="SphereMesh" id="SphereMesh_lens"]
+radius = 0.06
+height = 0.12
+
+[node name="SecurityCamera3D" type="StaticBody3D"]
+collision_layer = 2
+collision_mask = 1
+script = ExtResource("1_cam")
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="."]
+shape = SubResource("BoxShape3D_cam")
+
+[node name="SwivelHead" type="Node3D" parent="."]
+
+[node name="HousingMesh" type="MeshInstance3D" parent="SwivelHead"]
+mesh = SubResource("BoxMesh_housing")
+
+[node name="LensMesh" type="MeshInstance3D" parent="SwivelHead"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -0.2)
+mesh = SubResource("SphereMesh_lens")

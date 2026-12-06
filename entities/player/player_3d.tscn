@@ -1,0 +1,82 @@
+[gd_scene load_steps=5 format=3]
+
+[ext_resource type="Script" path="res://entities/player/player_controller_3d.gd" id="1_player"]
+[ext_resource type="Script" path="res://entities/player/weapon_system.gd" id="2_weapons"]
+
+[sub_resource type="CapsuleShape3D" id="CapsuleShape3D_body"]
+radius = 0.36
+height = 1.76
+
+[sub_resource type="SceneReplicationConfig" id="SceneReplicationConfig_player"]
+properties/0/path = NodePath(".:position")
+properties/0/spawn = true
+properties/0/replication_mode = 1
+properties/1/path = NodePath(".:rotation")
+properties/1/spawn = true
+properties/1/replication_mode = 1
+properties/2/path = NodePath(".:head_pitch")
+properties/2/spawn = true
+properties/2/replication_mode = 1
+properties/3/path = NodePath(".:state")
+properties/3/spawn = true
+properties/3/replication_mode = 2
+properties/4/path = NodePath(".:hp")
+properties/4/spawn = true
+properties/4/replication_mode = 2
+properties/5/path = NodePath(".:armor_tier")
+properties/5/spawn = true
+properties/5/replication_mode = 2
+properties/6/path = NodePath(".:selected_slot")
+properties/6/spawn = true
+properties/6/replication_mode = 2
+properties/7/path = NodePath(".:is_crouching")
+properties/7/spawn = true
+properties/7/replication_mode = 2
+properties/8/path = NodePath(".:is_sprinting")
+properties/8/spawn = true
+properties/8/replication_mode = 2
+
+[node name="Player3D" type="CharacterBody3D"]
+collision_layer = 4
+collision_mask = 67
+script = ExtResource("1_player")
+
+[node name="BodyCollision" type="CollisionShape3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.88, 0)
+shape = SubResource("CapsuleShape3D_body")
+
+[node name="VisualRoot3P" type="Node3D" parent="."]
+
+[node name="HeadPivot" type="Node3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.52, 0)
+
+[node name="FPCamera" type="Camera3D" parent="HeadPivot"]
+current = true
+fov = 78.0
+
+[node name="FPHandsRoot" type="Node3D" parent="HeadPivot/FPCamera"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.26, -0.46)
+
+[node name="EquippedModelAnchor" type="Node3D" parent="HeadPivot/FPCamera/FPHandsRoot"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.24, 0.04, -0.14)
+
+[node name="HeavyCarryAnchor" type="Marker3D" parent="HeadPivot/FPCamera"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.2, -0.84)
+
+[node name="InteractionRay" type="RayCast3D" parent="HeadPivot/FPCamera"]
+target_position = Vector3(0, 0, -3.1)
+collision_mask = 254
+collide_with_areas = true
+
+[node name="SpringArm3P" type="SpringArm3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.55, 0)
+spring_length = 3.6
+
+[node name="TPCamera" type="Camera3D" parent="SpringArm3P"]
+fov = 74.0
+
+[node name="WeaponSystem" type="Node3D" parent="."]
+script = ExtResource("2_weapons")
+
+[node name="MultiplayerSynchronizer" type="MultiplayerSynchronizer" parent="."]
+replication_config = SubResource("SceneReplicationConfig_player")

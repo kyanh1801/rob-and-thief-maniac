@@ -1,0 +1,725 @@
+class_name ModelLoaderHelper
+extends RefCounted
+
+## Utility helper for loading .glb models with procedural MeshInstance3D fallbacks
+## and safe typed bridging to Autoload singletons in Godot 4.6.
+
+
+const DEFAULT_ITEM_CATALOG: Dictionary = {
+	# Weapons (Shop gear -> is_stolen_loot = false)
+	"fists": {
+		"display_name_vi": "Tay không",
+		"base_value": 0,
+		"is_stolen_loot": false,
+		"is_heavy": false,
+		"utility_type": "",
+		"special_clue_id": "",
+		"is_weapon": true,
+		"glb_paths": [],
+		"color": Color(0.85, 0.72, 0.60),
+		"size": Vector3(0.20, 0.20, 0.20),
+	},
+	"bat": {
+		"display_name_vi": "Gậy bóng chày",
+		"base_value": 60,
+		"is_stolen_loot": false,
+		"is_heavy": false,
+		"utility_type": "",
+		"special_clue_id": "",
+		"is_weapon": true,
+		"glb_paths": ["res://assets/models/weapons/bat.glb"],
+		"color": Color(0.65, 0.45, 0.24),
+		"size": Vector3(0.12, 0.12, 0.85),
+	},
+	"pan": {
+		"display_name_vi": "Chảo gang",
+		"base_value": 70,
+		"is_stolen_loot": false,
+		"is_heavy": false,
+		"utility_type": "",
+		"special_clue_id": "",
+		"is_weapon": true,
+		"glb_paths": ["res://assets/models/weapons/pan.glb"],
+		"color": Color(0.20, 0.22, 0.25),
+		"size": Vector3(0.32, 0.08, 0.52),
+	},
+	"crowbar": {
+		"display_name_vi": "Xà beng",
+		"base_value": 90,
+		"is_stolen_loot": false,
+		"is_heavy": false,
+		"utility_type": "",
+		"special_clue_id": "",
+		"is_weapon": true,
+		"glb_paths": ["res://assets/models/weapons/crowbar.glb"],
+		"color": Color(0.78, 0.18, 0.16),
+		"size": Vector3(0.12, 0.14, 0.78),
+	},
+	"hammer": {
+		"display_name_vi": "Búa",
+		"base_value": 120,
+		"is_stolen_loot": false,
+		"is_heavy": false,
+		"utility_type": "",
+		"special_clue_id": "",
+		"is_weapon": true,
+		"glb_paths": ["res://assets/models/weapons/hammer.glb"],
+		"color": Color(0.45, 0.48, 0.52),
+		"size": Vector3(0.22, 0.16, 0.50),
+	},
+	"knife": {
+		"display_name_vi": "Dao găm",
+		"base_value": 110,
+		"is_stolen_loot": false,
+		"is_heavy": false,
+		"utility_type": "",
+		"special_clue_id": "",
+		"is_weapon": true,
+		"glb_paths": ["res://assets/models/weapons/knife.glb"],
+		"color": Color(0.75, 0.78, 0.82),
+		"size": Vector3(0.08, 0.08, 0.36),
+	},
+	"axe": {
+		"display_name_vi": "Rìu",
+		"base_value": 180,
+		"is_stolen_loot": false,
+		"is_heavy": false,
+		"utility_type": "",
+		"special_clue_id": "",
+		"is_weapon": true,
+		"glb_paths": ["res://assets/models/weapons/axe.glb"],
+		"color": Color(0.70, 0.16, 0.14),
+		"size": Vector3(0.26, 0.14, 0.72),
+	},
+	"katana": {
+		"display_name_vi": "Thanh Katana",
+		"base_value": 280,
+		"is_stolen_loot": false,
+		"is_heavy": false,
+		"utility_type": "",
+		"special_clue_id": "",
+		"is_weapon": true,
+		"glb_paths": ["res://assets/models/weapons/katana.glb"],
+		"color": Color(0.86, 0.88, 0.94),
+		"size": Vector3(0.10, 0.10, 1.05),
+	},
+	"silenced_pistol": {
+		"display_name_vi": "Súng lục giảm thanh",
+		"base_value": 320,
+		"is_stolen_loot": false,
+		"is_heavy": false,
+		"utility_type": "",
+		"special_clue_id": "",
+		"is_weapon": true,
+		"glb_paths": ["res://assets/models/weapons/silenced_pistol.glb"],
+		"color": Color(0.22, 0.24, 0.27),
+		"size": Vector3(0.10, 0.18, 0.38),
+	},
+	"ak47": {
+		"display_name_vi": "Súng trường AK-47",
+		"base_value": 520,
+		"is_stolen_loot": false,
+		"is_heavy": false,
+		"utility_type": "",
+		"special_clue_id": "",
+		"is_weapon": true,
+		"glb_paths": ["res://assets/models/weapons/ak47.glb"],
+		"color": Color(0.36, 0.26, 0.18),
+		"size": Vector3(0.12, 0.24, 0.88),
+	},
+	"barrett_50cal": {
+		"display_name_vi": "Súng bắn tỉa Barrett .50 Cal",
+		"base_value": 950,
+		"is_stolen_loot": false,
+		"is_heavy": false,
+		"utility_type": "",
+		"special_clue_id": "",
+		"is_weapon": true,
+		"glb_paths": ["res://assets/models/weapons/barrett_50cal.glb"],
+		"color": Color(0.24, 0.26, 0.28),
+		"size": Vector3(0.16, 0.26, 1.28),
+	},
+	# Tools, Consumables & Gadgets (Shop gear -> is_stolen_loot = false)
+	"medkit": {
+		"display_name_vi": "Hộp cứu thương (Medkit)",
+		"base_value": 80,
+		"is_stolen_loot": false,
+		"is_heavy": false,
+		"utility_type": "",
+		"special_clue_id": "",
+		"is_weapon": false,
+		"glb_paths": ["res://assets/models/tools/medkit.glb", "res://assets/models/tools_gadgets/medkit.glb"],
+		"color": Color(0.92, 0.20, 0.20),
+		"size": Vector3(0.30, 0.20, 0.24),
+	},
+	"lockpick": {
+		"display_name_vi": "Kẹp cạy khóa",
+		"base_value": 25,
+		"is_stolen_loot": false,
+		"is_heavy": false,
+		"utility_type": "lockpick",
+		"special_clue_id": "",
+		"is_weapon": false,
+		"glb_paths": ["res://assets/models/tools/lockpick.glb", "res://assets/models/tools_gadgets/lockpick.glb"],
+		"color": Color(0.72, 0.75, 0.80),
+		"size": Vector3(0.12, 0.06, 0.22),
+	},
+	"ziptie": {
+		"display_name_vi": "Dây rút trói người",
+		"base_value": 30,
+		"is_stolen_loot": false,
+		"is_heavy": false,
+		"utility_type": "ziptie",
+		"special_clue_id": "",
+		"is_weapon": false,
+		"glb_paths": ["res://assets/models/tools/ziptie.glb", "res://assets/models/tools_gadgets/ziptie.glb"],
+		"color": Color(0.92, 0.92, 0.90),
+		"size": Vector3(0.16, 0.06, 0.22),
+	},
+	"glass_cutter": {
+		"display_name_vi": "Dao cắt kính",
+		"base_value": 150,
+		"is_stolen_loot": false,
+		"is_heavy": false,
+		"utility_type": "glass_cutter",
+		"special_clue_id": "",
+		"is_weapon": false,
+		"glb_paths": ["res://assets/models/tools/glass_cutter.glb", "res://assets/models/tools_gadgets/glass_cutter.glb"],
+		"color": Color(0.20, 0.78, 0.88),
+		"size": Vector3(0.12, 0.10, 0.26),
+	},
+	"walkie_talkie": {
+		"display_name_vi": "Bộ đàm từ xa",
+		"base_value": 120,
+		"is_stolen_loot": false,
+		"is_heavy": false,
+		"utility_type": "",
+		"special_clue_id": "",
+		"is_weapon": false,
+		"glb_paths": ["res://assets/models/tools/walkie_talkie.glb", "res://assets/models/tools_gadgets/walkie_talkie.glb"],
+		"color": Color(0.18, 0.22, 0.20),
+		"size": Vector3(0.12, 0.26, 0.08),
+	},
+	"hacker_deck": {
+		"display_name_vi": "Máy tính công nghệ cao",
+		"base_value": 350,
+		"is_stolen_loot": false,
+		"is_heavy": false,
+		"utility_type": "",
+		"special_clue_id": "",
+		"is_weapon": false,
+		"glb_paths": ["res://assets/models/tools/hacker_deck.glb", "res://assets/models/tools_gadgets/hacker_deck.glb"],
+		"color": Color(0.14, 0.82, 0.45),
+		"size": Vector3(0.32, 0.08, 0.24),
+	},
+	"ammo_pistol": {
+		"display_name_vi": "Băng đạn súng lục",
+		"base_value": 40,
+		"is_stolen_loot": false,
+		"is_heavy": false,
+		"utility_type": "",
+		"special_clue_id": "",
+		"is_weapon": false,
+		"glb_paths": [],
+		"color": Color(0.75, 0.65, 0.25),
+		"size": Vector3(0.14, 0.10, 0.18),
+	},
+	"ammo_rifle": {
+		"display_name_vi": "Băng đạn súng trường",
+		"base_value": 65,
+		"is_stolen_loot": false,
+		"is_heavy": false,
+		"utility_type": "",
+		"special_clue_id": "",
+		"is_weapon": false,
+		"glb_paths": [],
+		"color": Color(0.68, 0.52, 0.20),
+		"size": Vector3(0.18, 0.14, 0.22),
+	},
+	"ammo_50bmg": {
+		"display_name_vi": "Đạn xuyên phá .50 BMG",
+		"base_value": 120,
+		"is_stolen_loot": false,
+		"is_heavy": false,
+		"utility_type": "",
+		"special_clue_id": "",
+		"is_weapon": false,
+		"glb_paths": [],
+		"color": Color(0.88, 0.68, 0.18),
+		"size": Vector3(0.22, 0.14, 0.26),
+	},
+	# Stolen Light Loot (is_stolen_loot = true)
+	"gold_ring": {
+		"display_name_vi": "Nhẫn vàng",
+		"base_value": 60,
+		"is_stolen_loot": true,
+		"is_heavy": false,
+		"utility_type": "",
+		"special_clue_id": "",
+		"is_weapon": false,
+		"glb_paths": ["res://assets/models/loot/gold_ring.glb"],
+		"color": Color(1.0, 0.80, 0.18),
+		"size": Vector3(0.16, 0.12, 0.16),
+	},
+	"gold_watch": {
+		"display_name_vi": "Đồng hồ vàng",
+		"base_value": 95,
+		"is_stolen_loot": true,
+		"is_heavy": false,
+		"utility_type": "",
+		"special_clue_id": "",
+		"is_weapon": false,
+		"glb_paths": ["res://assets/models/loot/gold_watch.glb"],
+		"color": Color(1.0, 0.78, 0.20),
+		"size": Vector3(0.20, 0.10, 0.20),
+	},
+	"bank_card": {
+		"display_name_vi": "Thẻ ngân hàng",
+		"base_value": 130,
+		"is_stolen_loot": true,
+		"is_heavy": false,
+		"utility_type": "",
+		"special_clue_id": "",
+		"is_weapon": false,
+		"glb_paths": ["res://assets/models/loot/bank_card.glb"],
+		"color": Color(0.20, 0.56, 0.95),
+		"size": Vector3(0.18, 0.04, 0.12),
+	},
+	"crypto_wallet": {
+		"display_name_vi": "Ví lạnh Crypto",
+		"base_value": 320,
+		"is_stolen_loot": true,
+		"is_heavy": false,
+		"utility_type": "",
+		"special_clue_id": "",
+		"is_weapon": false,
+		"glb_paths": ["res://assets/models/loot/crypto_wallet.glb"],
+		"color": Color(0.18, 0.92, 0.65),
+		"size": Vector3(0.20, 0.06, 0.14),
+	},
+	"secret_dossier_1": {
+		"display_name_vi": "Hồ sơ mật #1",
+		"base_value": 200,
+		"is_stolen_loot": true,
+		"is_heavy": false,
+		"utility_type": "",
+		"special_clue_id": "secret_dossier_1",
+		"is_weapon": false,
+		"glb_paths": ["res://assets/models/loot/secret_dossier.glb"],
+		"color": Color(0.90, 0.28, 0.22),
+		"size": Vector3(0.28, 0.06, 0.36),
+	},
+	"secret_dossier_2": {
+		"display_name_vi": "Hồ sơ mật #2",
+		"base_value": 200,
+		"is_stolen_loot": true,
+		"is_heavy": false,
+		"utility_type": "",
+		"special_clue_id": "secret_dossier_2",
+		"is_weapon": false,
+		"glb_paths": ["res://assets/models/loot/secret_dossier.glb"],
+		"color": Color(0.90, 0.28, 0.22),
+		"size": Vector3(0.28, 0.06, 0.36),
+	},
+	"secret_dossier_3": {
+		"display_name_vi": "Hồ sơ mật #3",
+		"base_value": 200,
+		"is_stolen_loot": true,
+		"is_heavy": false,
+		"utility_type": "",
+		"special_clue_id": "secret_dossier_3",
+		"is_weapon": false,
+		"glb_paths": ["res://assets/models/loot/secret_dossier.glb"],
+		"color": Color(0.90, 0.28, 0.22),
+		"size": Vector3(0.28, 0.06, 0.36),
+	},
+	# Stolen Heavy Two-Handed Loot (is_stolen_loot = true, is_heavy = true)
+	"flat_tv": {
+		"display_name_vi": "TV Màn hình phẳng",
+		"base_value": 220,
+		"is_stolen_loot": true,
+		"is_heavy": true,
+		"utility_type": "",
+		"special_clue_id": "",
+		"is_weapon": false,
+		"glb_paths": ["res://assets/models/loot/flat_tv.glb"],
+		"color": Color(0.14, 0.16, 0.20),
+		"size": Vector3(0.95, 0.62, 0.16),
+	},
+	"microwave": {
+		"display_name_vi": "Lò vi sóng",
+		"base_value": 160,
+		"is_stolen_loot": true,
+		"is_heavy": true,
+		"utility_type": "",
+		"special_clue_id": "",
+		"is_weapon": false,
+		"glb_paths": ["res://assets/models/loot/microwave.glb"],
+		"color": Color(0.82, 0.84, 0.88),
+		"size": Vector3(0.62, 0.38, 0.44),
+	},
+	"heavy_safe": {
+		"display_name_vi": "Két sắt hạng nặng",
+		"base_value": 480,
+		"is_stolen_loot": true,
+		"is_heavy": true,
+		"utility_type": "",
+		"special_clue_id": "",
+		"is_weapon": false,
+		"glb_paths": ["res://assets/models/loot/heavy_safe.glb"],
+		"color": Color(0.28, 0.31, 0.35),
+		"size": Vector3(0.68, 0.72, 0.64),
+	},
+	"gold_statue": {
+		"display_name_vi": "Tượng vàng nguyên khối",
+		"base_value": 600,
+		"is_stolen_loot": true,
+		"is_heavy": true,
+		"utility_type": "",
+		"special_clue_id": "",
+		"is_weapon": false,
+		"glb_paths": ["res://assets/models/loot/gold_statue.glb"],
+		"color": Color(1.0, 0.80, 0.16),
+		"size": Vector3(0.52, 0.92, 0.52),
+	},
+}
+
+
+static func get_autoload(context: Node, autoload_name: String) -> Node:
+	if context != null and context.is_inside_tree():
+		var tree: SceneTree = context.get_tree()
+		if tree != null and tree.root != null:
+			return tree.root.get_node_or_null(autoload_name)
+	var main_loop: MainLoop = Engine.get_main_loop()
+	if main_loop is SceneTree:
+		var st: SceneTree = main_loop as SceneTree
+		if st.root != null:
+			return st.root.get_node_or_null(autoload_name)
+	return null
+
+
+static func instantiate_glb_or_null(candidate_paths: Array) -> Node3D:
+	for raw_path in candidate_paths:
+		var path: String = str(raw_path)
+		if path.is_empty():
+			continue
+		if ResourceLoader.exists(path):
+			var res: Resource = load(path)
+			if res is PackedScene:
+				var inst: Node = (res as PackedScene).instantiate()
+				if inst is Node3D:
+					return inst as Node3D
+	return null
+
+
+static func make_flat_material(
+	albedo: Color,
+	metallic: float = 0.1,
+	roughness: float = 0.85,
+	emissive: Color = Color(0.0, 0.0, 0.0)
+) -> StandardMaterial3D:
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = albedo
+	mat.metallic = metallic
+	mat.roughness = roughness
+	if emissive.r > 0.01 or emissive.g > 0.01 or emissive.b > 0.01:
+		mat.emission_enabled = true
+		mat.emission = emissive
+		mat.emission_energy_multiplier = 1.6
+	return mat
+
+
+static func resolve_item_metadata(context: Node, item_id: String) -> Dictionary:
+	var fallback: Dictionary = {}
+	if DEFAULT_ITEM_CATALOG.has(item_id):
+		fallback = (DEFAULT_ITEM_CATALOG[item_id] as Dictionary).duplicate(true)
+	else:
+		var inferred_clue: String = item_id if item_id.begins_with("secret_dossier_") else ""
+		fallback = {
+			"display_name_vi": item_id,
+			"base_value": 50,
+			"is_stolen_loot": not item_id.begins_with("ammo_"),
+			"is_heavy": item_id in ["flat_tv", "microwave", "heavy_safe", "gold_statue"],
+			"utility_type": item_id if item_id in ["lockpick", "ziptie", "glass_cutter"] else "",
+			"special_clue_id": inferred_clue,
+			"is_weapon": false,
+			"glb_paths": [],
+			"color": Color(0.75, 0.75, 0.75),
+			"size": Vector3(0.28, 0.22, 0.28),
+		}
+
+	var registry: Node = get_autoload(context, "GameRegistry")
+	if registry != null:
+		var def_obj: Variant = null
+		if registry.has_method("get_item_def"):
+			def_obj = registry.call("get_item_def", item_id)
+		elif registry.has_method("get_item"):
+			def_obj = registry.call("get_item", item_id)
+		elif "items" in registry:
+			var items_dict: Variant = registry.get("items")
+			if items_dict is Dictionary and (items_dict as Dictionary).has(item_id):
+				def_obj = (items_dict as Dictionary)[item_id]
+
+		if def_obj != null and def_obj is Object:
+			var obj: Object = def_obj as Object
+			if "display_name_vi" in obj:
+				fallback["display_name_vi"] = str(obj.get("display_name_vi"))
+			if "base_value" in obj:
+				fallback["base_value"] = int(obj.get("base_value"))
+			if "is_stolen_loot" in obj:
+				fallback["is_stolen_loot"] = bool(obj.get("is_stolen_loot"))
+			if "special_clue_tag" in obj and not str(obj.get("special_clue_tag")).is_empty():
+				fallback["special_clue_id"] = str(obj.get("special_clue_tag"))
+			if "model_path" in obj and not str(obj.get("model_path")).is_empty():
+				var paths: Array = fallback.get("glb_paths", [])
+				var mp: String = str(obj.get("model_path"))
+				if not paths.has(mp):
+					paths.push_front(mp)
+				fallback["glb_paths"] = paths
+			if "weight_class" in obj:
+				var wc: int = int(obj.get("weight_class"))
+				# WeightClass: 0=LIGHT_SLOT, 1=UTILITY_CONSUMABLE, 2=UTILITY_PERMANENT, 3=HEAVY_TWO_HAND
+				if wc == 3:
+					fallback["is_heavy"] = true
+
+	return fallback
+
+
+static func emit_world_noise(
+	context: Node,
+	world_pos: Vector3,
+	radius: float,
+	source_type: String,
+	peer_id: int = 1
+) -> void:
+	if radius <= 0.0:
+		return
+	var bus: Node = get_autoload(context, "NoiseBus")
+	if bus == null:
+		return
+	if bus.has_method("emit_noise"):
+		bus.call("emit_noise", world_pos, radius, source_type, peer_id)
+
+
+static func get_skill_level(context: Node, peer_id: int, skill_key: String) -> int:
+	var store: Node = get_autoload(context, "PlayerProfileStore")
+	if store == null:
+		return 0
+	if store.has_method("get_skill_level"):
+		return int(store.call("get_skill_level", peer_id, skill_key))
+	var direct_getter: String = "get_" + skill_key
+	if store.has_method(direct_getter):
+		return int(store.call(direct_getter, peer_id))
+	if store.has_method("get_profile"):
+		var prof: Variant = store.call("get_profile", peer_id)
+		if prof is Dictionary:
+			var d: Dictionary = prof as Dictionary
+			if d.has(skill_key):
+				return int(d[skill_key])
+			if d.has("skills") and d["skills"] is Dictionary:
+				var sk: Dictionary = d["skills"] as Dictionary
+				if sk.has(skill_key):
+					return int(sk[skill_key])
+	return 0
+
+
+static func get_armor_tier(context: Node, peer_id: int) -> int:
+	var store: Node = get_autoload(context, "PlayerProfileStore")
+	if store == null:
+		return 0
+	if store.has_method("get_armor_tier"):
+		return int(store.call("get_armor_tier", peer_id))
+	if store.has_method("get_profile"):
+		var prof: Variant = store.call("get_profile", peer_id)
+		if prof is Dictionary and (prof as Dictionary).has("armor_tier"):
+			return int((prof as Dictionary)["armor_tier"])
+	return 0
+
+
+static func get_lockpick_count(context: Node, peer_id: int) -> int:
+	var store: Node = get_autoload(context, "PlayerProfileStore")
+	if store == null:
+		return 0
+	if store.has_method("get_lockpick_count"):
+		return int(store.call("get_lockpick_count", peer_id))
+	if store.has_method("get_profile"):
+		var prof: Variant = store.call("get_profile", peer_id)
+		if prof is Dictionary and (prof as Dictionary).has("lockpick_count"):
+			return int((prof as Dictionary)["lockpick_count"])
+	return 0
+
+
+static func consume_lockpick(context: Node, peer_id: int) -> bool:
+	var store: Node = get_autoload(context, "PlayerProfileStore")
+	if store == null:
+		return false
+	if store.has_method("consume_lockpick"):
+		return bool(store.call("consume_lockpick", peer_id))
+	if store.has_method("use_lockpick"):
+		return bool(store.call("use_lockpick", peer_id))
+	if store.has_method("add_lockpicks"):
+		if get_lockpick_count(context, peer_id) <= 0:
+			return false
+		store.call("add_lockpicks", peer_id, -1)
+		return true
+	if store.has_method("get_profile"):
+		var prof: Variant = store.call("get_profile", peer_id)
+		if prof is Dictionary:
+			var d: Dictionary = prof as Dictionary
+			var cnt: int = int(d.get("lockpick_count", 0))
+			if cnt <= 0:
+				return false
+			d["lockpick_count"] = cnt - 1
+			return true
+	return false
+
+
+static func add_utility_item(context: Node, peer_id: int, utility_type: String, amount: int = 1) -> bool:
+	var store: Node = get_autoload(context, "PlayerProfileStore")
+	if store == null:
+		return false
+	if utility_type == "lockpick":
+		if store.has_method("add_lockpicks"):
+			store.call("add_lockpicks", peer_id, amount)
+			return true
+		if store.has_method("add_utility"):
+			store.call("add_utility", peer_id, "lockpick", amount)
+			return true
+		if store.has_method("get_profile"):
+			var prof: Variant = store.call("get_profile", peer_id)
+			if prof is Dictionary:
+				var d: Dictionary = prof as Dictionary
+				d["lockpick_count"] = int(d.get("lockpick_count", 0)) + amount
+				return true
+	elif utility_type == "ziptie":
+		if store.has_method("add_zipties"):
+			store.call("add_zipties", peer_id, amount)
+			return true
+		if store.has_method("add_utility"):
+			store.call("add_utility", peer_id, "ziptie", amount)
+			return true
+		if store.has_method("get_profile"):
+			var prof2: Variant = store.call("get_profile", peer_id)
+			if prof2 is Dictionary:
+				var d2: Dictionary = prof2 as Dictionary
+				d2["ziptie_count"] = int(d2.get("ziptie_count", 0)) + amount
+				return true
+	elif utility_type == "glass_cutter":
+		if store.has_method("set_has_glass_cutter"):
+			store.call("set_has_glass_cutter", peer_id, true)
+			return true
+		if store.has_method("grant_glass_cutter"):
+			store.call("grant_glass_cutter", peer_id)
+			return true
+		if store.has_method("get_profile"):
+			var prof3: Variant = store.call("get_profile", peer_id)
+			if prof3 is Dictionary:
+				(prof3 as Dictionary)["has_glass_cutter"] = true
+				return true
+	return false
+
+
+static func get_ziptie_count(context: Node, peer_id: int) -> int:
+	var store: Node = get_autoload(context, "PlayerProfileStore")
+	if store == null:
+		return 0
+	if store.has_method("get_ziptie_count"):
+		return int(store.call("get_ziptie_count", peer_id))
+	if store.has_method("get_profile"):
+		var prof: Variant = store.call("get_profile", peer_id)
+		if prof is Dictionary and (prof as Dictionary).has("ziptie_count"):
+			return int((prof as Dictionary)["ziptie_count"])
+	return 0
+
+
+static func consume_ziptie(context: Node, peer_id: int) -> bool:
+	var store: Node = get_autoload(context, "PlayerProfileStore")
+	if store == null:
+		return false
+	if store.has_method("consume_ziptie"):
+		return bool(store.call("consume_ziptie", peer_id))
+	if store.has_method("use_ziptie"):
+		return bool(store.call("use_ziptie", peer_id))
+	if store.has_method("add_zipties"):
+		if get_ziptie_count(context, peer_id) <= 0:
+			return false
+		store.call("add_zipties", peer_id, -1)
+		return true
+	if store.has_method("get_profile"):
+		var prof: Variant = store.call("get_profile", peer_id)
+		if prof is Dictionary:
+			var d: Dictionary = prof as Dictionary
+			var cnt: int = int(d.get("ziptie_count", 0))
+			if cnt <= 0:
+				return false
+			d["ziptie_count"] = cnt - 1
+			return true
+	return false
+
+
+static func has_glass_cutter(context: Node, peer_id: int) -> bool:
+	var store: Node = get_autoload(context, "PlayerProfileStore")
+	if store == null:
+		return false
+	if store.has_method("has_glass_cutter"):
+		return bool(store.call("has_glass_cutter", peer_id))
+	if store.has_method("get_has_glass_cutter"):
+		return bool(store.call("get_has_glass_cutter", peer_id))
+	if store.has_method("get_profile"):
+		var prof: Variant = store.call("get_profile", peer_id)
+		if prof is Dictionary and (prof as Dictionary).has("has_glass_cutter"):
+			return bool((prof as Dictionary)["has_glass_cutter"])
+	return false
+
+
+static func process_loot_sale(context: Node, amount: int) -> void:
+	if amount <= 0:
+		return
+	var session: Node = get_autoload(context, "GameSession")
+	if session == null:
+		return
+	if session.has_method("process_loot_sale"):
+		session.call("process_loot_sale", amount)
+	elif session.has_method("process_loot_batch_sale"):
+		session.call("process_loot_batch_sale", amount)
+
+
+static func register_special_clue(context: Node, clue_id: String) -> void:
+	if clue_id.is_empty():
+		return
+	var session: Node = get_autoload(context, "GameSession")
+	if session == null:
+		return
+	if session.has_method("register_collected_clue"):
+		session.call("register_collected_clue", clue_id)
+	elif session.has_method("register_clue"):
+		session.call("register_clue", clue_id)
+	elif session.has_method("collect_clue"):
+		session.call("collect_clue", clue_id)
+	elif session.has_method("add_collected_clue"):
+		session.call("add_collected_clue", clue_id)
+
+
+static func trigger_early_retreat(context: Node) -> void:
+	var session: Node = get_autoload(context, "GameSession")
+	if session == null:
+		return
+	if session.has_method("trigger_early_retreat"):
+		session.call("trigger_early_retreat")
+
+
+static func add_wanted_stars(context: Node, stars: int, set_minimum: bool = false) -> void:
+	if stars <= 0:
+		return
+	var session: Node = get_autoload(context, "GameSession")
+	if session == null:
+		return
+	if set_minimum and stars >= 3 and session.has_method("report_lethal_corpse_discovered"):
+		session.call("report_lethal_corpse_discovered")
+	elif set_minimum and session.has_method("add_wanted_stars"):
+		session.call("add_wanted_stars", stars, stars)
+	elif session.has_method("add_wanted_stars"):
+		session.call("add_wanted_stars", stars)
+	elif session.has_method("set_wanted_stars"):
+		var cur: int = int(session.get("wanted_stars")) if "wanted_stars" in session else 0
+		session.call("set_wanted_stars", clampi(maxi(cur, stars) if set_minimum else cur + stars, 0, 3))

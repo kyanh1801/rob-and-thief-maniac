@@ -1,0 +1,310 @@
+class_name SecurityCamera3D
+extends StaticBody3D
+
+## Sweeping security camera that spots intruding players and unreported bodies,
+## can be disabled at Hacker Lv1, and can emit a Fake Alarm distraction at Hacker Lv2.
+
+signal camera_disabled(peer_id: int)
+signal camera_alarm_triggered(reason: String, world_pos: Vector3)
+signal fake_alarm_triggered(peer_id: int, world_pos: Vector3)
+
+const LAYER_DOOR_BREAKABLE: int = 1 << 1
+const LAYER_WORLD_WALL: int = 1 << 0
+
+@export var sweep_angle_deg: float = 50.0
+@export var sweep_speed: float = 0.85
+@export var view_distance: float = 14.0
+@export var fov_deg: float = 65.0
+@export var fake_alarm_noise_radius: float = 30.0
+@export var detection_alarm_cooldown_sec: float = 6.0
+
+var is_disabled: bool = false
+var fake_alarm_active: bool = false
+var fake_alarm_timer: float = 0.0
+var is_pinged: bool = false
+var ping_timer: float = 0.0
+
+var _sweep_time: float = 0.0
+var _base_yaw: float = 0.0
+var _alarm_cooldown: float = 0.0
+var _ping_mat: StandardMaterial3D = null
+
+@onready var swivel_head: Node3D = get_node_or_null("SwivelHead") as Node3D
+@onready var lens_mesh: MeshInstance3D = get_node_or_null("SwivelHead/LensMesh") as MeshInstance3D
+
+
+func _ready() -> void:
+	add_to_group("security_camera")
+	add_to_group("pingable")
+	add_to_group("interactable")
+	collision_layer = LAYER_DOOR_BREAKABLE
+	collision_mask = LAYER_WORLD_WALL
+	_base_yaw = rotation.y
+	_ensure_visuals()
+	_update_lens_color()
+
+
+func _physics_process(delta: float) -> void:
+	if _alarm_cooldown > 0.0:
+		_alarm_cooldown = maxf(0.0, _alarm_cooldown - delta)
+
+	if is_pinged:
+		ping_timer = maxf(0.0, ping_timer - delta)
+		if ping_timer <= 0.0:
+			clear_ping_highlight()
+
+	if fake_alarm_active:
+		fake_alarm_timer = maxf(0.0, fake_alarm_timer - delta)
+		if fake_alarm_timer <= 0.0:
+			fake_alarm_active = false
+			_update_lens_color()
+
+	if is_disabled:
+		return
+
+	_sweep_time += delta * sweep_speed
+	var yaw_offset: float = deg_to_rad(sweep_angle_deg) * sin(_sweep_time)
+	if swivel_head != null:
+		swivel_head.rotation.y = yaw_offset
+
+	if _alarm_cooldown <= 0.0:
+		scan_for_intruders_or_bodies()
+
+
+func get_interaction_prompt(_player: Node = null) -> String:
+	if is_disabled:
+		return "Camera an ninh (Đã vô hiệu hóa)"
+	return "Camera an ninh (Dùng Máy tính Hacker để tắt / Báo động giả)"
+
+
+func hack_disable(peer_id: int = 1, hacker_lv_override: int = -1) -> bool:
+	var lv: int = hacker_lv_override if hacker_lv_override >= 0 else ModelLoaderHelper.get_skill_level(self, peer_id, "hacker_lv")
+	if lv < 1:
+		return false
+	return disable_by_hacker(peer_id)
+
+
+func try_hack_disable(peer_id: int = 1) -> bool:
+	return hack_disable(peer_id)
+
+
+func disable_camera(peer_id: int = 1) -> bool:
+	return disable_by_hacker(peer_id)
+
+
+func disable_by_hacker(peer_id: int = 1) -> bool:
+	is_disabled = true
+	fake_alarm_active = false
+	_update_lens_color()
+	camera_disabled.emit(peer_id)
+	return true
+
+
+func apply_ping_highlight(duration: float = 5.0) -> void:
+	is_pinged = true
+	ping_timer = maxf(duration, 0.1)
+	set_meta("ping_highlight_active", true)
+	if _ping_mat == null:
+		_ping_mat = StandardMaterial3D.new()
+		_ping_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		_ping_mat.no_depth_test = true
+		_ping_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		_ping_mat.albedo_color = Color(1.0, 0.12, 0.12, 0.62)
+		_ping_mat.grow = true
+		_ping_mat.grow_amount = 0.03
+	_set_overlay_recursive(self, _ping_mat)
+
+
+func clear_ping_highlight() -> void:
+	is_pinged = false
+	ping_timer = 0.0
+	set_meta("ping_highlight_active", false)
+	_set_overlay_recursive(self, null)
+
+
+func _set_overlay_recursive(node: Node, mat: Material) -> void:
+	if node is MeshInstance3D:
+		(node as MeshInstance3D).material_overlay = mat
+	for child in node.get_children():
+		_set_overlay_recursive(child, mat)
+
+
+func trigger_fake_alarm(peer_id: int = 1) -> bool:
+	var lv: int = ModelLoaderHelper.get_skill_level(self, peer_id, "hacker_lv")
+	if lv < 2:
+		return false
+	fake_alarm_active = true
+	fake_alarm_timer = 8.0
+	_update_lens_color()
+	ModelLoaderHelper.emit_world_noise(self, global_position, fake_alarm_noise_radius, "fake_camera_alarm", peer_id)
+	fake_alarm_triggered.emit(peer_id, global_position)
+	return true
+
+
+func take_weapon_hit(hit_info: Dictionary) -> bool:
+	# Shooting a camera breaks/disables it loudly!
+	var weapon_id: String = str(hit_info.get("weapon_id", ""))
+	if weapon_id in ["silenced_pistol", "ak47", "barrett_50cal", "katana", "hammer", "axe"]:
+		var peer_id: int = int(hit_info.get("attacker_peer_id", 1))
+		is_disabled = true
+		_update_lens_color()
+		ModelLoaderHelper.emit_world_noise(self, global_position, 14.0, "camera_destroyed", peer_id)
+		camera_disabled.emit(peer_id)
+		return true
+	return false
+
+
+func scan_for_intruders_or_bodies() -> bool:
+	if is_disabled or not is_inside_tree():
+		return false
+	var tree: SceneTree = get_tree()
+	if tree == null:
+		return false
+
+	# 1. Check active players
+	for p_node in tree.get_nodes_in_group("player"):
+		if not (p_node is Node3D):
+			continue
+		var p3d: Node3D = p_node as Node3D
+		if "current_state" in p3d and int(p3d.get("current_state")) == 4: # CUFFED_JAILED
+			continue
+		var target_pos: Vector3 = p3d.global_position + Vector3(0.0, 1.0, 0.0)
+		if _is_point_visible_in_fov(target_pos, p3d):
+			_raise_camera_alarm("intruder_player", p3d.global_position, false)
+			return true
+
+	# 2. Check unreported KO or Eliminated NPC bodies
+	for npc_node in tree.get_nodes_in_group("npc"):
+		if not (npc_node is Node3D):
+			continue
+		var npc: Node3D = npc_node as Node3D
+		if "is_hidden_in_cover" in npc and bool(npc.get("is_hidden_in_cover")):
+			continue
+		if "incident_reported_once" in npc and bool(npc.get("incident_reported_once")):
+			continue
+		var is_corpse: bool = false
+		var is_ko: bool = false
+		if npc.has_method("is_eliminated") and bool(npc.call("is_eliminated")):
+			is_corpse = true
+		elif npc.has_method("is_knocked_out") and bool(npc.call("is_knocked_out")):
+			is_ko = true
+		elif "state" in npc:
+			var st: int = int(npc.get("state"))
+			# Support standard NPCBrain3D enum: KNOCKED_OUT=3, ZIP_TIED=4, ELIMINATED=5 (or string/method)
+			if "State" in npc:
+				var st_dict: Variant = npc.get("State")
+				if st_dict is Dictionary:
+					var sd: Dictionary = st_dict as Dictionary
+					if sd.has("ELIMINATED") and st == int(sd["ELIMINATED"]):
+						is_corpse = true
+					elif sd.has("KNOCKED_OUT") and st == int(sd["KNOCKED_OUT"]):
+						is_ko = true
+					elif sd.has("ZIP_TIED") and st == int(sd["ZIP_TIED"]):
+						is_ko = true
+		if not is_corpse and not is_ko:
+			continue
+
+		var body_pos: Vector3 = npc.global_position + Vector3(0.0, 0.4, 0.0)
+		if _is_point_visible_in_fov(body_pos, npc):
+			if "incident_reported_once" in npc:
+				npc.set("incident_reported_once", true)
+			_raise_camera_alarm("eliminated_body" if is_corpse else "ko_body", npc.global_position, is_corpse)
+			return true
+
+	return false
+
+
+func _is_point_visible_in_fov(target_pos: Vector3, ignore_node: Node3D) -> bool:
+	var origin: Vector3 = swivel_head.global_position if swivel_head != null else global_position
+	var to_target: Vector3 = target_pos - origin
+	var dist: float = to_target.length()
+	if dist > view_distance or dist < 0.15:
+		return false
+
+	var forward: Vector3 = -(swivel_head.global_transform.basis.z if swivel_head != null else global_transform.basis.z)
+	var angle_deg: float = rad_to_deg(forward.normalized().angle_to(to_target.normalized()))
+	if angle_deg > fov_deg * 0.5:
+		return false
+
+	var world: World3D = get_world_3d()
+	if world == null:
+		return true
+	var query := PhysicsRayQueryParameters3D.create(origin, target_pos, LAYER_WORLD_WALL | LAYER_DOOR_BREAKABLE)
+	var excl: Array[RID] = [get_rid()]
+	if ignore_node is CollisionObject3D:
+		excl.append((ignore_node as CollisionObject3D).get_rid())
+	query.exclude = excl
+	var hit: Dictionary = world.direct_space_state.intersect_ray(query)
+	return hit.is_empty()
+
+
+func _raise_camera_alarm(reason: String, target_pos: Vector3, is_lethal_swat: bool) -> void:
+	_alarm_cooldown = detection_alarm_cooldown_sec
+	if is_lethal_swat:
+		ModelLoaderHelper.add_wanted_stars(self, 3, true)
+	else:
+		ModelLoaderHelper.add_wanted_stars(self, 1, false)
+	ModelLoaderHelper.emit_world_noise(self, target_pos, 25.0, "camera_alarm", 0)
+	camera_alarm_triggered.emit(reason, target_pos)
+
+
+func _ensure_visuals() -> void:
+	if get_node_or_null("CollisionShape3D") == null:
+		var cs := CollisionShape3D.new()
+		cs.name = "CollisionShape3D"
+		var box := BoxShape3D.new()
+		box.size = Vector3(0.36, 0.28, 0.48)
+		cs.shape = box
+		add_child(cs)
+
+	if swivel_head == null:
+		swivel_head = Node3D.new()
+		swivel_head.name = "SwivelHead"
+		add_child(swivel_head)
+
+	var glb_inst: Node3D = ModelLoaderHelper.instantiate_glb_or_null([
+		"res://assets/models/props/security_camera.glb",
+		"res://assets/models/loot_vehicles_props/security_camera.glb",
+	])
+	if glb_inst != null:
+		glb_inst.name = "CameraGLB"
+		swivel_head.add_child(glb_inst)
+		var fallback_housing: Node = swivel_head.get_node_or_null("HousingMesh")
+		if fallback_housing is Node3D:
+			(fallback_housing as Node3D).visible = false
+	else:
+		if swivel_head.get_node_or_null("HousingMesh") == null:
+			var housing := MeshInstance3D.new()
+			housing.name = "HousingMesh"
+			var bm := BoxMesh.new()
+			bm.size = Vector3(0.24, 0.18, 0.38)
+			housing.mesh = bm
+			housing.material_override = ModelLoaderHelper.make_flat_material(Color(0.85, 0.87, 0.90), 0.4, 0.45)
+			swivel_head.add_child(housing)
+
+	if lens_mesh == null:
+		lens_mesh = MeshInstance3D.new()
+		lens_mesh.name = "LensMesh"
+		var sm := SphereMesh.new()
+		sm.radius = 0.06
+		sm.height = 0.12
+		lens_mesh.mesh = sm
+		lens_mesh.position = Vector3(0.0, 0.0, -0.20)
+		swivel_head.add_child(lens_mesh)
+
+
+func _update_lens_color() -> void:
+	if lens_mesh == null:
+		return
+	if is_disabled:
+		lens_mesh.material_override = ModelLoaderHelper.make_flat_material(
+			Color(0.15, 0.25, 0.35), 0.2, 0.6, Color(0.0, 0.0, 0.0)
+		)
+	elif fake_alarm_active:
+		lens_mesh.material_override = ModelLoaderHelper.make_flat_material(
+			Color(1.0, 0.55, 0.1), 0.1, 0.3, Color(2.2, 0.9, 0.1)
+		)
+	else:
+		lens_mesh.material_override = ModelLoaderHelper.make_flat_material(
+			Color(1.0, 0.15, 0.15), 0.1, 0.3, Color(2.0, 0.15, 0.1)
+		)
