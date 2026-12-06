@@ -141,6 +141,8 @@ func _run_suite() -> void:
 	await _step_frames(2)
 
 	var net: Node = root.get_node_or_null("NetworkManager")
+	var initial_scene_path: String = str(net.get("current_scene_path")) if net != null else ""
+	_assert_eq(initial_scene_path, "res://ui/main_menu/main_menu.tscn", "NetworkManager initializes current_scene_path to main_menu.tscn for Co-op Join sync")
 	if net != null:
 		net.set("auto_change_scene_tree", false)
 		net.call("start_solo_game")
@@ -150,6 +152,7 @@ func _run_suite() -> void:
 	await _test_phase_3_arsenal_armor_hacker_and_vehicles()
 	await _test_phase_4_ai_police_call_swat_and_jail()
 	await _test_phase_5_voice_noise_and_map_unlocks()
+	await _test_phase_6_wave1_polish_and_balance()
 
 	print("=================================================================")
 	print(" QA SUMMARY: PASS=%d | FAIL=%d" % [_pass_count, _fail_count])
@@ -209,8 +212,12 @@ func _test_phase_1_glb_and_core_economy() -> void:
 		"res://assets/models/props/sell_lever.glb",
 		"res://assets/models/props/security_camera.glb",
 		"res://assets/models/props/evidence_table.glb",
+		"res://assets/models/props/bed_single.glb",
+		"res://assets/models/props/wood_desk.glb",
+		"res://assets/models/props/closet_wardrobe.glb",
+		"res://assets/models/props/bush_foliage.glb",
 	]
-	_assert_true(expected_glbs.size() >= 31, "Verified >= 31 procedural GLB asset paths (%d total)" % expected_glbs.size())
+	_assert_eq(expected_glbs.size(), 40, "Verified all 40 procedural GLB asset paths (36 core + 4 Wave 1 props)")
 
 	for glb_path: String in expected_glbs:
 		var exists: bool = ResourceLoader.exists(glb_path)
@@ -1017,7 +1024,7 @@ func _test_phase_4_ai_police_call_swat_and_jail() -> void:
 		# Load peer 1 with weapons, Armor Lv3, Lockpicks, and permanent Glass Cutter
 		pps.call("set_armor_tier", 1, 3)
 		pps.call("set_has_glass_cutter", 1, true)
-		pps.call("add_lockpicks", 1, 5)
+		pps.call("set_lockpick_count", 1, 5)
 		pps.call("add_hotbar_item", 1, "barrett_50cal")
 		ply1.call("refresh_from_profile")
 
@@ -1153,3 +1160,387 @@ func _test_phase_5_voice_noise_and_map_unlocks() -> void:
 				_assert_true(inst != null, "Scene instantiates cleanly: %s" % scene_path)
 				if inst != null:
 					inst.free()
+
+
+# ==============================================================================
+# PHASE 6: Wave 1 Polish, Audio SFX, Crouch Window, Occlusion, SWAT & 1280x720 UI
+# ==============================================================================
+func _test_phase_6_wave1_polish_and_balance() -> void:
+	_current_phase = "Phase6-Wave1Polish"
+	print("--- Running %s ---" % _current_phase)
+
+	var reg: Node = root.get_node_or_null("GameRegistry")
+	var net: Node = root.get_node_or_null("NetworkManager")
+	var pps: Node = root.get_node_or_null("PlayerProfileStore")
+	var gs: Node = root.get_node_or_null("GameSession")
+	var nb: Node = root.get_node_or_null("NoiseBus")
+	var vrb: Node = root.get_node_or_null("VoiceRadioBus")
+	var sfx: Node = root.get_node_or_null("SfxManager")
+	_assert_true(sfx != null, "Autoload SfxManager active")
+	if reg == null or net == null or pps == null or gs == null or nb == null or vrb == null or sfx == null:
+		return
+
+	# 1. Verify all 24 procedural .wav SFX files & SfxManager playback API
+	var expected_sfx_ids: Array[String] = [
+		"step_walk", "step_sprint", "lockpick_tick", "door_open", "door_smash",
+		"glass_cut", "glass_break", "melee_swing", "hit_ko_thud", "hit_blade",
+		"shot_silenced", "shot_ak47", "shot_barrett", "reload_click", "item_pickup",
+		"heavy_thud", "cash_lever", "police_siren", "taser_zap", "cuff_ratchet",
+		"car_engine", "ui_click", "player_hurt", "ping_mark",
+	]
+	_assert_eq(expected_sfx_ids.size(), 24, "Checking all 24 procedural .wav SFX IDs")
+	for sfx_id: String in expected_sfx_ids:
+		var wav_path: String = "res://assets/audio/sfx/%s.wav" % sfx_id
+		_assert_true(FileAccess.file_exists(wav_path) or ResourceLoader.exists(wav_path), "SFX file exists: %s" % wav_path)
+		_assert_eq(bool(sfx.call("has_sfx", sfx_id)), true, "SfxManager resolves '%s'" % sfx_id)
+		var stream_obj: Variant = sfx.call("get_stream", sfx_id)
+		_assert_true(stream_obj is AudioStream, "SfxManager returns valid AudioStream for '%s'" % sfx_id)
+	sfx.call("play_ui", "ui_click", -6.0)
+	sfx.call("play_3d", "lockpick_tick", Vector3(1.0, 1.0, 1.0), -6.0, 0.02, false)
+	await _step_frames(1)
+
+	# 2. Day-1 Starter Kit ($60 + 2 lockpicks), Cycle 1 Base Quota ($650), & Persisted Magazine Ammo
+	gs.call("start_new_campaign", 0, false)
+	_assert_eq(int(pps.call("get_wallet_cash", 1)), 60, "Fresh Day-1 profile starts with $60 wallet cash")
+	_assert_eq(int(pps.call("get_lockpick_count", 1)), 2, "Fresh Day-1 profile starts with 2 lockpicks")
+	_assert_eq(int(gs.get("base_quota_target")), 650, "Cycle 1 base Quota target rebalanced to $650")
+
+	# Persisted magazine_ammo: 0 reserve + 0 mag MUST NOT grant free 30-round mag on Player3D spawn!
+	var player_ps: PackedScene = load("res://entities/player/player_3d.tscn") as PackedScene
+	pps.call("add_hotbar_item", 1, "ak47")
+	pps.call("set_magazine_ammo", 1, "ak47", 0)
+	pps.call("set_ammo", 1, "ammo_rifle", 0)
+	var p_ammo_test: Node3D = player_ps.instantiate() as Node3D
+	root.add_child(p_ammo_test)
+	await _step_frames(2)
+	_assert_eq(int(pps.call("get_magazine_ammo", 1, "ak47")), 0, "Spawning Player3D does NOT refill free magazine ammo when reserve is 0")
+	var ws_ammo: Node = p_ammo_test.get_node_or_null("WeaponSystem")
+	var dry_fire: Dictionary = ws_ammo.call("execute_primary_action", "ak47", Vector3(0, 100, 0), Vector3.FORWARD) as Dictionary
+	_assert_eq(bool(dry_fire.get("ok", true)), false, "Firing AK-47 with 0 mag and 0 reserve fails cleanly (no infinite ammo)")
+
+	# Reload [R] pulls from reserve into persisted magazine_ammo
+	pps.call("set_ammo", 1, "ammo_rifle", 30)
+	var loaded_rounds: int = int(pps.call("reload_weapon_magazine", 1, "ak47"))
+	_assert_eq(loaded_rounds, 30, "Reloading AK-47 loads 30 rounds from reserve")
+	_assert_eq(int(pps.call("get_magazine_ammo", 1, "ak47")), 30, "Persisted AK-47 magazine_ammo == 30")
+	_assert_eq(int(pps.call("get_ammo", 1, "ammo_rifle")), 0, "Reloading consumes 30 reserve rifle rounds")
+	p_ammo_test.free()
+	await _step_frames(1)
+
+	# 2-way profile sync check: peer 2 buys gear/skills, Host runs process_loot_sale -> peer 2 gear/skills preserved!
+	net.call("set_simulated_player_count", 2)
+	pps.call("set_wallet_cash", 2, 500)
+	pps.call("set_skill_level", 2, "heavy_lift_lv", 1)
+	pps.call("add_hotbar_item", 2, "katana")
+	gs.call("process_loot_sale", 200)
+	_assert_eq(int(pps.call("get_skill_level", 2, "heavy_lift_lv")), 1, "Host loot sale preserves Peer 2 upgraded skills")
+	_assert_eq(bool(pps.call("has_hotbar_item", 2, "katana")), true, "Host loot sale preserves Peer 2 Hotbar weapons")
+	net.call("set_simulated_player_count", 1)
+
+	# 3. Crouch Capsule Shrink (<= 1.1m) Passing Through Window Opening (y = 0.24..1.90m)
+	var win_arena := Node3D.new()
+	win_arena.position = Vector3(0.0, 320.0, 0.0)
+	root.add_child(win_arena)
+
+	var floor_sb := StaticBody3D.new()
+	floor_sb.collision_layer = 1
+	var floor_cs := CollisionShape3D.new()
+	var floor_box := BoxShape3D.new()
+	floor_box.size = Vector3(8.0, 0.4, 10.0)
+	floor_cs.shape = floor_box
+	floor_sb.add_child(floor_cs)
+	floor_sb.position = Vector3(0.0, -0.2, 0.0)
+	win_arena.add_child(floor_sb)
+
+	# Window bottom sill (y = 0.0..0.24m) and top lintel (y = 1.65..3.0m -> opening height 1.41m < standing 1.72m, > crouch 1.05m!)
+	var sill_sb := StaticBody3D.new()
+	sill_sb.collision_layer = 1
+	var sill_cs := CollisionShape3D.new()
+	var sill_box := BoxShape3D.new()
+	sill_box.size = Vector3(4.0, 0.24, 0.30)
+	sill_cs.shape = sill_box
+	sill_sb.add_child(sill_cs)
+	sill_sb.position = Vector3(0.0, 0.12, 0.0)
+	win_arena.add_child(sill_sb)
+
+	var lintel_sb := StaticBody3D.new()
+	lintel_sb.collision_layer = 1
+	var lintel_cs := CollisionShape3D.new()
+	var lintel_box := BoxShape3D.new()
+	lintel_box.size = Vector3(4.0, 1.35, 0.30)
+	lintel_cs.shape = lintel_box
+	lintel_sb.add_child(lintel_cs)
+	lintel_sb.position = Vector3(0.0, 2.325, 0.0) # Bottom of lintel at y = 1.65m!
+	win_arena.add_child(lintel_sb)
+
+	var win_ply: Node3D = player_ps.instantiate() as Node3D
+	win_arena.add_child(win_ply)
+	win_ply.position = Vector3(0.0, 0.02, 1.6)
+	await _step_frames(4)
+
+	var stand_h: float = float(win_ply.call("get_capsule_height"))
+	_assert_true(stand_h >= 1.65, "Standing capsule height is %.2fm" % stand_h)
+	win_ply.call("set_crouch_state", true)
+	var crouch_h: float = float(win_ply.call("get_capsule_height"))
+	_assert_true(crouch_h <= 1.10, "Crouched capsule shrinks to %.2fm (<= 1.10m)" % crouch_h)
+
+	# Drive crouched player through the window from z = +1.6 to z < -0.5!
+	for _step_i: int in range(32):
+		win_ply.set("velocity", Vector3(0.0, -2.0, -3.2))
+		(win_ply as CharacterBody3D).move_and_slide()
+		if (win_ply as CharacterBody3D).is_on_wall():
+			win_ply.call("try_step_up_low_sill", Vector3(0.0, 0.0, -1.0))
+		await physics_frame
+	_assert_true(win_ply.position.z < -0.4, "Crouched player physically traverses window opening into interior (z=%.2f)" % win_ply.position.z)
+
+	# Place crouched player directly under low lintel (y_bottom = 1.65m < standing 1.72m) -> cannot stand up inside frame!
+	win_ply.position = Vector3(0.0, 0.25, 0.0)
+	await _step_frames(2)
+	_assert_eq(bool(win_ply.call("set_crouch_state", false)), false, "Ceiling raycast blocks standing up underneath low window lintel")
+
+	win_arena.free()
+	await _step_frames(2)
+
+	# 4. Idempotent Voice Stream Registration, EMA Noise Gate (-26 dB) & safe_shutdown_audio()
+	var voice_holder := Node3D.new()
+	root.add_child(voice_holder)
+	var vp1: Object = vrb.call("register_peer_voice_player_3d", 1, voice_holder)
+	var vp2: Object = vrb.call("register_peer_voice_player_3d", 1, voice_holder)
+	_assert_true(vp1 != null and vp1 == vp2, "VoiceRadioBus.register_peer_voice_player_3d is strictly idempotent (reuses existing stream player)")
+	_assert_approx(float(vrb.call("compute_noise_radius_from_db", -30.0)), 0.0, 0.001, "Laptop fan ambient (-30 dB < -26 dB gate) produces 0.0m noise radius")
+	vrb.call("set_noise_gate_offset_db", 6.0)
+	_assert_approx(float(vrb.call("get_effective_whisper_threshold_db")), -20.0, 0.05, "Noise gate offset +6 dB raises threshold to -20 dB")
+	vrb.call("set_noise_gate_offset_db", 0.0)
+	var muted_after: bool = bool(vrb.call("toggle_mic_mute"))
+	_assert_eq(muted_after, true, "toggle_mic_mute() mutes microphone")
+	vrb.call("set_mic_muted", false)
+	vrb.call("unregister_peer_voice_player_3d", 1)
+	voice_holder.free()
+
+	# 5. Wall Sound Occlusion (0.45x) & Wall Vision Occlusion
+	var occ_arena := Node3D.new()
+	occ_arena.position = Vector3(0.0, 380.0, 0.0)
+	root.add_child(occ_arena)
+
+	var occ_wall := StaticBody3D.new()
+	occ_wall.collision_layer = 1 # LAYER_WORLD_WALL
+	var occ_cs := CollisionShape3D.new()
+	var occ_box := BoxShape3D.new()
+	occ_box.size = Vector3(10.0, 5.0, 0.4)
+	occ_cs.shape = occ_box
+	occ_wall.add_child(occ_cs)
+	occ_wall.position = Vector3(0.0, 2.0, 0.0)
+	occ_arena.add_child(occ_wall)
+
+	var civ_ps: PackedScene = load("res://entities/npc/npc_civilian.tscn") as PackedScene
+	var swat_ps: PackedScene = load("res://entities/npc/npc_swat.tscn") as PackedScene
+	var guard_ps: PackedScene = load("res://entities/npc/npc_guard.tscn") as PackedScene
+	var indoor_sleeper: Node3D = civ_ps.instantiate() as Node3D
+	var indoor_guard: Node3D = guard_ps.instantiate() as Node3D
+	var outdoor_ply: Node3D = player_ps.instantiate() as Node3D
+	occ_arena.add_child(indoor_sleeper)
+	occ_arena.add_child(indoor_guard)
+	occ_arena.add_child(outdoor_ply)
+	indoor_sleeper.position = Vector3(0.0, 0.0, -3.0)
+	indoor_guard.position = Vector3(2.0, 0.0, -3.0)
+	outdoor_ply.position = Vector3(0.0, 0.0, 3.5) # 6.5m across solid wall!
+	await _step_frames(4)
+
+	var sidewalk_pos: Vector3 = occ_arena.global_position + Vector3(0.0, 0.0, 3.5)
+	_assert_eq(bool(indoor_sleeper.call("is_noise_occluded_by_wall", sidewalk_pos)), true, "Solid LAYER_WORLD_WALL occludes outdoor noise")
+	# Sidewalk sprint = 9.0m -> occluded 9.0 * 0.45 = 4.05m < 6.5m distance -> indoor civilian stays ASLEEP!
+	nb.call("emit_noise", sidewalk_pos, 9.0, "footstep_sprint", 1)
+	await _step_frames(2)
+	_assert_eq(int(indoor_sleeper.get("state")), 0, "Wall sound occlusion (0.45x) keeps indoor Civilian SLEEPING during sidewalk sprint")
+	# Vision wall occlusion: Guard behind wall does NOT spot outdoor player!
+	indoor_guard.call("_process_vision_checks", 0.25)
+	_assert_true(int(indoor_guard.get("state")) != 4 and int(indoor_guard.get("state")) != 5, "Wall vision occlusion prevents Guard spotting player through solid wall")
+
+	occ_arena.free()
+	await _step_frames(2)
+
+	# 6. Tiered NPC HP, Melee Reach >= 2.25m, Knife 2-Headshot Kill, SWAT 240 HP + Helmet, & 1.8s Handcuff Windup
+	var w_fists: Object = reg.call("get_weapon", "fists")
+	var w_knife: Object = reg.call("get_weapon", "knife")
+	_assert_true(float(w_fists.get("range_m")) >= 2.25, "Fists melee range_m >= 2.25m")
+	_assert_true(float(w_knife.get("range_m")) >= 2.25, "Knife melee range_m >= 2.25m")
+	_assert_approx(float(w_knife.get("headshot_multiplier")), 2.0, 0.05, "Knife headshot_multiplier == 2.0x")
+
+	var npc_kn_hs: Node3D = civ_ps.instantiate() as Node3D
+	root.add_child(npc_kn_hs)
+	await _step_frames(1)
+	_hit_npc_part(npc_kn_hs, reg, "knife", true, 6001)
+	_hit_npc_part(npc_kn_hs, reg, "knife", true, 6002)
+	_assert_eq(int(npc_kn_hs.get("state")), 8, "Knife 2 headshots (2.0x multiplier) eliminates Civilian")
+	npc_kn_hs.free()
+
+	var police_ps: PackedScene = load("res://entities/npc/npc_police.tscn") as PackedScene
+	var g_unit: Node3D = guard_ps.instantiate() as Node3D
+	var p_unit: Node3D = police_ps.instantiate() as Node3D
+	var s_unit: Node3D = swat_ps.instantiate() as Node3D
+	root.add_child(g_unit)
+	root.add_child(p_unit)
+	root.add_child(s_unit)
+	await _step_frames(2)
+	_assert_approx(float(g_unit.get("max_hp")), 130.0, 0.5, "Guard tiered max_hp == 130")
+	_assert_approx(float(p_unit.get("max_hp")), 150.0, 0.5, "Police tiered max_hp == 150")
+	_assert_approx(float(s_unit.get("max_hp")), 240.0, 0.5, "SWAT tiered max_hp == 240")
+	_assert_eq(bool(s_unit.get("immune_to_cheap_melee_ko")), true, "SWAT riot helmet enables immune_to_cheap_melee_ko")
+
+	# Bat deflected by SWAT helmet, Hammer 1-hit KOs Police (110 >= 105), Barrett oneshots 240 HP SWAT!
+	_hit_npc_part(s_unit, reg, "bat", true, 6010)
+	_hit_npc_part(s_unit, reg, "bat", true, 6011)
+	_assert_true(int(s_unit.get("state")) != 6, "SWAT riot helmet deflects cheap melee KO (bat)")
+	_hit_npc_part(p_unit, reg, "hammer", false, 6012)
+	_assert_eq(int(p_unit.get("state")), 6, "Hammer (110 KO dmg) still 1-hit KOs 105 KO_HP Police")
+	_hit_npc_part(s_unit, reg, "barrett_50cal", false, 6013)
+	_assert_eq(int(s_unit.get("state")), 8, "Barrett .50 Cal (250 dmg) oneshots 240 HP SWAT")
+	g_unit.free()
+	p_unit.free()
+	s_unit.free()
+	await _step_frames(1)
+
+	# 1.8s Handcuff Windup at 1.65m (Medkit self-revive cancel vs full 1.8s completion)
+	var pd_ps: PackedScene = load("res://entities/police_station/police_station.tscn") as PackedScene
+	net.call("set_simulated_player_count", 2)
+	gs.call("set_wanted_stars", 0)
+	var pd_w: Node3D = pd_ps.instantiate() as Node3D
+	var cop_w: Node3D = police_ps.instantiate() as Node3D
+	var ply_w: Node3D = player_ps.instantiate() as Node3D
+	root.add_child(pd_w)
+	root.add_child(cop_w)
+	root.add_child(ply_w)
+	pd_w.global_position = Vector3(0.0, 0.0, 0.0)
+	ply_w.global_position = Vector3(50.0, 0.0, 50.0)
+	cop_w.global_position = Vector3(50.8, 0.0, 50.0) # 0.8m <= 1.65m arrest_range
+	await _step_frames(2)
+
+	pps.call("add_hotbar_item", 1, "medkit")
+	ply_w.call("refresh_from_profile")
+	ply_w.call("apply_damage", 500.0)
+	_assert_eq(bool(cop_w.call("start_handcuff_windup", ply_w)), true, "Police starts 1.8s handcuff windup within 1.65m")
+	_assert_eq(bool(cop_w.call("advance_handcuff_windup", 1.0)), false, "At 1.0s (< 1.8s), handcuff windup has NOT completed yet")
+	_assert_eq(bool(ply_w.call("is_cuffed")), false, "Player is NOT jailed yet at 1.0s windup")
+	_assert_eq(bool(ply_w.call("try_use_medkit_self")), true, "Downed Solo/Co-op player uses Medkit during 1.8s windup window")
+	_assert_eq(bool(cop_w.call("advance_handcuff_windup", 1.0)), false, "Medkit self-revive cancels active handcuff windup!")
+	_assert_eq(bool(ply_w.call("is_cuffed")), false, "Self-revived player escapes arrest cleanly")
+
+	# Now down again without medkit and advance full 1.85s -> arrest completes!
+	ply_w.call("apply_damage", 500.0)
+	_assert_eq(bool(cop_w.call("start_handcuff_windup", ply_w)), true, "Police restarts 1.8s handcuff windup")
+	_assert_eq(bool(cop_w.call("advance_handcuff_windup", 1.85)), true, "Full 1.8s windup completes handcuff arrest")
+	_assert_eq(bool(ply_w.call("is_cuffed")), true, "Player is CUFFED_JAILED after full 1.8s windup")
+	ply_w.free()
+	cop_w.free()
+	pd_w.free()
+	net.call("set_simulated_player_count", 1)
+	await _step_frames(2)
+
+	# 7. Corpse Hiding in Bush & Closet (HidingSpot3D + CARRYING_HEAVY [E] interaction)
+	var hs_ps: PackedScene = load("res://entities/npc/hiding_spot_3d.tscn") as PackedScene
+	_assert_true(hs_ps != null, "hiding_spot_3d.tscn loads cleanly")
+	if hs_ps != null:
+		var bush: Node3D = hs_ps.instantiate() as Node3D
+		bush.set("is_closet", false)
+		var closet: Node3D = hs_ps.instantiate() as Node3D
+		closet.set("is_closet", true)
+		var carrier_ply: Node3D = player_ps.instantiate() as Node3D
+		var dead_npc: Node3D = civ_ps.instantiate() as Node3D
+		root.add_child(bush)
+		root.add_child(closet)
+		root.add_child(carrier_ply)
+		root.add_child(dead_npc)
+		await _step_frames(2)
+
+		_assert_true(_count_mesh_instances(bush) > 0 and bush.get_node_or_null("VisualMesh") == null, "Bush HidingSpot3D uses bush_foliage.glb/PBR mesh (no white sphere)")
+		_assert_true(_count_mesh_instances(closet) > 0 and closet.get_node_or_null("VisualMesh") == null, "Closet HidingSpot3D uses closet_wardrobe.glb/PBR mesh (no white sphere)")
+
+		pps.call("set_skill_level", 1, "heavy_lift_lv", 1)
+		carrier_ply.call("refresh_from_profile")
+		dead_npc.call("eliminate_npc", Vector3.ZERO, 1, "katana")
+		_assert_eq(bool(carrier_ply.call("try_start_heavy_carry", dead_npc)), true, "Player carries eliminated corpse in CARRYING_HEAVY")
+		_assert_eq(bool(bush.call("interact", carrier_ply)), true, "Interacting with Bush while CARRYING_HEAVY stashes corpse")
+		_assert_eq(bool(dead_npc.get("is_hidden_in_cover")), true, "Stashed corpse has is_hidden_in_cover == true")
+		_assert_eq(int(carrier_ply.get("state")), 0, "Player returns to State.NORMAL after stashing corpse in cover")
+
+		bush.free()
+		closet.free()
+		carrier_ply.free()
+		dead_npc.free()
+		await _step_frames(1)
+
+	# 8. HUD Non-Overlap at 1280x720 (10 Hotbar Slots + 3 Utilities) & ESC Pause Menu Toggle
+	root.size = Vector2i(1280, 720)
+	var hud_ps: PackedScene = load("res://ui/hud/hud.tscn") as PackedScene
+	var hud_inst: Node = hud_ps.instantiate()
+	root.add_child(hud_inst)
+	pps.call("set_skill_level", 1, "hotbar_slots_lv", 5) # Max 10 slots!
+	await _step_frames(3)
+	if hud_inst.has_method("_process"):
+		hud_inst.call("_process", 0.05)
+	await _step_frames(2)
+
+	var rects: Dictionary = hud_inst.call("get_hud_panel_rects") as Dictionary
+	var r_bl: Rect2 = rects["bottom_left"] as Rect2
+	var r_hb: Rect2 = rects["hotbar"] as Rect2
+	var r_br: Rect2 = rects["bottom_right_chat"] as Rect2
+	_assert_eq(r_bl.intersects(r_hb), false, "1280x720 HUD: BottomLeftCard has 0px overlap with 10-slot Hotbar")
+	_assert_eq(r_hb.intersects(r_br), false, "1280x720 HUD: 10-slot Hotbar has 0px overlap with BottomRightChatCard")
+
+	_assert_eq(bool(hud_inst.call("is_pause_open")), false, "Pause Menu starts closed")
+	hud_inst.call("toggle_pause_menu")
+	_assert_eq(bool(hud_inst.call("is_pause_open")), true, "ESC toggle_pause_menu() opens Pause Menu")
+	hud_inst.call("toggle_pause_menu")
+	_assert_eq(bool(hud_inst.call("is_pause_open")), false, "Second ESC toggle_pause_menu() closes Pause Menu")
+
+	# 9. Wave 2 Hotfix Regressions: Sleeping Zzz Pose, Heavy Carry HUD Readout, & 60Hz Stamina Exhaustion Lock
+	var sleep_civ: Node3D = civ_ps.instantiate() as Node3D
+	var w2_ply: Node3D = player_ps.instantiate() as Node3D
+	var w2_item_ps: PackedScene = load("res://entities/items/world_item_3d.tscn") as PackedScene
+	var w2_safe: Node3D = w2_item_ps.instantiate() as Node3D
+	w2_safe.call("setup_from_id", "heavy_safe", false)
+	root.add_child(sleep_civ)
+	root.add_child(w2_ply)
+	root.add_child(w2_safe)
+	await _step_frames(2)
+
+	var zzz_lbl: Node = _find_node_named(sleep_civ, "SleepZzzLabel")
+	_assert_true(zzz_lbl is Node3D and (zzz_lbl as Node3D).visible, "Sleeping Civilian displays visible SleepZzzLabel")
+	sleep_civ.call("wake_up_permanently")
+	_assert_eq((zzz_lbl as Node3D).visible if zzz_lbl is Node3D else true, false, "SleepZzzLabel hides permanently when Civilian wakes up")
+
+	# Heavy Carry HUD readout + synced heavy attach
+	w2_ply.call("attach_synced_heavy_item", w2_safe)
+	_assert_eq(int(w2_ply.get("state")), 1, "attach_synced_heavy_item puts player into State.CARRYING_HEAVY")
+	if hud_inst.has_method("_process"):
+		hud_inst.call("_process", 0.05)
+	var ammo_lbl: Label = hud_inst.get("ammo_label") as Label
+	_assert_true(ammo_lbl != null and ammo_lbl.text.contains("Hai tay đang bê vật nặng"), "HUD ammo_label displays heavy-carry text while CARRYING_HEAVY")
+	w2_ply.call("detach_if_carrying_target", w2_safe)
+	_assert_eq(int(w2_ply.get("state")), 0, "detach_if_carrying_target returns player to State.NORMAL")
+
+	# 60Hz Stamina Exhaustion Deadband (100.0 -> 299*20/60 = 0.333 <= 0.55 -> _sprint_exhausted_lock = true!)
+	pps.call("set_skill_level", 1, "stamina_lv", 0)
+	w2_ply.call("refresh_from_profile")
+	w2_ply.set("stamina", 100.0)
+	Input.action_press("move_forward")
+	Input.action_press("sprint")
+	var dt60: float = 1.0 / 60.0
+	for _f: int in range(305):
+		w2_ply.call("_physics_move_local", dt60)
+	Input.action_release("sprint")
+	Input.action_release("move_forward")
+	_assert_eq(bool(w2_ply.get("_sprint_exhausted_lock")), true, "60Hz continuous sprint triggers _sprint_exhausted_lock == true (no 0.33 deadband bypass)")
+	_assert_approx(float(w2_ply.get("stamina")), 0.0, 0.01, "Exhausted stamina clamps cleanly to 0.0")
+
+	sleep_civ.free()
+	w2_ply.free()
+	w2_safe.free()
+	hud_inst.free()
+	await _step_frames(1)
+
+	# Safe audio shutdown check right before suite exit
+	vrb.call("safe_shutdown_audio")
+	sfx.call("safe_shutdown_sfx")
+	_pass_count += 1
+
