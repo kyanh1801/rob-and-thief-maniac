@@ -82,13 +82,13 @@ func _ensure_visuals() -> void:
 			top_mesh.mesh = top_box
 			top_mesh.position = Vector3(0.0, 0.85, 0.0)
 			var wood_mat := StandardMaterial3D.new()
-			wood_mat.albedo_color = Color(0.36, 0.25, 0.16, 1.0)
-			wood_mat.roughness = 0.85
+			wood_mat.albedo_color = Color(0.42, 0.29, 0.18, 1.0)
+			wood_mat.roughness = 0.84
 			top_mesh.material_override = wood_mat
 			table_vis.add_child(top_mesh)
 
 			var leg_mat := StandardMaterial3D.new()
-			leg_mat.albedo_color = Color(0.20, 0.22, 0.25, 1.0)
+			leg_mat.albedo_color = Color(0.24, 0.27, 0.31, 1.0)
 			leg_mat.metallic = 0.75
 			leg_mat.roughness = 0.35
 			for lx: float in [-0.78, 0.78]:
@@ -120,7 +120,7 @@ func _ensure_visuals() -> void:
 		crate_mat.roughness = 0.45
 		crate_mat.emission_enabled = true
 		crate_mat.emission = Color(0.85, 0.50, 0.08, 1.0)
-		crate_mat.emission_energy_multiplier = 0.45
+		crate_mat.emission_energy_multiplier = 0.35
 		crate.material_override = crate_mat
 		_bundle_visual_root.add_child(crate)
 
@@ -145,6 +145,7 @@ func store_confiscated_gear(peer_id: int, pkg: Dictionary) -> void:
 		merged = _merge_packages(confiscated_bundles[peer_id] as Dictionary, merged)
 	confiscated_bundles[peer_id] = merged
 	_refresh_bundle_visuals()
+	_broadcast_bundles_if_host()
 	confiscated_bundle_stored.emit(peer_id, merged.duplicate(true))
 
 
@@ -191,6 +192,9 @@ func recover_gear_for_peer(peer_id: int, player: Node = null) -> bool:
 			player.call("notify_message", "Không có tang vật của bạn trên bàn.")
 		return false
 
+	if _can_send_rpc() and not multiplayer.is_server():
+		_rpc_client_request_recover.rpc_id(1, peer_id)
+
 	var pkg: Dictionary = (confiscated_bundles[peer_id] as Dictionary).duplicate(true)
 	confiscated_bundles.erase(peer_id)
 
@@ -198,6 +202,7 @@ func recover_gear_for_peer(peer_id: int, player: Node = null) -> bool:
 	if pps != null and pps.has_method("restore_confiscated_gear"):
 		pps.call("restore_confiscated_gear", peer_id, pkg)
 
+	_play_pickup_sfx()
 	if player != null:
 		for refresh_fn: String in ["refresh_from_profile", "on_gear_restored", "refresh_equipment_from_profile", "sync_from_profile"]:
 			if player.has_method(refresh_fn):
@@ -207,6 +212,7 @@ func recover_gear_for_peer(peer_id: int, player: Node = null) -> bool:
 			player.call("notify_message", "Đã thu hồi 100% vũ khí, giáp & công cụ trên Bàn Tang Vật!")
 
 	_refresh_bundle_visuals()
+	_broadcast_bundles_if_host()
 	confiscated_gear_recovered.emit(peer_id, pkg)
 	return true
 
@@ -222,6 +228,7 @@ func destroy_all_unclaimed_gear() -> int:
 	var count: int = destroyed_ids.size()
 	confiscated_bundles.clear()
 	_refresh_bundle_visuals()
+	_broadcast_bundles_if_host()
 	if count > 0:
 		unclaimed_gear_destroyed.emit(destroyed_ids)
 	return count
@@ -249,6 +256,43 @@ func get_interaction_prompt(player: Node = null) -> String:
 	return "Bàn Tang Vật (Có đồ bị tịch thu của đồng đội)"
 
 
+@rpc("any_peer", "call_remote", "reliable")
+func _rpc_client_request_recover(peer_id: int) -> void:
+	if multiplayer.is_server():
+		recover_gear_for_peer(peer_id, null)
+
+
+func _broadcast_bundles_if_host() -> void:
+	if _can_send_rpc() and multiplayer.is_server():
+		_rpc_sync_bundles.rpc(confiscated_bundles.duplicate(true))
+
+
+@rpc("authority", "call_remote", "reliable")
+func _rpc_sync_bundles(synced_bundles: Dictionary) -> void:
+	confiscated_bundles = synced_bundles.duplicate(true)
+	_refresh_bundle_visuals()
+
+
+func _can_send_rpc() -> bool:
+	if not is_inside_tree() or multiplayer == null or multiplayer.multiplayer_peer == null:
+		return false
+	if multiplayer.multiplayer_peer.get_connection_status() != MultiplayerPeer.CONNECTION_CONNECTED:
+		return false
+	var nm: Node = get_tree().root.get_node_or_null("NetworkManager")
+	if nm != null and "is_online_multiplayer" in nm:
+		return bool(nm.get("is_online_multiplayer"))
+	return false
+
+
+func _play_pickup_sfx() -> void:
+	if not is_inside_tree():
+		return
+	var sfx: Node = get_tree().root.get_node_or_null("SfxManager")
+	if sfx != null and sfx.has_method("play_3d"):
+		var p: Vector3 = global_position if is_inside_tree() else position
+		sfx.call("play_3d", "item_pickup", p, -2.0, 0.05, false)
+
+
 func _refresh_bundle_visuals() -> void:
 	if _bundle_visual_root == null:
 		return
@@ -271,6 +315,13 @@ func _merge_packages(old_pkg: Dictionary, new_pkg: Dictionary) -> Dictionary:
 		var a_str: String = String(ak)
 		merged_ammo[a_str] = int(merged_ammo.get(a_str, 0)) + int(new_ammo[ak])
 	out["ammo_reserve"] = merged_ammo
+
+	var merged_mag: Dictionary = (old_pkg.get("magazine_ammo", {}) as Dictionary).duplicate(true)
+	var new_mag: Dictionary = new_pkg.get("magazine_ammo", {}) as Dictionary
+	for mk: Variant in new_mag.keys():
+		var m_str: String = String(mk)
+		merged_mag[m_str] = int(merged_mag.get(m_str, 0)) + int(new_mag[mk])
+	out["magazine_ammo"] = merged_mag
 
 	var combined_hotbar: Array[String] = []
 	for entry: Variant in (old_pkg.get("hotbar_items", []) as Array):

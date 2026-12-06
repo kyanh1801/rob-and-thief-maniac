@@ -2,7 +2,7 @@ class_name PoliceStationController
 extends Node3D
 
 ## Controls the regional Police Station:
-## - Locked JailCell (unlockable via Lockpick, Crowbar/Weapon breach, or clearing station guards)
+## - Locked JailCell with iron prison bars (unlockable via Lockpick, Crowbar/Weapon breach, or clearing station guards)
 ## - EvidenceTable3D right outside the cell storing confiscated gear
 ## - Confiscates 100% of gear on arrest; restores 100% if rescued & claimed during the night;
 ##   permanently destroys unclaimed gear at night end (retreat / 07:00 AM / team wipe)!
@@ -34,6 +34,7 @@ var _guards_cleared_unlocked_once: bool = false
 func _ready() -> void:
 	add_to_group("police_station")
 	_ensure_station_nodes()
+	_build_iron_cell_bars_visuals()
 	_register_station_officers()
 	_connect_game_session()
 
@@ -46,7 +47,7 @@ func _ensure_station_nodes() -> void:
 	if jail_cell_door == null:
 		jail_cell_door = JailCellDoor3D.new()
 		jail_cell_door.name = "JailCellDoor"
-		jail_cell_door.position = Vector3(-1.6, 0.0, -3.2)
+		jail_cell_door.position = Vector3(-1.6, 0.06, -3.25)
 		add_child(jail_cell_door)
 	jail_cell_door.police_station = self
 
@@ -57,7 +58,7 @@ func _ensure_station_nodes() -> void:
 	if evidence_table == null:
 		evidence_table = EvidenceTable3D.new()
 		evidence_table.name = "EvidenceTable"
-		evidence_table.position = Vector3(1.6, 0.0, -3.2)
+		evidence_table.position = Vector3(1.8, 0.06, -3.2)
 		add_child(evidence_table)
 	evidence_table.police_station = self
 
@@ -66,7 +67,7 @@ func _ensure_station_nodes() -> void:
 	if jail_spawn_marker == null:
 		jail_spawn_marker = Marker3D.new()
 		jail_spawn_marker.name = "JailSpawnMarker"
-		jail_spawn_marker.position = Vector3(-4.2, 0.25, -3.2)
+		jail_spawn_marker.position = Vector3(-4.2, 0.32, -3.2)
 		add_child(jail_spawn_marker)
 
 	if not release_spawn_marker_path.is_empty():
@@ -74,7 +75,7 @@ func _ensure_station_nodes() -> void:
 	if release_spawn_marker == null:
 		release_spawn_marker = Marker3D.new()
 		release_spawn_marker.name = "ReleaseSpawnMarker"
-		release_spawn_marker.position = Vector3(0.2, 0.25, -3.2)
+		release_spawn_marker.position = Vector3(0.2, 0.32, -3.2)
 		add_child(release_spawn_marker)
 
 	if not wanted_spawner_path.is_empty():
@@ -88,21 +89,109 @@ func _ensure_station_nodes() -> void:
 		add_child(wanted_spawner)
 
 
+func _build_iron_cell_bars_visuals() -> void:
+	var jail_cell_node: Node3D = get_node_or_null("JailCell") as Node3D
+	if jail_cell_node == null:
+		return
+	if jail_cell_node.get_node_or_null("IronBarsVisual") != null:
+		return
+
+	var bars_root := Node3D.new()
+	bars_root.name = "IronBarsVisual"
+	jail_cell_node.add_child(bars_root)
+
+	var steel_mat := StandardMaterial3D.new()
+	steel_mat.albedo_color = Color(0.50, 0.55, 0.62, 1.0)
+	steel_mat.metallic = 0.84
+	steel_mat.roughness = 0.28
+
+	var bar_height: float = 3.68
+	var bar_center_y: float = 0.06 + bar_height * 0.5
+
+	# 1. South cell wall iron bars (x from -6.65 to -1.60 at z = -0.80, spaced 0.32m -> 0.27m open gaps!)
+	var x_cursor: float = -6.64
+	while x_cursor <= -1.58:
+		_add_vertical_iron_bar(bars_root, Vector3(x_cursor, bar_center_y, -0.80), bar_height, steel_mat)
+		x_cursor += 0.32
+
+	for rail_y: float in [0.12, 1.85, 3.68]:
+		var s_rail := MeshInstance3D.new()
+		var s_box := BoxMesh.new()
+		s_box.size = Vector3(5.20, 0.07, 0.08)
+		s_rail.mesh = s_box
+		s_rail.position = Vector3(-4.15, rail_y, -0.80)
+		s_rail.material_override = steel_mat
+		bars_root.add_child(s_rail)
+
+	# 2. East cell wall iron bars flanking JailCellDoor (x = -1.60, doorway gap z in [-3.85, -2.65])
+	var z_north: float = -5.68
+	while z_north <= -3.88:
+		_add_vertical_iron_bar(bars_root, Vector3(-1.60, bar_center_y, z_north), bar_height, steel_mat)
+		z_north += 0.30
+
+	var z_south: float = -2.62
+	while z_south <= -0.82:
+		_add_vertical_iron_bar(bars_root, Vector3(-1.60, bar_center_y, z_south), bar_height, steel_mat)
+		z_south += 0.30
+
+	# Transom bars above the 2.36m cell doorway (z from -3.85 to -2.65, y from 2.42 to 3.74)
+	var transom_h: float = 1.32
+	var z_transom: float = -3.60
+	while z_transom <= -2.85:
+		_add_vertical_iron_bar(bars_root, Vector3(-1.60, 2.42 + transom_h * 0.5, z_transom), transom_h, steel_mat)
+		z_transom += 0.25
+
+	for erail_y: float in [2.40, 3.68]:
+		var e_rail := MeshInstance3D.new()
+		var e_box := BoxMesh.new()
+		e_box.size = Vector3(0.08, 0.07, 5.05)
+		e_rail.mesh = e_box
+		e_rail.position = Vector3(-1.60, erail_y, -3.25)
+		e_rail.material_override = steel_mat
+		bars_root.add_child(e_rail)
+
+	# Prison bench inside JailCell
+	var bench_mat := StandardMaterial3D.new()
+	bench_mat.albedo_color = Color(0.36, 0.26, 0.17, 1.0)
+	bench_mat.roughness = 0.88
+	var bench := MeshInstance3D.new()
+	bench.name = "CellBenchMesh"
+	var bm := BoxMesh.new()
+	bm.size = Vector3(0.65, 0.42, 2.2)
+	bench.mesh = bm
+	bench.position = Vector3(-6.15, 0.27, -3.25)
+	bench.material_override = bench_mat
+	bars_root.add_child(bench)
+
+
+func _add_vertical_iron_bar(parent_node: Node3D, pos: Vector3, height: float, mat: Material) -> void:
+	var bar := MeshInstance3D.new()
+	var cyl := CylinderMesh.new()
+	cyl.top_radius = 0.025
+	cyl.bottom_radius = 0.025
+	cyl.height = height
+	cyl.radial_segments = 8
+	bar.mesh = cyl
+	bar.position = pos
+	bar.material_override = mat
+	parent_node.add_child(bar)
+
+
 func _register_station_officers() -> void:
 	station_officers.clear()
 	_collect_officers_recursive(self)
 	for officer: NPCBrain3D in station_officers:
 		officer.is_station_officer = true
-		var ko_cb: Callable = Callable(self, "_on_station_officer_incapacitated")
 		if not officer.npc_knocked_out.is_connected(_on_officer_ko_wrapper):
 			officer.npc_knocked_out.connect(_on_officer_ko_wrapper)
 		if not officer.npc_eliminated.is_connected(_on_officer_elim_wrapper):
 			officer.npc_eliminated.connect(_on_officer_elim_wrapper)
-		var _unused: Callable = ko_cb
 
 
 func _collect_officers_recursive(root_node: Node) -> void:
 	for child: Node in root_node.get_children():
+		if child is WantedSpawner3D:
+			continue
 		if child is NPCBrain3D:
 			var npc: NPCBrain3D = child as NPCBrain3D
 			if npc.role in [NPCBrain3D.NPCRole.POLICE, NPCBrain3D.NPCRole.SWAT, NPCBrain3D.NPCRole.GUARD]:
@@ -115,10 +204,6 @@ func _on_officer_ko_wrapper(_npc: NPCBrain3D, _dur: float) -> void:
 
 
 func _on_officer_elim_wrapper(_npc: NPCBrain3D, _weapon_id: String) -> void:
-	_check_if_station_guards_cleared()
-
-
-func _on_station_officer_incapacitated() -> void:
 	_check_if_station_guards_cleared()
 
 
@@ -155,18 +240,15 @@ func arrest_player(player: Node) -> Dictionary:
 
 	var peer_id: int = _extract_peer_id(player)
 
-	# Drop any carried heavy object/body before teleporting to JailCell
-	for drop_fn: String in ["drop_carried_object", "force_drop_heavy", "end_heavy_carry"]:
+	for drop_fn: String in ["drop_carried_object", "release_carried_heavy_node", "force_drop_heavy", "end_heavy_carry"]:
 		if player.has_method(drop_fn):
 			player.call(drop_fn)
 			break
 
-	# Confiscate 100% of player's weapons, hotbar items, armor, utility belt & ammo
 	var confiscated_pkg: Dictionary = _confiscate_player_gear(peer_id)
 	if evidence_table != null:
 		evidence_table.store_confiscated_gear(peer_id, confiscated_pkg)
 
-	# Lock cell door & place player inside JailCell
 	if jail_cell_door != null and not jail_cell_door.is_broken:
 		jail_cell_door.lock_cell_door()
 
@@ -180,9 +262,11 @@ func arrest_player(player: Node) -> Dictionary:
 	if player.has_method("set_cuffed_in_jail"):
 		player.call("set_cuffed_in_jail", cell_pos)
 
+	if _can_send_rpc() and multiplayer.is_server():
+		_rpc_sync_player_arrested.rpc(peer_id, cell_pos)
+
 	player_arrested.emit(peer_id, player, confiscated_pkg)
 
-	# If actively in a heist night and Solo (or ALL teammates are now arrested/unrescuable), trigger night wipe!
 	if auto_trigger_wipe_when_all_arrested and _is_in_active_heist_night():
 		call_deferred("_deferred_evaluate_team_wipe")
 
@@ -201,16 +285,16 @@ func get_jailed_peer_ids() -> Array[int]:
 
 
 func get_jail_cell_position(peer_id: int = 1) -> Vector3:
-	var base: Vector3 = jail_spawn_marker.global_position if jail_spawn_marker != null else (global_position + Vector3(-4.2, 0.25, -3.2))
+	var base: Vector3 = jail_spawn_marker.global_position if (jail_spawn_marker != null and jail_spawn_marker.is_inside_tree()) else (_safe_world_pos() + Vector3(-4.2, 0.32, -3.2))
 	var offset_idx: int = (maxi(peer_id, 1) - 1) % 4
 	var offset: Vector3 = Vector3(float(offset_idx % 2) * 0.85 - 0.4, 0.0, float(offset_idx / 2) * 0.85 - 0.4)
 	return base + offset
 
 
 func get_release_position() -> Vector3:
-	if release_spawn_marker != null:
+	if release_spawn_marker != null and release_spawn_marker.is_inside_tree():
 		return release_spawn_marker.global_position
-	return global_position + Vector3(0.2, 0.25, -3.2)
+	return _safe_world_pos() + Vector3(0.2, 0.32, -3.2)
 
 
 func unlock_jail_cell(rescuer_peer_id: int = 0, method: String = "rescue") -> void:
@@ -245,13 +329,14 @@ func release_player_from_jail(peer_id: int, method: String = "rescue", move_outs
 		player_node = player_ref as Node
 		_uncuff_player_node(player_node, move_outside_cell)
 
+	if _can_send_rpc() and multiplayer.is_server():
+		_rpc_sync_player_released.rpc(peer_id, get_release_position(), move_outside_cell)
+
 	player_rescued_from_jail.emit(peer_id, player_node, method)
 	return true
 
 
 func on_night_ended(reason: String = "morning_0700") -> void:
-	# Release all jailed players back to Hideout with the team,
-	# and permanently destroy 100% of unclaimed confiscated gear still on EvidenceTable3D!
 	var remaining_jailed: Array[int] = get_jailed_peer_ids()
 	for pid: int in remaining_jailed:
 		release_player_from_jail(pid, reason, false)
@@ -267,10 +352,40 @@ func _on_game_session_night_ended(reason: String = "night_end", _was_team_wipe: 
 	on_night_ended(reason)
 
 
+## Co-op Arrest & Release RPCs
+
+@rpc("authority", "call_remote", "reliable")
+func _rpc_sync_player_arrested(peer_id: int, cell_pos: Vector3) -> void:
+	var p_node: Node = _find_player_by_peer_id(peer_id)
+	jailed_peers[peer_id] = p_node
+	if p_node != null and p_node.has_method("set_cuffed_in_jail"):
+		p_node.call("set_cuffed_in_jail", cell_pos)
+
+
+@rpc("authority", "call_remote", "reliable")
+func _rpc_sync_player_released(peer_id: int, rel_pos: Vector3, move_outside_cell: bool) -> void:
+	jailed_peers.erase(peer_id)
+	var p_node: Node = _find_player_by_peer_id(peer_id)
+	if p_node != null:
+		if move_outside_cell and p_node is Node3D:
+			(p_node as Node3D).global_position = rel_pos
+		_uncuff_player_node(p_node, false)
+
+
+func _can_send_rpc() -> bool:
+	if not is_inside_tree() or multiplayer == null or multiplayer.multiplayer_peer == null:
+		return false
+	if multiplayer.multiplayer_peer.get_connection_status() != MultiplayerPeer.CONNECTION_CONNECTED:
+		return false
+	var nm: Node = get_tree().root.get_node_or_null("NetworkManager")
+	if nm != null and "is_online_multiplayer" in nm:
+		return bool(nm.get("is_online_multiplayer"))
+	return false
+
+
 ## Escalation & Wanted Dispatch Integration
 
 func on_station_attacked(attack_pos: Vector3, _is_lethal: bool = true) -> void:
-	# GDD 6.2: Attacking Police Station immediately triggers 3-Star Heavy SWAT!
 	var gs: Node = _get_game_session()
 	if gs != null:
 		if gs.has_method("add_wanted_stars"):
@@ -322,7 +437,6 @@ func _are_all_team_members_incapacitated_or_jailed() -> bool:
 				return false
 		return true
 
-	# Fallback to NetworkManager connected_peers if no player nodes in groups
 	var nm: Node = get_tree().root.get_node_or_null("NetworkManager")
 	if nm != null and nm.has_method("get_connected_peers"):
 		var peers: Variant = nm.call("get_connected_peers")
@@ -335,6 +449,16 @@ func _are_all_team_members_incapacitated_or_jailed() -> bool:
 					return false
 			return true
 	return false
+
+
+func _find_player_by_peer_id(peer_id: int) -> Node:
+	if not is_inside_tree():
+		return null
+	for g: String in ["players", "player"]:
+		for n: Node in get_tree().get_nodes_in_group(g):
+			if _extract_peer_id(n) == peer_id:
+				return n
+	return null
 
 
 func _uncuff_player_node(player: Node, move_outside_cell: bool) -> void:
@@ -350,7 +474,6 @@ func _uncuff_player_node(player: Node, move_outside_cell: bool) -> void:
 		if player.has_method(fn_name):
 			player.call(fn_name)
 			return
-	# Fallback property restoration if PlayerController3D uses state / current_state
 	if "is_jailed" in player:
 		player.set("is_jailed", false)
 	if "is_cuffed" in player:
@@ -389,6 +512,10 @@ func _get_game_session() -> Node:
 	if not is_inside_tree():
 		return null
 	return get_tree().root.get_node_or_null("GameSession")
+
+
+func _safe_world_pos() -> Vector3:
+	return global_position if is_inside_tree() else position
 
 
 func _extract_peer_id(player: Node) -> int:

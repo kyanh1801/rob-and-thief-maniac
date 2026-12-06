@@ -1,4 +1,4 @@
-[gd_scene load_steps=23 format=3]
+[gd_scene load_steps=26 format=3]
 
 [ext_resource type="Script" path="res://entities/police_station/police_station_controller.gd" id="1_station"]
 [ext_resource type="Script" path="res://entities/police_station/jail_cell_door_3d.gd" id="2_jail_door"]
@@ -8,8 +8,8 @@
 [ext_resource type="PackedScene" path="res://entities/npc/hiding_spot_3d.tscn" id="6_hiding_spot"]
 
 [sub_resource type="StandardMaterial3D" id="StandardMaterial3D_floor"]
-albedo_color = Color(0.24, 0.26, 0.3, 1)
-roughness = 0.88
+albedo_color = Color(0.32, 0.35, 0.41, 1)
+roughness = 0.84
 
 [sub_resource type="BoxShape3D" id="BoxShape3D_floor"]
 size = Vector3(14, 0.2, 12)
@@ -17,9 +17,26 @@ size = Vector3(14, 0.2, 12)
 [sub_resource type="BoxMesh" id="BoxMesh_floor"]
 size = Vector3(14, 0.2, 12)
 
-[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_wall"]
-albedo_color = Color(0.18, 0.25, 0.38, 1)
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_roof"]
+albedo_color = Color(0.2, 0.24, 0.32, 1)
 roughness = 0.86
+
+[sub_resource type="BoxShape3D" id="BoxShape3D_roof"]
+size = Vector3(14.4, 0.28, 12.4)
+
+[sub_resource type="BoxMesh" id="BoxMesh_roof"]
+size = Vector3(14.4, 0.28, 12.4)
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_trim"]
+albedo_color = Color(0.18, 0.42, 0.78, 1)
+roughness = 0.65
+
+[sub_resource type="BoxMesh" id="BoxMesh_front_trim"]
+size = Vector3(14.5, 0.34, 0.38)
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_wall"]
+albedo_color = Color(0.24, 0.31, 0.45, 1)
+roughness = 0.85
 
 [sub_resource type="BoxShape3D" id="BoxShape3D_back_wall"]
 size = Vector3(14, 3.8, 0.3)
@@ -39,22 +56,20 @@ size = Vector3(5.2, 3.8, 0.3)
 [sub_resource type="BoxMesh" id="BoxMesh_front_half"]
 size = Vector3(5.2, 3.8, 0.3)
 
-[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_bars"]
-albedo_color = Color(0.26, 0.29, 0.34, 1)
-metallic = 0.85
-roughness = 0.28
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_lamp"]
+albedo_color = Color(1, 0.98, 0.9, 1)
+emission_enabled = true
+emission = Color(0.95, 0.96, 1, 1)
+emission_energy_multiplier = 2.0
+
+[sub_resource type="BoxMesh" id="BoxMesh_lamp_panel"]
+size = Vector3(1.2, 0.08, 0.45)
 
 [sub_resource type="BoxShape3D" id="BoxShape3D_cell_front_wall"]
-size = Vector3(5.4, 3.6, 0.18)
-
-[sub_resource type="BoxMesh" id="BoxMesh_cell_front_wall"]
-size = Vector3(5.4, 3.6, 0.18)
+size = Vector3(5.4, 3.68, 0.16)
 
 [sub_resource type="BoxShape3D" id="BoxShape3D_cell_side_seg"]
-size = Vector3(0.18, 3.6, 1.8)
-
-[sub_resource type="BoxMesh" id="BoxMesh_cell_side_seg"]
-size = Vector3(0.18, 3.6, 1.8)
+size = Vector3(0.16, 3.68, 1.8)
 
 [sub_resource type="BoxShape3D" id="BoxShape3D_jail_door"]
 size = Vector3(1.2, 2.3, 0.14)
@@ -72,65 +87,113 @@ collision_layer = 1
 collision_mask = 0
 
 [node name="FloorShape" type="CollisionShape3D" parent="BuildingShell"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.1, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.04, 0)
 shape = SubResource("BoxShape3D_floor")
 
 [node name="FloorMesh" type="MeshInstance3D" parent="BuildingShell"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.1, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.04, 0)
 material_override = SubResource("StandardMaterial3D_floor")
 mesh = SubResource("BoxMesh_floor")
 
+[node name="RoofShape" type="CollisionShape3D" parent="BuildingShell"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 3.94, 0)
+shape = SubResource("BoxShape3D_roof")
+
+[node name="RoofMesh" type="MeshInstance3D" parent="BuildingShell"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 3.94, 0)
+material_override = SubResource("StandardMaterial3D_roof")
+mesh = SubResource("BoxMesh_roof")
+
+[node name="FrontRoofTrim" type="MeshInstance3D" parent="BuildingShell"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 4.0, 5.95)
+material_override = SubResource("StandardMaterial3D_trim")
+mesh = SubResource("BoxMesh_front_trim")
+
 [node name="BackWallShape" type="CollisionShape3D" parent="BuildingShell"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.9, -5.85)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.96, -5.85)
 shape = SubResource("BoxShape3D_back_wall")
 
 [node name="BackWallMesh" type="MeshInstance3D" parent="BuildingShell"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.9, -5.85)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.96, -5.85)
 material_override = SubResource("StandardMaterial3D_wall")
 mesh = SubResource("BoxMesh_back_wall")
 
 [node name="LeftWallShape" type="CollisionShape3D" parent="BuildingShell"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -6.85, 1.9, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -6.85, 1.96, 0)
 shape = SubResource("BoxShape3D_side_wall")
 
 [node name="LeftWallMesh" type="MeshInstance3D" parent="BuildingShell"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -6.85, 1.9, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -6.85, 1.96, 0)
 material_override = SubResource("StandardMaterial3D_wall")
 mesh = SubResource("BoxMesh_side_wall")
 
 [node name="RightWallShape" type="CollisionShape3D" parent="BuildingShell"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 6.85, 1.9, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 6.85, 1.96, 0)
 shape = SubResource("BoxShape3D_side_wall")
 
 [node name="RightWallMesh" type="MeshInstance3D" parent="BuildingShell"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 6.85, 1.9, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 6.85, 1.96, 0)
 material_override = SubResource("StandardMaterial3D_wall")
 mesh = SubResource("BoxMesh_side_wall")
 
 [node name="FrontWallLeftShape" type="CollisionShape3D" parent="BuildingShell"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4.4, 1.9, 5.85)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4.4, 1.96, 5.85)
 shape = SubResource("BoxShape3D_front_half")
 
 [node name="FrontWallLeftMesh" type="MeshInstance3D" parent="BuildingShell"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4.4, 1.9, 5.85)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4.4, 1.96, 5.85)
 material_override = SubResource("StandardMaterial3D_wall")
 mesh = SubResource("BoxMesh_front_half")
 
 [node name="FrontWallRightShape" type="CollisionShape3D" parent="BuildingShell"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4.4, 1.9, 5.85)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4.4, 1.96, 5.85)
 shape = SubResource("BoxShape3D_front_half")
 
 [node name="FrontWallRightMesh" type="MeshInstance3D" parent="BuildingShell"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4.4, 1.9, 5.85)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4.4, 1.96, 5.85)
 material_override = SubResource("StandardMaterial3D_wall")
 mesh = SubResource("BoxMesh_front_half")
 
-[node name="StationSignLabel" type="Label3D" parent="BuildingShell"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 3.2, 6.08)
-modulate = Color(0.45, 0.78, 1, 1)
-text = "ĐỒN CẢNH SÁT KHU VỰC"
-font_size = 42
-outline_size = 10
+[node name="InteriorLighting" type="Node3D" parent="."]
+
+[node name="LobbyCeilingFixture" type="MeshInstance3D" parent="InteriorLighting"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 2.2, 3.75, 1.6)
+material_override = SubResource("StandardMaterial3D_lamp")
+mesh = SubResource("BoxMesh_lamp_panel")
+
+[node name="LobbyOmniLight" type="OmniLight3D" parent="InteriorLighting"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 2.2, 3.45, 1.6)
+light_color = Color(0.94, 0.97, 1, 1)
+light_energy = 2.4
+omni_range = 13.0
+
+[node name="EvidenceCeilingFixture" type="MeshInstance3D" parent="InteriorLighting"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.8, 3.75, -3.1)
+material_override = SubResource("StandardMaterial3D_lamp")
+mesh = SubResource("BoxMesh_lamp_panel")
+
+[node name="EvidenceOmniLight" type="OmniLight3D" parent="InteriorLighting"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.8, 3.45, -3.1)
+light_color = Color(1, 0.95, 0.84, 1)
+light_energy = 2.2
+omni_range = 9.5
+
+[node name="JailCellCeilingFixture" type="MeshInstance3D" parent="InteriorLighting"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4.2, 3.75, -3.2)
+material_override = SubResource("StandardMaterial3D_lamp")
+mesh = SubResource("BoxMesh_lamp_panel")
+
+[node name="JailCellOmniLight" type="OmniLight3D" parent="InteriorLighting"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4.2, 3.45, -3.2)
+light_color = Color(0.86, 0.93, 1, 1)
+light_energy = 1.9
+omni_range = 8.5
+
+[node name="EntrancePorchLight" type="OmniLight3D" parent="InteriorLighting"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 3.45, 6.3)
+light_color = Color(0.65, 0.84, 1, 1)
+light_energy = 1.8
+omni_range = 9.5
 
 [node name="JailCell" type="Node3D" parent="."]
 
@@ -139,37 +202,22 @@ collision_layer = 1
 collision_mask = 0
 
 [node name="CellSouthBarsShape" type="CollisionShape3D" parent="JailCell/CellBarsWalls"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4.2, 1.8, -0.8)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4.2, 1.9, -0.8)
 shape = SubResource("BoxShape3D_cell_front_wall")
 
-[node name="CellSouthBarsMesh" type="MeshInstance3D" parent="JailCell/CellBarsWalls"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4.2, 1.8, -0.8)
-material_override = SubResource("StandardMaterial3D_bars")
-mesh = SubResource("BoxMesh_cell_front_wall")
-
 [node name="CellEastBarsNorthShape" type="CollisionShape3D" parent="JailCell/CellBarsWalls"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.6, 1.8, -4.8)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.6, 1.9, -4.8)
 shape = SubResource("BoxShape3D_cell_side_seg")
-
-[node name="CellEastBarsNorthMesh" type="MeshInstance3D" parent="JailCell/CellBarsWalls"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.6, 1.8, -4.8)
-material_override = SubResource("StandardMaterial3D_bars")
-mesh = SubResource("BoxMesh_cell_side_seg")
 
 [node name="CellEastBarsSouthShape" type="CollisionShape3D" parent="JailCell/CellBarsWalls"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.6, 1.8, -1.7)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.6, 1.9, -1.7)
 shape = SubResource("BoxShape3D_cell_side_seg")
 
-[node name="CellEastBarsSouthMesh" type="MeshInstance3D" parent="JailCell/CellBarsWalls"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.6, 1.8, -1.7)
-material_override = SubResource("StandardMaterial3D_bars")
-mesh = SubResource("BoxMesh_cell_side_seg")
-
 [node name="JailSpawnMarker" type="Marker3D" parent="JailCell"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4.2, 0.25, -3.2)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4.2, 0.32, -3.2)
 
 [node name="JailCellDoor" type="StaticBody3D" parent="."]
-transform = Transform3D(0, 0, 1, 0, 1, 0, -1, 0, 0, -1.6, 0, -3.25)
+transform = Transform3D(0, 0, 1, 0, 1, 0, -1, 0, 0, -1.6, 0.06, -3.25)
 collision_layer = 2
 collision_mask = 61
 script = ExtResource("2_jail_door")
@@ -179,18 +227,18 @@ transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.15, 0)
 shape = SubResource("BoxShape3D_jail_door")
 
 [node name="ReleaseSpawnMarker" type="Marker3D" parent="."]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.2, 0.25, -3.2)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.2, 0.32, -3.2)
 
 [node name="EvidenceTable" parent="." instance=ExtResource("3_evidence_table")]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.8, 0, -3.2)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.8, 0.06, -3.2)
 
 [node name="StationOfficer1" parent="." instance=ExtResource("4_npc_police")]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 2.2, 0, 1.5)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 2.2, 0.08, 1.5)
 npc_display_name_vi = "Cảnh Sát Trực Đồn"
 is_station_officer = true
 
 [node name="StationOfficer2" parent="." instance=ExtResource("4_npc_police")]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.5, 0, 3.8)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.5, 0.08, 3.8)
 npc_display_name_vi = "Cảnh Sát Cổng Đồn"
 is_station_officer = true
 
