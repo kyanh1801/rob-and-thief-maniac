@@ -2,9 +2,9 @@ class_name PlayerController3D
 extends CharacterBody3D
 
 ## First-person / conditional Third-person Co-op Heist Player Controller.
-## Owns FP Hands viewmodel, 3P Pill-Head Burglar visuals (Mask tint + Armor_Lv1..3),
-## Skill-scaled movement & stamina, Two-Handed Heavy Carry (gated by heavy_lift_lv),
-## Downed Crawling + Medkit revive, Armor DR (15%/30%/45%), and Jail Handcuff state.
+## Wave 1 Polished: 1.05m crouch capsule + ceiling uncrouch check, RightHand weapon grip +
+## procedural swing/recoil/reload animations, low-framed 2-hand heavy carry + bush/closet corpse
+## hiding, cabin-height car camera + 360° 3P orbit, stamina hysteresis, Taser slow, SFX, & Co-op RPCs.
 
 enum State {
 	NORMAL = 0,
@@ -16,6 +16,7 @@ enum State {
 
 signal state_changed(old_state: int, new_state: int)
 signal hp_changed(current_hp: float, max_hp: float)
+signal damage_taken(amount: float, remaining_hp: float)
 signal player_downed(peer_id: int)
 signal player_revived(peer_id: int)
 signal player_jailed(peer_id: int, jail_pos: Vector3)
@@ -32,13 +33,27 @@ const LAYER_LOOT_LIGHT: int = 1 << 5
 const LAYER_VEHICLE_BODY: int = 1 << 6
 const LAYER_ZONE_TRIGGER: int = 1 << 7
 
-const BASE_WALK_SPEED: float = 4.6
+const STANDING_CAPSULE_HEIGHT: float = 1.72
+const CROUCH_CAPSULE_HEIGHT: float = 1.05
+const CAPSULE_RADIUS: float = 0.34
+
+const BASE_WALK_SPEED: float = 4.8
 const BASE_SPRINT_SPEED: float = 7.4
-const BASE_CROUCH_SPEED: float = 2.4
+const BASE_CROUCH_SPEED: float = 2.5
 const HEAVY_CARRY_WALK_FACTOR: float = 0.78
-const DOWNED_CRAWL_SPEED: float = 1.35
+const DOWNED_CRAWL_SPEED: float = 1.85
 const JUMP_VELOCITY: float = 5.4
 const MOUSE_SENSITIVITY: float = 0.0024
+
+const SPRINT_STAMINA_DRAIN: float = 20.0
+const STAMINA_REGEN_BASE: float = 16.0
+const STAMINA_REGEN_MAX_RATIO: float = 0.12
+const STAMINA_REGEN_DELAY_NORMAL: float = 0.85
+const STAMINA_REGEN_DELAY_EXHAUSTED: float = 1.35
+const SPRINT_RECOVERY_HYSTERESIS: float = 15.0
+const SPRINT_NOISE_RADIUS: float = 9.0
+
+const FP_HANDS_REST_POS: Vector3 = Vector3(0.0, -0.20, -0.42)
 
 @export var peer_id: int = 1
 @export var max_hp: float = 100.0
@@ -63,16 +78,30 @@ var is_ragdolled: bool = false
 var hotbar_items: Array[String] = ["", "", "", "", ""]
 var _slot_item_metadata: Dictionary = {}
 
+# Synced heavy/body carry references (aliases for HidingSpot3D & HidingCoverZone3D)
 var carried_heavy_node: Node3D = null
+var carried_object: Node3D = null
+var carried_body: Node3D = null
 var being_carried_by: Node3D = null
 var current_vehicle: Node3D = null
 
 var current_prompt_text: String = ""
 var last_notification_message: String = ""
 
+var _stamina_regen_delay_timer: float = 0.0
+var _sprint_exhausted_lock: bool = false
+var _manual_crouch_override: bool = false
+var _slow_timer: float = 0.0
+var _active_slow_ratio: float = 0.0
 var _footstep_noise_timer: float = 0.0
+var _walk_sfx_timer: float = 0.0
+var _bob_accum: float = 0.0
 var _gravity: float = 20.0
 var _equipped_viewmodel_id: String = "__none__"
+var _vm_tween: Tween = null
+var _vm_animating: bool = false
+
+static var _drop_seq_counter: int = 0
 
 @onready var body_collision: CollisionShape3D = get_node_or_null("BodyCollision") as CollisionShape3D
 @onready var visual_root_3p: Node3D = get_node_or_null("VisualRoot3P") as Node3D
@@ -94,6 +123,10 @@ func _ready() -> void:
 
 	if name.is_valid_int():
 		peer_id = name.to_int()
+	elif name.begins_with("Player_"):
+		var suffix: String = name.trim_prefix("Player_")
+		if suffix.is_valid_int():
+			peer_id = suffix.to_int()
 	set_multiplayer_authority(peer_id)
 
 	_ensure_hierarchy()
@@ -103,7 +136,9 @@ func _ready() -> void:
 	current_hp = hp
 	stamina = max_stamina
 	current_stamina = stamina
+	_apply_capsule_dimensions(is_crouching or state == State.DOWNED_CRAWLING)
 
+	# Fix P0.3: Register proximity voice player ONCE in _ready(), NEVER in _physics_process!
 	var vrb: Node = ModelLoaderHelper.get_autoload(self, "VoiceRadioBus")
 	if vrb != null and vrb.has_method("register_peer_voice_player_3d"):
 		vrb.call("register_peer_voice_player_3d", peer_id, self)
@@ -145,7 +180,13 @@ func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventMouseMotion and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
 		if state != State.CUFFED_JAILED:
 			var mm: InputEventMouseMotion = event as InputEventMouseMotion
-			if state != State.DRIVING_CAR:
+			if state == State.DRIVING_CAR:
+				# Fix P1.2: 360° horizontal orbit in 3rd-person [V], and ±65° windshield look in 1st-person!
+				if is_third_person and spring_arm_3p != null:
+					spring_arm_3p.rotation.y -= mm.relative.x * MOUSE_SENSITIVITY
+				elif head_pivot != null:
+					head_pivot.rotation.y = clampf(head_pivot.rotation.y - mm.relative.x * MOUSE_SENSITIVITY, deg_to_rad(-65.0), deg_to_rad(65.0))
+			else:
 				rotate_y(-mm.relative.x * MOUSE_SENSITIVITY)
 			head_pitch = clampf(head_pitch - mm.relative.y * MOUSE_SENSITIVITY, deg_to_rad(-82.0), deg_to_rad(82.0))
 			if head_pivot != null:
@@ -163,6 +204,8 @@ func _unhandled_input(event: InputEvent) -> void:
 		try_use_utility()
 	elif event.is_action_pressed("ping_mark"):
 		try_ping_mark()
+	elif InputMap.has_action("reload_weapon") and event.is_action_pressed("reload_weapon"):
+		try_reload()
 	elif event.is_action_pressed("primary_attack"):
 		try_primary_action()
 	elif event.is_action_pressed("aim_secondary"):
@@ -173,20 +216,20 @@ func _unhandled_input(event: InputEvent) -> void:
 
 func _physics_process(delta: float) -> void:
 	current_hp = hp
+	if _slow_timer > 0.0:
+		_slow_timer = maxf(0.0, _slow_timer - delta)
+		if _slow_timer <= 0.0:
+			_active_slow_ratio = 0.0
+
 	if being_carried_by != null and is_instance_valid(being_carried_by):
 		return
 
 	if state == State.CARRYING_HEAVY:
 		if carried_heavy_node == null or not is_instance_valid(carried_heavy_node):
-			carried_heavy_node = null
-			is_carrying_heavy = false
+			_set_carried_refs(null)
 			_set_state_internal(State.NORMAL)
 		else:
 			_sync_carried_object_transform()
-
-	var vrb: Node = ModelLoaderHelper.get_autoload(self, "VoiceRadioBus")
-	if vrb != null and vrb.has_method("register_peer_voice_player_3d"):
-		vrb.call("register_peer_voice_player_3d", peer_id, self)
 
 	if is_local_player_authority():
 		_update_voice_speaker_position()
@@ -194,15 +237,17 @@ func _physics_process(delta: float) -> void:
 		_handle_continuous_auto_fire()
 		_physics_move_local(delta)
 	else:
+		_apply_capsule_dimensions(is_crouching or state == State.DOWNED_CRAWLING)
 		if head_pivot != null:
 			head_pivot.rotation.x = head_pitch
 
 
 func _physics_move_local(delta: float) -> void:
 	if state == State.DRIVING_CAR:
-		# Movement is driven by StealableCar3D; keep camera & state clean.
 		if current_vehicle == null or not is_instance_valid(current_vehicle):
 			on_exited_vehicle(global_position)
+		else:
+			_update_head_height(delta)
 		return
 
 	if state == State.CUFFED_JAILED:
@@ -211,31 +256,63 @@ func _physics_move_local(delta: float) -> void:
 		return
 
 	var input_vec: Vector2 = Vector2.ZERO
+	var crouch_input: bool = false
+	var sprint_input: bool = false
+	var jump_input: bool = false
 	if not _is_ui_blocking_gameplay_input():
 		input_vec = Input.get_vector("move_left", "move_right", "move_forward", "move_back")
+		crouch_input = Input.is_action_pressed("crouch")
+		sprint_input = Input.is_action_pressed("sprint")
+		jump_input = Input.is_action_just_pressed("jump")
 
 	var wish_dir: Vector3 = (transform.basis * Vector3(input_vec.x, 0.0, input_vec.y)).normalized()
 
-	# Stance & crouch
+	# Fix P0.1: Crouch capsule shrink (1.72m -> 1.05m) + overhead raycast before standing up!
 	if state == State.DOWNED_CRAWLING:
 		is_crouching = false
 		is_sprinting = false
+		_apply_capsule_dimensions(true)
 	else:
-		is_crouching = (state == State.NORMAL) and Input.is_action_pressed("crouch")
+		if crouch_input:
+			_manual_crouch_override = false
+		var wants_crouch: bool = (state == State.NORMAL) and (crouch_input or _manual_crouch_override)
+		if wants_crouch:
+			is_crouching = true
+			_apply_capsule_dimensions(true)
+		elif is_crouching:
+			if _can_stand_up_safely():
+				is_crouching = false
+				_apply_capsule_dimensions(false)
+			else:
+				_apply_capsule_dimensions(true)
+		else:
+			_apply_capsule_dimensions(false)
 
-	var wants_sprint: bool = Input.is_action_pressed("sprint") and wish_dir.length_squared() > 0.01 and not is_crouching
+	# Fix #21: Stamina drain (20/s), scaled regen (16 + 0.12*max_stamina), delay (0.85s / 1.35s), hysteresis (>=15.0)
+	var wants_sprint: bool = sprint_input and wish_dir.length_squared() > 0.01 and not is_crouching
 	if wants_sprint and _can_sprint_now():
 		is_sprinting = true
-		stamina = maxf(0.0, stamina - 22.0 * delta)
-		if stamina <= 0.0:
+		stamina = maxf(0.0, stamina - SPRINT_STAMINA_DRAIN * delta)
+		if stamina <= 0.55:
+			stamina = 0.0
 			is_sprinting = false
+			_sprint_exhausted_lock = true
+			_stamina_regen_delay_timer = STAMINA_REGEN_DELAY_EXHAUSTED
+		else:
+			_stamina_regen_delay_timer = STAMINA_REGEN_DELAY_NORMAL
 	else:
 		is_sprinting = false
-		stamina = minf(max_stamina, stamina + 18.0 * delta)
+		if _stamina_regen_delay_timer > 0.0:
+			_stamina_regen_delay_timer = maxf(0.0, _stamina_regen_delay_timer - delta)
+		else:
+			var regen_rate: float = STAMINA_REGEN_BASE + STAMINA_REGEN_MAX_RATIO * max_stamina
+			stamina = minf(max_stamina, stamina + regen_rate * delta)
+		if _sprint_exhausted_lock and stamina >= SPRINT_RECOVERY_HYSTERESIS:
+			_sprint_exhausted_lock = false
 	current_stamina = stamina
 
-	# Target speed scaled by move_speed_lv (+12.5%/lv -> up to +50%)
-	var speed_mult: float = get_move_speed_multiplier()
+	# Target speed scaled by move_speed_lv (+12.5%/lv -> up to +50%) and Taser slow
+	var speed_mult: float = get_move_speed_multiplier() * (1.0 - clampf(_active_slow_ratio, 0.0, 0.75))
 	var target_speed: float = BASE_WALK_SPEED * speed_mult
 	if state == State.DOWNED_CRAWLING:
 		target_speed = DOWNED_CRAWL_SPEED
@@ -257,22 +334,95 @@ func _physics_move_local(delta: float) -> void:
 
 	if not is_on_floor():
 		velocity.y -= _gravity * delta
-	elif state == State.NORMAL and not is_crouching and not _is_ui_blocking_gameplay_input() and Input.is_action_just_pressed("jump"):
-		velocity.y = JUMP_VELOCITY
+	elif state == State.NORMAL and jump_input:
+		velocity.y = JUMP_VELOCITY * (0.85 if is_crouching else 1.0)
 
 	move_and_slide()
+	if wish_dir.length_squared() > 0.01 and is_on_wall():
+		try_step_up_low_sill(wish_dir)
 	_update_head_height(delta)
+	_update_viewmodel_walk_bob(delta, wish_dir.length_squared() > 0.04 and is_on_floor())
 
-	# Footstep noise: sprinting emits onto NoiseBus; crouching is completely silent!
-	if is_on_floor() and wish_dir.length_squared() > 0.05 and is_sprinting and not is_crouching:
-		_footstep_noise_timer -= delta
-		if _footstep_noise_timer <= 0.0:
-			_footstep_noise_timer = 0.34
-			ModelLoaderHelper.emit_world_noise(self, global_position, 12.0, "footstep_sprint", peer_id)
+	# Footstep noise & SFX: sprinting emits 9.0m NoiseBus + step_sprint SFX; walking plays quiet SFX; crouching is silent!
+	if is_on_floor() and wish_dir.length_squared() > 0.05:
+		if is_sprinting and not is_crouching:
+			_footstep_noise_timer -= delta
+			if _footstep_noise_timer <= 0.0:
+				_footstep_noise_timer = 0.33
+				ModelLoaderHelper.emit_world_noise(self, global_position, SPRINT_NOISE_RADIUS, "footstep_sprint", peer_id)
+				ModelLoaderHelper.play_sfx_3d(self, "step_sprint", global_position, -3.5, 0.08, false)
+		elif not is_crouching and state in [State.NORMAL, State.CARRYING_HEAVY]:
+			_walk_sfx_timer -= delta
+			if _walk_sfx_timer <= 0.0:
+				_walk_sfx_timer = 0.48
+				ModelLoaderHelper.play_sfx_3d(self, "step_walk", global_position, -9.0, 0.07, false)
+
+
+func set_crouch_state(enable_crouch: bool) -> bool:
+	if not enable_crouch and is_crouching and not _can_stand_up_safely():
+		return false
+	_manual_crouch_override = enable_crouch
+	is_crouching = enable_crouch
+	_apply_capsule_dimensions(enable_crouch or state == State.DOWNED_CRAWLING)
+	if head_pivot != null:
+		head_pivot.position.y = 0.88 if is_crouching else 1.52
+	return true
+
+
+func get_capsule_height() -> float:
+	if body_collision != null and body_collision.shape is CapsuleShape3D:
+		return (body_collision.shape as CapsuleShape3D).height
+	return STANDING_CAPSULE_HEIGHT
+
+
+## Smoothly steps over <= 0.48m curbs and cut/broken window sills when headroom is clear.
+func try_step_up_low_sill(horiz_dir: Vector3) -> bool:
+	if not is_inside_tree():
+		return false
+	var flat_dir: Vector3 = Vector3(horiz_dir.x, 0.0, horiz_dir.z)
+	if flat_dir.length_squared() < 0.001:
+		return false
+	flat_dir = flat_dir.normalized()
+
+	var step_h: float = 0.48
+	var pull_back_xf: Transform3D = global_transform.translated(-flat_dir * 0.08)
+	if test_move(pull_back_xf, Vector3(0.0, step_h, 0.0)):
+		return false
+	var raised_xf: Transform3D = pull_back_xf.translated(Vector3(0.0, step_h, 0.0))
+	if test_move(raised_xf, flat_dir * 0.36):
+		return false
+
+	global_position = raised_xf.origin + flat_dir * 0.22
+	return true
+
+
+func _apply_capsule_dimensions(compact: bool) -> void:
+	if body_collision == null or not (body_collision.shape is CapsuleShape3D):
+		return
+	var cap: CapsuleShape3D = body_collision.shape as CapsuleShape3D
+	var target_h: float = CROUCH_CAPSULE_HEIGHT if compact else STANDING_CAPSULE_HEIGHT
+	cap.radius = CAPSULE_RADIUS
+	if absf(cap.height - target_h) > 0.005:
+		cap.height = target_h
+		body_collision.position.y = target_h * 0.5
+
+
+func _can_stand_up_safely() -> bool:
+	if not is_inside_tree():
+		return true
+	var world: World3D = get_world_3d()
+	if world == null:
+		return true
+	var from_pt: Vector3 = global_position + Vector3(0.0, CROUCH_CAPSULE_HEIGHT - 0.10, 0.0)
+	var to_pt: Vector3 = global_position + Vector3(0.0, STANDING_CAPSULE_HEIGHT + 0.04, 0.0)
+	var q := PhysicsRayQueryParameters3D.create(from_pt, to_pt, LAYER_WORLD_WALL | LAYER_DOOR_BREAKABLE)
+	q.exclude = [get_rid()]
+	var hit: Dictionary = world.direct_space_state.intersect_ray(q)
+	return hit.is_empty()
 
 
 func _can_sprint_now() -> bool:
-	if stamina <= 1.0:
+	if _sprint_exhausted_lock or stamina <= 0.5:
 		return false
 	if state == State.NORMAL:
 		return true
@@ -285,14 +435,97 @@ func _update_head_height(delta: float) -> void:
 	if head_pivot == null:
 		return
 	var target_y: float = 1.52
-	if state == State.DOWNED_CRAWLING:
+	if state == State.DRIVING_CAR:
+		# Fix P1.2: Cabin eye height 0.88 + DriverSeatMarker 0.24 = 1.12m (< 1.38m car roof!)
+		target_y = 0.88
+	elif state == State.DOWNED_CRAWLING:
 		target_y = 0.48
 	elif is_crouching:
-		target_y = 0.96
-	head_pivot.position.y = lerpf(head_pivot.position.y, target_y, minf(1.0, delta * 12.0))
+		target_y = 0.88
+	head_pivot.position.y = lerpf(head_pivot.position.y, target_y, minf(1.0, delta * 14.0))
 
 
-## Skill & Profile Synchronization
+func _update_viewmodel_walk_bob(delta: float, is_moving: bool) -> void:
+	if fp_hands_root == null or _vm_animating:
+		return
+	if is_moving and state in [State.NORMAL, State.CARRYING_HEAVY]:
+		var freq: float = 11.5 if is_sprinting else 7.2
+		_bob_accum += delta * freq
+		var bob_x: float = sin(_bob_accum * 0.5) * 0.012
+		var bob_y: float = absf(cos(_bob_accum)) * 0.014
+		fp_hands_root.position = fp_hands_root.position.lerp(FP_HANDS_REST_POS + Vector3(bob_x, -bob_y, 0.0), minf(1.0, delta * 12.0))
+	else:
+		fp_hands_root.position = fp_hands_root.position.lerp(FP_HANDS_REST_POS, minf(1.0, delta * 10.0))
+
+
+## Procedural Viewmodel Swing, Recoil & Reload Animations (P1.1 & P1.2)
+
+func play_viewmodel_attack_anim(weapon_id: String, is_ranged: bool) -> void:
+	if fp_hands_root == null or not is_inside_tree():
+		return
+	if _vm_tween != null and _vm_tween.is_valid():
+		_vm_tween.kill()
+
+	_vm_animating = true
+	fp_hands_root.position = FP_HANDS_REST_POS
+	fp_hands_root.rotation = Vector3.ZERO
+	_vm_tween = create_tween()
+
+	if is_ranged:
+		var kick_z: float = 0.055
+		var kick_pitch_deg: float = 6.5
+		var cam_kick_deg: float = 0.6
+		if weapon_id == "barrett_50cal":
+			kick_z = 0.14
+			kick_pitch_deg = 16.0
+			cam_kick_deg = 2.8
+		elif weapon_id == "ak47":
+			kick_z = 0.075
+			kick_pitch_deg = 8.5
+			cam_kick_deg = 1.1
+
+		if is_local_player_authority():
+			head_pitch = clampf(head_pitch + deg_to_rad(cam_kick_deg), deg_to_rad(-82.0), deg_to_rad(82.0))
+			if head_pivot != null:
+				head_pivot.rotation.x = head_pitch
+
+		_vm_tween.tween_property(fp_hands_root, "position", FP_HANDS_REST_POS + Vector3(0.0, 0.02, kick_z), 0.045)
+		_vm_tween.parallel().tween_property(fp_hands_root, "rotation", Vector3(deg_to_rad(kick_pitch_deg), 0.0, 0.0), 0.045)
+		_vm_tween.tween_property(fp_hands_root, "position", FP_HANDS_REST_POS, 0.14)
+		_vm_tween.parallel().tween_property(fp_hands_root, "rotation", Vector3.ZERO, 0.14)
+	else:
+		# Crisp windup + forward slash/smash arc
+		var slash_yaw: float = -22.0 if weapon_id in ["katana", "knife", "bat", "pan"] else -8.0
+		_vm_tween.tween_property(fp_hands_root, "rotation", Vector3(deg_to_rad(18.0), deg_to_rad(12.0), deg_to_rad(-10.0)), 0.06)
+		_vm_tween.tween_property(fp_hands_root, "position", FP_HANDS_REST_POS + Vector3(-0.04, -0.03, -0.14), 0.09)
+		_vm_tween.parallel().tween_property(fp_hands_root, "rotation", Vector3(deg_to_rad(-34.0), deg_to_rad(slash_yaw), deg_to_rad(14.0)), 0.09)
+		_vm_tween.tween_property(fp_hands_root, "position", FP_HANDS_REST_POS, 0.16)
+		_vm_tween.parallel().tween_property(fp_hands_root, "rotation", Vector3.ZERO, 0.16)
+
+	_vm_tween.finished.connect(func() -> void: _vm_animating = false)
+
+
+func play_viewmodel_reload_anim() -> void:
+	if fp_hands_root == null or not is_inside_tree():
+		return
+	if _vm_tween != null and _vm_tween.is_valid():
+		_vm_tween.kill()
+	_vm_animating = true
+	_vm_tween = create_tween()
+	_vm_tween.tween_property(fp_hands_root, "position", FP_HANDS_REST_POS + Vector3(0.0, -0.14, 0.04), 0.18)
+	_vm_tween.parallel().tween_property(fp_hands_root, "rotation", Vector3(deg_to_rad(-28.0), 0.0, deg_to_rad(-16.0)), 0.18)
+	_vm_tween.tween_property(fp_hands_root, "position", FP_HANDS_REST_POS, 0.22)
+	_vm_tween.parallel().tween_property(fp_hands_root, "rotation", Vector3.ZERO, 0.22)
+	_vm_tween.finished.connect(func() -> void: _vm_animating = false)
+
+
+func get_muzzle_world_position() -> Vector3:
+	if equipped_model_anchor != null and equipped_model_anchor.is_inside_tree():
+		return equipped_model_anchor.global_position + _get_aim_direction() * 0.45
+	return _get_aim_origin() + _get_aim_direction() * 0.45
+
+
+## Skill, Profile & Ammo Synchronization
 
 func refresh_from_profile() -> void:
 	var pps: Node = ModelLoaderHelper.get_autoload(self, "PlayerProfileStore")
@@ -335,6 +568,30 @@ func get_move_speed_multiplier() -> float:
 	return 1.0 + 0.125 * float(clampi(lv, 0, 4))
 
 
+func apply_movement_slow(slow_ratio: float = 0.35, duration: float = 1.5) -> void:
+	_apply_movement_slow_local(slow_ratio, duration)
+	if ModelLoaderHelper.is_online_multiplayer(self) and not is_local_player_authority():
+		_rpc_apply_movement_slow.rpc_id(peer_id, slow_ratio, duration)
+
+
+@rpc("any_peer", "call_local", "reliable")
+func _rpc_apply_movement_slow(slow_ratio: float, duration: float) -> void:
+	_apply_movement_slow_local(slow_ratio, duration)
+
+
+func _apply_movement_slow_local(slow_ratio: float, duration: float) -> void:
+	_active_slow_ratio = clampf(maxf(_active_slow_ratio, slow_ratio), 0.0, 0.75)
+	_slow_timer = maxf(_slow_timer, duration)
+
+
+func apply_taser_slow(slow_ratio: float = 0.35, duration: float = 1.5) -> void:
+	apply_movement_slow(slow_ratio, duration)
+
+
+func apply_stun_slow(slow_ratio: float = 0.35, duration: float = 1.5) -> void:
+	apply_movement_slow(slow_ratio, duration)
+
+
 func can_lift_heavy() -> bool:
 	var pps: Node = ModelLoaderHelper.get_autoload(self, "PlayerProfileStore")
 	if pps != null and pps.has_method("can_lift_heavy"):
@@ -362,6 +619,12 @@ func get_equipped_item_id() -> String:
 	return ""
 
 
+func get_equipped_ammo_status() -> Dictionary:
+	if weapon_system != null:
+		return weapon_system.get_ammo_status(get_equipped_item_id())
+	return {"is_ranged": false, "mag": 0, "mag_size": 0, "reserve": 0, "ammo_type": ""}
+
+
 ## Camera Mode (1st-person primary; 3rd-person ONLY allowed when driving or downed/ragdolled!)
 
 func can_use_third_person_camera() -> bool:
@@ -386,6 +649,9 @@ func set_camera_third_person(enable_3p: bool) -> void:
 
 
 func _apply_camera_mode_visuals() -> void:
+	if equipped_model_anchor != null:
+		equipped_model_anchor.visible = (state == State.NORMAL)
+
 	if not is_local_player_authority():
 		if visual_root_3p != null:
 			visual_root_3p.visible = true
@@ -403,7 +669,18 @@ func _apply_camera_mode_visuals() -> void:
 		visual_root_3p.visible = is_third_person
 
 
-## Two-Handed Heavy Carry (Heavy Loot, NPC Corpse/KO, Downed Teammate)
+## Two-Handed Heavy Carry (Heavy Loot, NPC Corpse/KO, Downed Teammate) & Bush/Closet Hiding
+
+func get_carried_heavy_node() -> Node3D:
+	return carried_heavy_node
+
+
+func _set_carried_refs(node: Node3D) -> void:
+	carried_heavy_node = node
+	carried_object = node
+	carried_body = node
+	is_carrying_heavy = (node != null)
+
 
 func try_start_heavy_carry(target: Node3D) -> bool:
 	if target == null or not is_instance_valid(target) or target == self:
@@ -421,8 +698,7 @@ func try_start_heavy_carry(target: Node3D) -> bool:
 		if not wi.is_heavy_two_handed or wi.is_being_carried or wi.is_sold_or_consumed:
 			return false
 		wi.set_carried_state(true, peer_id)
-		carried_heavy_node = wi
-		is_carrying_heavy = true
+		_set_carried_refs(wi)
 		_set_state_internal(State.CARRYING_HEAVY)
 		_sync_carried_object_transform()
 		return true
@@ -431,8 +707,8 @@ func try_start_heavy_carry(target: Node3D) -> bool:
 	if target.has_method("try_pickup_body"):
 		if not bool(target.call("try_pickup_body", peer_id, self)):
 			return false
-		carried_heavy_node = target
-		is_carrying_heavy = true
+		ModelLoaderHelper.play_sfx_3d(self, "item_pickup", global_position, -2.0, 0.06, false)
+		_set_carried_refs(target)
 		_set_state_internal(State.CARRYING_HEAVY)
 		_sync_carried_object_transform()
 		return true
@@ -444,8 +720,8 @@ func try_start_heavy_carry(target: Node3D) -> bool:
 			return false
 		ally.being_carried_by = self
 		ally.collision_layer = 0
-		carried_heavy_node = ally
-		is_carrying_heavy = true
+		ModelLoaderHelper.play_sfx_3d(self, "item_pickup", global_position, -2.0, 0.06, false)
+		_set_carried_refs(ally)
 		_set_state_internal(State.CARRYING_HEAVY)
 		_sync_carried_object_transform()
 		return true
@@ -457,21 +733,73 @@ func try_lift_heavy(target: Node3D) -> bool:
 	return try_start_heavy_carry(target)
 
 
+## Syncs heavy item attachment on Client when Host authorizes pickup via WorldItem3D._rpc_sync_carried_state.
+func attach_synced_heavy_item(item_node: Node3D) -> void:
+	if item_node == null or not is_instance_valid(item_node):
+		return
+	if carried_heavy_node == item_node and state == State.CARRYING_HEAVY:
+		return
+	if item_node is WorldItem3D:
+		(item_node as WorldItem3D).set_carried_state(true, peer_id)
+	_set_carried_refs(item_node)
+	_set_state_internal(State.CARRYING_HEAVY)
+	_sync_carried_object_transform()
+
+
+## Clears carried reference on remote peers when the carrier drops/throws the target.
+func detach_if_carrying_target(item_node: Node3D) -> void:
+	if item_node != null and carried_heavy_node == item_node:
+		_set_carried_refs(null)
+		if state == State.CARRYING_HEAVY:
+			_set_state_internal(State.NORMAL)
+
+
+## Cleanly detaches the carried heavy object/corpse without throwing impulse (used by HidingSpot3D / closets).
+func release_carried_heavy_node() -> Node3D:
+	var released: Node3D = carried_heavy_node
+	_set_carried_refs(null)
+	if released != null and is_instance_valid(released):
+		if released is WorldItem3D:
+			(released as WorldItem3D).set_carried_state(false, peer_id)
+		elif released is PlayerController3D:
+			var ally: PlayerController3D = released as PlayerController3D
+			ally.being_carried_by = null
+			ally._sync_collision_for_state()
+	if state == State.CARRYING_HEAVY:
+		_set_state_internal(State.NORMAL)
+	return released
+
+
+func clear_carried_object() -> void:
+	release_carried_heavy_node()
+
+
+func drop_carried_heavy() -> Node3D:
+	return release_carried_heavy_node()
+
+
+func release_heavy_carry() -> Node3D:
+	return release_carried_heavy_node()
+
+
 func drop_carried_object(throw_forward: bool = false) -> Node3D:
 	if carried_heavy_node == null or not is_instance_valid(carried_heavy_node):
-		carried_heavy_node = null
-		is_carrying_heavy = false
+		_set_carried_refs(null)
 		if state == State.CARRYING_HEAVY:
 			_set_state_internal(State.NORMAL)
 		return null
 
 	var dropped: Node3D = carried_heavy_node
-	carried_heavy_node = null
-	is_carrying_heavy = false
+	_set_carried_refs(null)
 
 	var forward_dir: Vector3 = _get_aim_direction()
-	var drop_pos: Vector3 = global_position + Vector3(forward_dir.x, 0.0, forward_dir.z).normalized() * 1.15 + Vector3(0.0, 0.65, 0.0)
-	var impulse: Vector3 = forward_dir * (6.2 if throw_forward else 1.8) + Vector3(0.0, 1.6, 0.0)
+	var flat_fwd: Vector3 = Vector3(forward_dir.x, 0.0, forward_dir.z)
+	if flat_fwd.length_squared() < 0.001:
+		flat_fwd = -global_transform.basis.z
+	flat_fwd = flat_fwd.normalized()
+
+	var drop_pos: Vector3 = global_position + flat_fwd * 1.15 + Vector3(0.0, 0.60, 0.0)
+	var impulse: Vector3 = forward_dir * (6.2 if throw_forward else 1.8) + Vector3(0.0, 1.5, 0.0)
 
 	if dropped is WorldItem3D:
 		var wi: WorldItem3D = dropped as WorldItem3D
@@ -479,6 +807,7 @@ func drop_carried_object(throw_forward: bool = false) -> Node3D:
 		wi.arm_throw_or_drop(peer_id, impulse)
 	elif dropped.has_method("drop_body"):
 		dropped.call("drop_body", drop_pos, impulse, false)
+		ModelLoaderHelper.play_sfx_3d(self, "heavy_thud", drop_pos, -1.0, 0.06, false)
 	elif dropped is PlayerController3D:
 		var ally: PlayerController3D = dropped as PlayerController3D
 		ally.being_carried_by = null
@@ -493,15 +822,27 @@ func drop_carried_object(throw_forward: bool = false) -> Node3D:
 func _sync_carried_object_transform() -> void:
 	if carried_heavy_node == null or not is_instance_valid(carried_heavy_node):
 		return
-	if heavy_carry_anchor != null:
+	# Fix P0.5: Keep carried heavy object low at bottom ~25% of screen so crosshair & center stay clear!
+	var top_extent: float = 0.26
+	if carried_heavy_node is WorldItem3D:
+		top_extent = (carried_heavy_node as WorldItem3D).get_visual_height_above_origin()
+	elif carried_heavy_node.is_in_group("npc"):
+		top_extent = 0.42
+
+	var cam_local_y: float = minf(-0.48, -0.18 - top_extent)
+	if fp_camera != null and fp_camera.is_inside_tree():
+		var target_world: Vector3 = fp_camera.to_global(Vector3(0.0, cam_local_y, -0.92))
+		carried_heavy_node.global_position = target_world
+		carried_heavy_node.global_rotation = Vector3(0.0, global_rotation.y, 0.0)
+	elif heavy_carry_anchor != null:
 		carried_heavy_node.global_position = heavy_carry_anchor.global_position
 		carried_heavy_node.global_rotation = Vector3(0.0, global_rotation.y, 0.0)
 	else:
 		var fwd: Vector3 = -global_transform.basis.z
-		carried_heavy_node.global_position = global_position + Vector3(0.0, 1.25, 0.0) + fwd * 0.85
+		carried_heavy_node.global_position = global_position + Vector3(0.0, 0.92, 0.0) + fwd * 0.90
 
 
-## Hotbar & Drop / Pickup Helpers
+## Hotbar & Co-op Synced Drop / Throw Helpers
 
 func try_add_world_item_to_hotbar(item: WorldItem3D) -> bool:
 	if item == null:
@@ -543,21 +884,68 @@ func drop_or_throw_active(throw_forward: bool = true) -> bool:
 	if _slot_item_metadata.has(slot_idx):
 		saved_meta = (_slot_item_metadata[slot_idx] as Dictionary).duplicate(true)
 		_slot_item_metadata.erase(slot_idx)
+	if saved_meta.is_empty() or str(saved_meta.get("item_id", "")) != removed_id:
+		saved_meta = {"item_id": removed_id, "brought_before_heist": false}
 
-	var item_ps: PackedScene = load("res://entities/items/world_item_3d.tscn") as PackedScene
-	if item_ps != null and get_parent() != null:
-		var wi: WorldItem3D = item_ps.instantiate() as WorldItem3D
-		get_parent().add_child(wi)
-		var fwd: Vector3 = _get_aim_direction()
-		wi.global_position = _get_aim_origin() + fwd * 0.85
-		if not saved_meta.is_empty() and str(saved_meta.get("item_id", "")) == removed_id:
-			wi.configure_from_slot_dict(saved_meta)
+	var fwd: Vector3 = _get_aim_direction()
+	var spawn_pos: Vector3 = _get_aim_origin() + fwd * 0.85
+	var impulse: Vector3 = fwd * (5.5 if throw_forward else 1.5) + Vector3(0.0, 1.5, 0.0)
+
+	_drop_seq_counter += 1
+	var drop_node_name: String = "DroppedItem_%d_%d" % [peer_id, _drop_seq_counter]
+
+	if ModelLoaderHelper.is_online_multiplayer(self):
+		if ModelLoaderHelper.is_host_authority(self):
+			_rpc_spawn_dropped_world_item.rpc(drop_node_name, saved_meta, spawn_pos, impulse, peer_id)
 		else:
-			wi.setup_from_id(removed_id, false)
-		wi.arm_throw_or_drop(peer_id, fwd * (5.5 if throw_forward else 1.5) + Vector3(0.0, 1.5, 0.0))
+			_rpc_request_spawn_dropped_item.rpc_id(1, drop_node_name, saved_meta, spawn_pos, impulse, peer_id)
+	else:
+		_spawn_dropped_item_local(drop_node_name, saved_meta, spawn_pos, impulse, peer_id)
 
 	refresh_from_profile()
 	return true
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _rpc_request_spawn_dropped_item(
+	drop_node_name: String,
+	slot_meta: Dictionary,
+	spawn_pos: Vector3,
+	impulse: Vector3,
+	by_peer_id: int
+) -> void:
+	if ModelLoaderHelper.is_host_authority(self):
+		_rpc_spawn_dropped_world_item.rpc(drop_node_name, slot_meta, spawn_pos, impulse, by_peer_id)
+
+
+@rpc("any_peer", "call_local", "reliable")
+func _rpc_spawn_dropped_world_item(
+	drop_node_name: String,
+	slot_meta: Dictionary,
+	spawn_pos: Vector3,
+	impulse: Vector3,
+	by_peer_id: int
+) -> void:
+	_spawn_dropped_item_local(drop_node_name, slot_meta, spawn_pos, impulse, by_peer_id)
+
+
+func _spawn_dropped_item_local(
+	drop_node_name: String,
+	slot_meta: Dictionary,
+	spawn_pos: Vector3,
+	impulse: Vector3,
+	by_peer_id: int
+) -> void:
+	var item_ps: PackedScene = load("res://entities/items/world_item_3d.tscn") as PackedScene
+	var target_parent: Node = get_tree().current_scene if (is_inside_tree() and get_tree() != null and get_tree().current_scene != null) else get_parent()
+	if item_ps == null or target_parent == null:
+		return
+	var wi: WorldItem3D = item_ps.instantiate() as WorldItem3D
+	wi.name = drop_node_name
+	target_parent.add_child(wi)
+	wi.global_position = spawn_pos
+	wi.configure_from_slot_dict(slot_meta)
+	wi.arm_throw_or_drop(by_peer_id, impulse)
 
 
 ## Damage, Armor Reduction (15%/30%/45%), Downed Crawling, Medkit Revive, & Jail
@@ -573,11 +961,33 @@ func apply_damage(raw_dmg: float, _attacker: Node = null) -> float:
 	if raw_dmg <= 0.0 or state == State.CUFFED_JAILED or state == State.DOWNED_CRAWLING:
 		return 0.0
 
+	var final_dmg: float = _apply_damage_local(raw_dmg)
+	if ModelLoaderHelper.is_online_multiplayer(self) and not is_local_player_authority():
+		_rpc_apply_damage.rpc_id(peer_id, raw_dmg)
+	return final_dmg
+
+
+@rpc("any_peer", "call_local", "reliable")
+func _rpc_apply_damage(raw_dmg: float) -> void:
+	_apply_damage_local(raw_dmg)
+
+
+func _apply_damage_local(raw_dmg: float) -> float:
+	if raw_dmg <= 0.0 or state == State.CUFFED_JAILED or state == State.DOWNED_CRAWLING:
+		return 0.0
+
 	var dr: float = get_armor_damage_reduction()
 	var final_dmg: float = maxf(0.0, raw_dmg * (1.0 - dr))
 	hp = maxf(0.0, hp - final_dmg)
 	current_hp = hp
+	ModelLoaderHelper.play_sfx_3d(self, "player_hurt", global_position, 0.0, 0.06, false)
 	hp_changed.emit(hp, max_hp)
+	damage_taken.emit(final_dmg, hp)
+
+	if is_inside_tree() and get_tree() != null and is_local_player_authority():
+		var hud: Node = get_tree().get_first_node_in_group("hud")
+		if hud != null and hud.has_method("trigger_damage_flash"):
+			hud.call("trigger_damage_flash", final_dmg)
 
 	if hp <= 0.0:
 		_enter_downed_crawling()
@@ -599,8 +1009,9 @@ func _enter_downed_crawling() -> void:
 	current_hp = 0.0
 	is_sprinting = false
 	is_crouching = false
+	_apply_capsule_dimensions(true)
 	_set_state_internal(State.DOWNED_CRAWLING)
-	notify_message("BẠN ĐÃ GỤC! Bò về Xe Tải hoặc dùng Medkit để tự đứng dậy!")
+	notify_message("BẠN ĐÃ GỤC! Bò về Xe Tải hoặc bấm [E] dùng Medkit tự đứng dậy!")
 	player_downed.emit(peer_id)
 
 
@@ -617,14 +1028,11 @@ func is_cuffed() -> bool:
 
 
 func try_use_medkit_action() -> bool:
-	# 1. If aiming at a downed teammate while standing, revive teammate first!
 	var target: Node = _get_raycast_interact_target()
 	if target is PlayerController3D and target != self:
 		var ally: PlayerController3D = target as PlayerController3D
 		if ally.is_downed_crawling():
 			return try_revive_ally_with_medkit(ally)
-
-	# 2. Self-revive when DOWNED_CRAWLING (works in BOTH Solo and Co-op!) or heal when injured
 	return try_use_medkit_self()
 
 
@@ -639,6 +1047,7 @@ func try_use_medkit_self() -> bool:
 		return false
 
 	pps.call("remove_hotbar_item", peer_id, "medkit")
+	ModelLoaderHelper.play_sfx_3d(self, "item_pickup", global_position, -1.0, 0.05, true)
 	refresh_from_profile()
 
 	if state == State.DOWNED_CRAWLING:
@@ -659,6 +1068,7 @@ func try_revive_ally_with_medkit(ally: PlayerController3D) -> bool:
 	if pps == null or not pps.has_method("has_hotbar_item") or not bool(pps.call("has_hotbar_item", peer_id, "medkit")):
 		return false
 	pps.call("remove_hotbar_item", peer_id, "medkit")
+	ModelLoaderHelper.play_sfx_3d(self, "item_pickup", global_position, -1.0, 0.05, true)
 	refresh_from_profile()
 	ally.revive_from_downed(65.0)
 	notify_message("Đã cứu đồng đội đứng dậy bằng Medkit!")
@@ -666,10 +1076,22 @@ func try_revive_ally_with_medkit(ally: PlayerController3D) -> bool:
 
 
 func revive_from_downed(restored_hp: float = 65.0) -> void:
+	_apply_revive_from_downed_local(restored_hp)
+	if ModelLoaderHelper.is_online_multiplayer(self) and not is_local_player_authority():
+		_rpc_revive_from_downed.rpc_id(peer_id, restored_hp)
+
+
+@rpc("any_peer", "call_local", "reliable")
+func _rpc_revive_from_downed(restored_hp: float) -> void:
+	_apply_revive_from_downed_local(restored_hp)
+
+
+func _apply_revive_from_downed_local(restored_hp: float) -> void:
 	being_carried_by = null
 	hp = clampf(restored_hp, 10.0, max_hp)
 	current_hp = hp
 	is_jailed = false
+	_apply_capsule_dimensions(false)
 	_set_state_internal(State.NORMAL)
 	set_camera_third_person(false)
 	hp_changed.emit(hp, max_hp)
@@ -677,6 +1099,17 @@ func revive_from_downed(restored_hp: float = 65.0) -> void:
 
 
 func set_cuffed_in_jail(jail_pos: Vector3) -> void:
+	_apply_set_cuffed_in_jail_local(jail_pos)
+	if ModelLoaderHelper.is_online_multiplayer(self) and not is_local_player_authority():
+		_rpc_set_cuffed_in_jail.rpc_id(peer_id, jail_pos)
+
+
+@rpc("any_peer", "call_local", "reliable")
+func _rpc_set_cuffed_in_jail(jail_pos: Vector3) -> void:
+	_apply_set_cuffed_in_jail_local(jail_pos)
+
+
+func _apply_set_cuffed_in_jail_local(jail_pos: Vector3) -> void:
 	if state == State.CARRYING_HEAVY:
 		drop_carried_object(false)
 	if state == State.DRIVING_CAR and current_vehicle != null and current_vehicle.has_method("exit_car"):
@@ -689,19 +1122,33 @@ func set_cuffed_in_jail(jail_pos: Vector3) -> void:
 	velocity = Vector3.ZERO
 	global_position = jail_pos
 	_slot_item_metadata.clear()
+	_apply_capsule_dimensions(false)
 	_set_state_internal(State.CUFFED_JAILED)
 	set_camera_third_person(false)
 	refresh_from_profile()
+	ModelLoaderHelper.play_sfx_3d(self, "cuff_ratchet", jail_pos, 0.0, 0.04, false)
 	notify_message("Bạn đã bị còng tay tống vào Buồng Giam! Đồ đạc nằm ở Bàn Tang Vật bên ngoài.")
 	player_jailed.emit(peer_id, jail_pos)
 
 
 func release_from_jail(release_pos: Vector3 = Vector3.INF) -> void:
+	_apply_release_from_jail_local(release_pos)
+	if ModelLoaderHelper.is_online_multiplayer(self) and not is_local_player_authority():
+		_rpc_release_from_jail.rpc_id(peer_id, release_pos)
+
+
+@rpc("any_peer", "call_local", "reliable")
+func _rpc_release_from_jail(release_pos: Vector3) -> void:
+	_apply_release_from_jail_local(release_pos)
+
+
+func _apply_release_from_jail_local(release_pos: Vector3) -> void:
 	is_jailed = false
 	if release_pos != Vector3.INF:
 		global_position = release_pos
 	hp = maxf(hp, 60.0)
 	current_hp = hp
+	_apply_capsule_dimensions(false)
 	_set_state_internal(State.NORMAL)
 	set_camera_third_person(false)
 	notify_message("Đã thoát khỏi Buồng Giam! Hãy ra Bàn Tang Vật nhặt lại trang bị!")
@@ -724,17 +1171,38 @@ func on_entered_vehicle(vehicle: Node3D) -> void:
 	current_vehicle = vehicle
 	collision_layer = 0
 	velocity = Vector3.ZERO
+	if head_pivot != null:
+		head_pivot.position.y = 0.88
+		head_pivot.rotation.y = 0.0
+	if spring_arm_3p != null:
+		spring_arm_3p.rotation.y = 0.0
 	_set_state_internal(State.DRIVING_CAR)
 
 
 func on_exited_vehicle(exit_pos: Vector3) -> void:
 	current_vehicle = null
 	global_position = exit_pos
+	if head_pivot != null:
+		head_pivot.position.y = 1.52
+		head_pivot.rotation.y = 0.0
+	if spring_arm_3p != null:
+		spring_arm_3p.rotation.y = 0.0
+	_apply_capsule_dimensions(false)
 	_set_state_internal(State.NORMAL)
 	set_camera_third_person(false)
 
 
-## Interaction, Utility Belt, Combat & Ping Dispatch
+## Interaction, Utility Belt, Reload, Combat & Ping Dispatch
+
+func _is_hiding_cover_target(node: Node) -> bool:
+	if node == null:
+		return false
+	return (
+		node.is_in_group("hiding_spot")
+		or node.is_in_group("corpse_cover")
+		or node.is_in_group("corpse_hide_zone")
+	)
+
 
 func try_interact() -> bool:
 	if state == State.CUFFED_JAILED:
@@ -746,16 +1214,22 @@ func try_interact() -> bool:
 			return true
 
 	if state == State.CARRYING_HEAVY:
-		# Allow pressing Early Retreat button or pulling Sell Lever even while holding heavy loot,
-		# otherwise drop carried item cleanly if nothing interactive is targeted.
+		# Fix P0.5: Allow [E] while CARRYING_HEAVY to stash corpses into Bushes/Closets,
+		# press TeamVan Early Retreat, or pull SellZoneLever3D!
 		var carry_target: Node = _get_raycast_interact_target()
-		if carry_target != null and (carry_target is TeamVan3D or carry_target is SellZoneLever3D):
-			if carry_target.has_method("interact"):
-				return bool(carry_target.call("interact", self))
+		if carry_target != null:
+			if _is_hiding_cover_target(carry_target) or carry_target is TeamVan3D or carry_target is SellZoneLever3D:
+				if carry_target.has_method("interact"):
+					return bool(carry_target.call("interact", self))
+		# Also check nearby hiding spots within 2.2m if carrying an NPC body
+		if carried_heavy_node != null and carried_heavy_node.is_in_group("npc") and is_inside_tree() and get_tree() != null:
+			for hs in get_tree().get_nodes_in_group("hiding_spot"):
+				if hs is Node3D and (hs as Node3D).global_position.distance_to(global_position) <= 2.3 and hs.has_method("interact"):
+					if bool(hs.call("interact", self)):
+						return true
 		return false
 
 	if state == State.DOWNED_CRAWLING:
-		# While downed crawling: can press TeamVan Early Retreat button OR use own Medkit!
 		var downed_target: Node = _get_raycast_interact_target()
 		if downed_target != null and (downed_target is TeamVan3D or downed_target.is_in_group("team_van") or downed_target.is_in_group("early_retreat_button")):
 			if downed_target.has_method("interact"):
@@ -766,7 +1240,6 @@ func try_interact() -> bool:
 	if target == null:
 		return false
 
-	# Standing player interacting with a downed teammate: revive with Medkit if held, else lift carry!
 	if target is PlayerController3D and target != self:
 		var ally: PlayerController3D = target as PlayerController3D
 		if ally.is_downed_crawling():
@@ -774,7 +1247,6 @@ func try_interact() -> bool:
 				return true
 			return try_start_heavy_carry(ally)
 
-	# Standing player interacting with incapacitated NPC body -> lift carry (checks heavy_lift_lv >= 1)!
 	if target.is_in_group("npc") and target is Node3D:
 		if target.has_method("can_be_carried") and bool(target.call("can_be_carried")):
 			return try_start_heavy_carry(target as Node3D)
@@ -793,6 +1265,12 @@ func try_use_utility() -> bool:
 	if target.has_method("use_utility"):
 		return bool(target.call("use_utility", self))
 	return false
+
+
+func try_reload() -> bool:
+	if not can_use_weapons() or weapon_system == null:
+		return false
+	return weapon_system.try_reload_weapon(get_equipped_item_id())
 
 
 func try_ping_mark() -> Node:
@@ -839,7 +1317,7 @@ func notify_message(message: String) -> void:
 			hud.call("show_notification", message)
 
 
-## Visual Customization (Mask Tint & Armor_Lv1..3 Nodes)
+## Visual Customization (Mask Tint, Armor_Lv1..3 Nodes, & RightHand Grip Viewmodel)
 
 func set_mask_color(color: Color) -> void:
 	apply_mask_color(color)
@@ -868,6 +1346,7 @@ func update_armor_visuals(tier: int) -> void:
 func _refresh_equipped_viewmodel() -> void:
 	if equipped_model_anchor == null:
 		return
+	equipped_model_anchor.visible = (state == State.NORMAL)
 	var eq_id: String = get_equipped_item_id()
 	if eq_id == _equipped_viewmodel_id:
 		return
@@ -883,7 +1362,11 @@ func _refresh_equipped_viewmodel() -> void:
 	var paths: Array = meta.get("glb_paths", [])
 	var inst: Node3D = ModelLoaderHelper.instantiate_glb_or_null(paths)
 	if inst != null:
-		inst.scale = Vector3(0.65, 0.65, 0.65)
+		# Fix P1.2: Weapon GLBs have grip centered at (0,0,0) pointing forward -Z,
+		# and EquippedModelAnchor sits right on RightHand's grip pocket!
+		inst.position = Vector3.ZERO
+		inst.rotation = Vector3.ZERO
+		inst.scale = Vector3(0.88, 0.88, 0.88)
 		equipped_model_anchor.add_child(inst)
 
 
@@ -895,6 +1378,8 @@ func _set_state_internal(new_state: int) -> void:
 	is_jailed = (state == State.CUFFED_JAILED)
 	is_carrying_heavy = (state == State.CARRYING_HEAVY)
 	_sync_collision_for_state()
+	if equipped_model_anchor != null:
+		equipped_model_anchor.visible = (state == State.NORMAL)
 	if visual_root_3p != null:
 		visual_root_3p.rotation.x = deg_to_rad(-78.0) if state == State.DOWNED_CRAWLING else 0.0
 	if not can_use_third_person_camera() and is_third_person:
@@ -955,14 +1440,15 @@ func _update_interaction_prompt_scan() -> void:
 		current_prompt_text = "Đang bị giam — Chờ đồng đội giải cứu!"
 		return
 	if state == State.DRIVING_CAR:
-		current_prompt_text = "[E] Xuống xe  |  [V] Đổi góc nhìn 1st / 3rd"
+		current_prompt_text = "[E] Xuống xe  |  [V] Đổi góc nhìn 1st / 3rd (Xoay chuột 360°)"
 		return
 	if state == State.CARRYING_HEAVY:
 		var carry_tgt: Node = _get_raycast_interact_target()
-		if carry_tgt != null and (carry_tgt is TeamVan3D or carry_tgt is SellZoneLever3D) and carry_tgt.has_method("get_interaction_prompt"):
-			current_prompt_text = str(carry_tgt.call("get_interaction_prompt"))
-		else:
-			current_prompt_text = "[G] Thả / Ném vật nặng đang bê"
+		if carry_tgt != null and (_is_hiding_cover_target(carry_tgt) or carry_tgt is TeamVan3D or carry_tgt is SellZoneLever3D):
+			if carry_tgt.has_method("get_interaction_prompt"):
+				current_prompt_text = str(carry_tgt.call("get_interaction_prompt"))
+				return
+		current_prompt_text = "[G] Thả / Ném vật nặng đang bê"
 		return
 	if state == State.DOWNED_CRAWLING:
 		var dtgt: Node = _get_raycast_interact_target()
@@ -1007,6 +1493,7 @@ func select_hotbar_slot(slot_index: int) -> void:
 		selected_slot = int(pps.call("get_selected_hotbar_slot", peer_id))
 	else:
 		selected_slot = clampi(slot_index, 0, maxi(hotbar_items.size() - 1, 0))
+	ModelLoaderHelper.play_sfx_ui(self, "ui_click", -7.0)
 	_refresh_equipped_viewmodel()
 
 
@@ -1022,9 +1509,15 @@ func _is_ui_blocking_gameplay_input() -> bool:
 	var term: Node = get_tree().get_first_node_in_group("hideout_terminals_ui")
 	if term != null and "is_open" in term and bool(term.get("is_open")):
 		return true
-	var hud: Node = get_tree().get_first_node_in_group("hud")
-	if hud != null and "_chat_open" in hud and bool(hud.get("_chat_open")):
+	var pause_ui: Node = get_tree().get_first_node_in_group("pause_menu_ui")
+	if pause_ui != null and "is_open" in pause_ui and bool(pause_ui.get("is_open")):
 		return true
+	var hud: Node = get_tree().get_first_node_in_group("hud")
+	if hud != null:
+		if "_chat_open" in hud and bool(hud.get("_chat_open")):
+			return true
+		if "is_pause_menu_open" in hud and bool(hud.get("is_pause_menu_open")):
+			return true
 	return false
 
 
@@ -1051,11 +1544,14 @@ func _ensure_hierarchy() -> void:
 		body_collision = CollisionShape3D.new()
 		body_collision.name = "BodyCollision"
 		var cap := CapsuleShape3D.new()
-		cap.radius = 0.36
-		cap.height = 1.76
+		cap.radius = CAPSULE_RADIUS
+		cap.height = STANDING_CAPSULE_HEIGHT
 		body_collision.shape = cap
-		body_collision.position = Vector3(0.0, 0.88, 0.0)
+		body_collision.position = Vector3(0.0, STANDING_CAPSULE_HEIGHT * 0.5, 0.0)
 		add_child(body_collision)
+	elif body_collision.shape is CapsuleShape3D:
+		# Duplicate shape per instance so crouching one player never mutates another peer's collider!
+		body_collision.shape = (body_collision.shape as CapsuleShape3D).duplicate()
 
 	if visual_root_3p == null:
 		visual_root_3p = Node3D.new()
@@ -1077,20 +1573,20 @@ func _ensure_hierarchy() -> void:
 	if fp_hands_root == null:
 		fp_hands_root = Node3D.new()
 		fp_hands_root.name = "FPHandsRoot"
-		fp_hands_root.position = Vector3(0.0, -0.26, -0.46)
 		fp_camera.add_child(fp_hands_root)
+	fp_hands_root.position = FP_HANDS_REST_POS
 
 	if equipped_model_anchor == null:
 		equipped_model_anchor = Node3D.new()
 		equipped_model_anchor.name = "EquippedModelAnchor"
-		equipped_model_anchor.position = Vector3(0.24, 0.04, -0.14)
 		fp_hands_root.add_child(equipped_model_anchor)
+	equipped_model_anchor.position = Vector3(0.16, -0.04, 0.0)
 
 	if heavy_carry_anchor == null:
 		heavy_carry_anchor = Marker3D.new()
 		heavy_carry_anchor.name = "HeavyCarryAnchor"
-		heavy_carry_anchor.position = Vector3(0.0, -0.20, -0.84)
 		fp_camera.add_child(heavy_carry_anchor)
+	heavy_carry_anchor.position = Vector3(0.0, -0.48, -0.92)
 
 	if interaction_ray == null:
 		interaction_ray = RayCast3D.new()
@@ -1114,7 +1610,7 @@ func _ensure_hierarchy() -> void:
 		spring_arm_3p = SpringArm3D.new()
 		spring_arm_3p.name = "SpringArm3P"
 		spring_arm_3p.position = Vector3(0.0, 1.55, 0.0)
-		spring_arm_3p.spring_length = 3.6
+		spring_arm_3p.spring_length = 3.8
 		spring_arm_3p.collision_mask = LAYER_WORLD_WALL
 		add_child(spring_arm_3p)
 
@@ -1134,7 +1630,6 @@ func _ensure_hierarchy() -> void:
 
 
 func _setup_character_models() -> void:
-	# 1. 3rd-person burglar_player.glb (or procedural PillHead + GooglyEyes + Armor_Lv1..3 fallback)
 	if visual_root_3p != null and visual_root_3p.get_child_count() == 0:
 		var body_glb: Node3D = ModelLoaderHelper.instantiate_glb_or_null([
 			"res://assets/models/characters/burglar_player.glb"
@@ -1145,7 +1640,6 @@ func _setup_character_models() -> void:
 		else:
 			_build_procedural_burglar_fallback(visual_root_3p)
 
-	# 2. 1st-person fp_hands.glb (or procedural LeftHand + RightHand fallback)
 	if fp_hands_root != null and fp_hands_root.get_node_or_null("HandsModel") == null:
 		var hands_glb: Node3D = ModelLoaderHelper.instantiate_glb_or_null([
 			"res://assets/models/characters/fp_hands.glb"
@@ -1160,12 +1654,20 @@ func _setup_character_models() -> void:
 				var h := MeshInstance3D.new()
 				h.name = "LeftHand" if side_idx < 0 else "RightHand"
 				var bm := BoxMesh.new()
-				bm.size = Vector3(0.11, 0.08, 0.22)
+				bm.size = Vector3(0.10, 0.07, 0.20)
 				h.mesh = bm
-				h.position = Vector3(float(side_idx) * 0.24, -0.02, 0.0)
+				h.position = Vector3(float(side_idx) * 0.16, -0.04, 0.0)
 				h.material_override = ModelLoaderHelper.make_flat_material(Color(0.20, 0.22, 0.25), 0.05, 0.9)
 				fallback_hands.add_child(h)
 			fp_hands_root.add_child(fallback_hands)
+
+	# Attach EquippedModelAnchor directly to RightHand so grip pocket (0,0,0) aligns 1:1 with weapon handle!
+	if fp_hands_root != null and equipped_model_anchor != null:
+		var right_hand: Node = fp_hands_root.find_child("RightHand", true, false)
+		if right_hand is Node3D and equipped_model_anchor.get_parent() != right_hand:
+			equipped_model_anchor.reparent(right_hand as Node3D, false)
+			equipped_model_anchor.position = Vector3.ZERO
+			equipped_model_anchor.rotation = Vector3.ZERO
 
 
 func _build_procedural_burglar_fallback(parent_root: Node3D) -> void:

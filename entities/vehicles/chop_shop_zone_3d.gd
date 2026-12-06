@@ -2,8 +2,8 @@ class_name ChopShopZone3D
 extends Area3D
 
 ## Nighttime Chop Shop Zone parked near TeamVan3D.
-## Driving a StealableCar3D into this zone immediately ejects the driver and sells the car
-## at 100% value via GameSession.process_loot_sale!
+## Driving a StealableCar3D into this zone immediately ejects the driver, sells the car
+## Host-authoritatively at 100% value via GameSession.process_loot_sale, and plays SFX!
 
 signal car_sold(car_id: String, sale_value: int, driver_peer_id: int)
 
@@ -26,7 +26,8 @@ func _ready() -> void:
 
 
 func _physics_process(_delta: float) -> void:
-	sell_cars_in_zone()
+	if ModelLoaderHelper.is_host_authority(self):
+		sell_cars_in_zone()
 
 
 func sell_vehicle(car: StealableCar3D) -> int:
@@ -40,10 +41,12 @@ func process_car_sale(car: StealableCar3D) -> int:
 func try_sell_car(car: StealableCar3D) -> int:
 	if car == null or not is_instance_valid(car) or car.is_sold:
 		return 0
+	if not ModelLoaderHelper.is_host_authority(self):
+		return 0
 	if require_hotwired_or_driver and not car.is_hotwired and car.driver == null:
 		return 0
 
-	var driver_peer_id: int = 1
+	var driver_peer_id: int = car.driver_peer_id if car.driver_peer_id > 0 else 1
 	if car.driver != null and is_instance_valid(car.driver):
 		if "peer_id" in car.driver:
 			driver_peer_id = int(car.driver.get("peer_id"))
@@ -54,10 +57,11 @@ func try_sell_car(car: StealableCar3D) -> int:
 	var value: int = maxi(0, car.car_value)
 	var cid: String = car.car_id
 	car.is_sold = true
+	ModelLoaderHelper.play_sfx_3d(self, "cash_lever", global_position, 0.5, 0.04, true)
 	if value > 0:
 		ModelLoaderHelper.process_loot_sale(self, value)
 	car_sold.emit(cid, value, driver_peer_id)
-	car.queue_free()
+	car.despawn_sold_everywhere()
 	return value
 
 
@@ -84,7 +88,7 @@ func sell_cars_in_zone() -> int:
 
 
 func _on_body_entered(body: Node3D) -> void:
-	if body is StealableCar3D:
+	if body is StealableCar3D and ModelLoaderHelper.is_host_authority(self):
 		try_sell_car(body as StealableCar3D)
 
 
@@ -108,14 +112,15 @@ func _ensure_nodes() -> void:
 		cs.position = Vector3(0.0, zone_extents.y * 0.5, 0.0)
 		add_child(cs)
 
-	if get_node_or_null("ChopShopPad") == null:
-		var pad := MeshInstance3D.new()
+	var pad: MeshInstance3D = get_node_or_null("ChopShopPad") as MeshInstance3D
+	if pad == null:
+		pad = MeshInstance3D.new()
 		pad.name = "ChopShopPad"
 		var pm := BoxMesh.new()
 		pm.size = Vector3(zone_extents.x, 0.05, zone_extents.z)
 		pad.mesh = pm
 		pad.position = Vector3(0.0, 0.025, 0.0)
-		pad.material_override = ModelLoaderHelper.make_flat_material(
-			Color(0.18, 0.85, 0.95), 0.25, 0.65, Color(0.08, 0.45, 0.55)
-		)
 		add_child(pad)
+	pad.material_override = ModelLoaderHelper.make_flat_material(
+		Color(0.14, 0.58, 0.68), 0.22, 0.72, Color(0.04, 0.22, 0.28)
+	)

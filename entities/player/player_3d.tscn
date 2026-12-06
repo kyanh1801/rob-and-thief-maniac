@@ -4,8 +4,8 @@
 [ext_resource type="Script" path="res://entities/player/weapon_system.gd" id="2_weapons"]
 
 [sub_resource type="CapsuleShape3D" id="CapsuleShape3D_body"]
-radius = 0.36
-height = 1.76
+radius = 0.34
+height = 1.72
 
 [sub_resource type="SceneReplicationConfig" id="SceneReplicationConfig_player"]
 properties/0/path = NodePath(".:position")
@@ -42,7 +42,7 @@ collision_mask = 67
 script = ExtResource("1_player")
 
 [node name="BodyCollision" type="CollisionShape3D" parent="."]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.88, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.86, 0)
 shape = SubResource("CapsuleShape3D_body")
 
 [node name="VisualRoot3P" type="Node3D" parent="."]
@@ -55,13 +55,13 @@ current = true
 fov = 78.0
 
 [node name="FPHandsRoot" type="Node3D" parent="HeadPivot/FPCamera"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.26, -0.46)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.2, -0.42)
 
 [node name="EquippedModelAnchor" type="Node3D" parent="HeadPivot/FPCamera/FPHandsRoot"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.24, 0.04, -0.14)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.16, -0.04, 0)
 
 [node name="HeavyCarryAnchor" type="Marker3D" parent="HeadPivot/FPCamera"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.2, -0.84)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.48, -0.92)
 
 [node name="InteractionRay" type="RayCast3D" parent="HeadPivot/FPCamera"]
 target_position = Vector3(0, 0, -3.1)
@@ -70,7 +70,7 @@ collide_with_areas = true
 
 [node name="SpringArm3P" type="SpringArm3D" parent="."]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.55, 0)
-spring_length = 3.6
+spring_length = 3.8
 
 [node name="TPCamera" type="Camera3D" parent="SpringArm3P"]
 fov = 74.0

@@ -1,8 +1,8 @@
 class_name ModelLoaderHelper
 extends RefCounted
 
-## Utility helper for loading .glb models with procedural MeshInstance3D fallbacks
-## and safe typed bridging to Autoload singletons in Godot 4.6.
+## Utility helper for loading .glb models with procedural MeshInstance3D fallbacks,
+## SfxManager playback, persisted magazine_ammo, and safe multiplayer authority bridging.
 
 
 const DEFAULT_ITEM_CATALOG: Dictionary = {
@@ -21,7 +21,7 @@ const DEFAULT_ITEM_CATALOG: Dictionary = {
 	},
 	"bat": {
 		"display_name_vi": "Gậy bóng chày",
-		"base_value": 60,
+		"base_value": 0,
 		"is_stolen_loot": false,
 		"is_heavy": false,
 		"utility_type": "",
@@ -33,7 +33,7 @@ const DEFAULT_ITEM_CATALOG: Dictionary = {
 	},
 	"pan": {
 		"display_name_vi": "Chảo gang",
-		"base_value": 70,
+		"base_value": 0,
 		"is_stolen_loot": false,
 		"is_heavy": false,
 		"utility_type": "",
@@ -45,7 +45,7 @@ const DEFAULT_ITEM_CATALOG: Dictionary = {
 	},
 	"crowbar": {
 		"display_name_vi": "Xà beng",
-		"base_value": 90,
+		"base_value": 0,
 		"is_stolen_loot": false,
 		"is_heavy": false,
 		"utility_type": "",
@@ -57,7 +57,7 @@ const DEFAULT_ITEM_CATALOG: Dictionary = {
 	},
 	"hammer": {
 		"display_name_vi": "Búa",
-		"base_value": 120,
+		"base_value": 0,
 		"is_stolen_loot": false,
 		"is_heavy": false,
 		"utility_type": "",
@@ -69,7 +69,7 @@ const DEFAULT_ITEM_CATALOG: Dictionary = {
 	},
 	"knife": {
 		"display_name_vi": "Dao găm",
-		"base_value": 110,
+		"base_value": 0,
 		"is_stolen_loot": false,
 		"is_heavy": false,
 		"utility_type": "",
@@ -81,7 +81,7 @@ const DEFAULT_ITEM_CATALOG: Dictionary = {
 	},
 	"axe": {
 		"display_name_vi": "Rìu",
-		"base_value": 180,
+		"base_value": 0,
 		"is_stolen_loot": false,
 		"is_heavy": false,
 		"utility_type": "",
@@ -93,7 +93,7 @@ const DEFAULT_ITEM_CATALOG: Dictionary = {
 	},
 	"katana": {
 		"display_name_vi": "Thanh Katana",
-		"base_value": 280,
+		"base_value": 0,
 		"is_stolen_loot": false,
 		"is_heavy": false,
 		"utility_type": "",
@@ -105,7 +105,7 @@ const DEFAULT_ITEM_CATALOG: Dictionary = {
 	},
 	"silenced_pistol": {
 		"display_name_vi": "Súng lục giảm thanh",
-		"base_value": 320,
+		"base_value": 0,
 		"is_stolen_loot": false,
 		"is_heavy": false,
 		"utility_type": "",
@@ -117,7 +117,7 @@ const DEFAULT_ITEM_CATALOG: Dictionary = {
 	},
 	"ak47": {
 		"display_name_vi": "Súng trường AK-47",
-		"base_value": 520,
+		"base_value": 0,
 		"is_stolen_loot": false,
 		"is_heavy": false,
 		"utility_type": "",
@@ -129,7 +129,7 @@ const DEFAULT_ITEM_CATALOG: Dictionary = {
 	},
 	"barrett_50cal": {
 		"display_name_vi": "Súng bắn tỉa Barrett .50 Cal",
-		"base_value": 950,
+		"base_value": 0,
 		"is_stolen_loot": false,
 		"is_heavy": false,
 		"utility_type": "",
@@ -142,7 +142,7 @@ const DEFAULT_ITEM_CATALOG: Dictionary = {
 	# Tools, Consumables & Gadgets (Shop gear -> is_stolen_loot = false)
 	"medkit": {
 		"display_name_vi": "Hộp cứu thương (Medkit)",
-		"base_value": 80,
+		"base_value": 0,
 		"is_stolen_loot": false,
 		"is_heavy": false,
 		"utility_type": "",
@@ -154,7 +154,7 @@ const DEFAULT_ITEM_CATALOG: Dictionary = {
 	},
 	"lockpick": {
 		"display_name_vi": "Kẹp cạy khóa",
-		"base_value": 25,
+		"base_value": 0,
 		"is_stolen_loot": false,
 		"is_heavy": false,
 		"utility_type": "lockpick",
@@ -166,7 +166,7 @@ const DEFAULT_ITEM_CATALOG: Dictionary = {
 	},
 	"ziptie": {
 		"display_name_vi": "Dây rút trói người",
-		"base_value": 30,
+		"base_value": 0,
 		"is_stolen_loot": false,
 		"is_heavy": false,
 		"utility_type": "ziptie",
@@ -178,7 +178,7 @@ const DEFAULT_ITEM_CATALOG: Dictionary = {
 	},
 	"glass_cutter": {
 		"display_name_vi": "Dao cắt kính",
-		"base_value": 150,
+		"base_value": 0,
 		"is_stolen_loot": false,
 		"is_heavy": false,
 		"utility_type": "glass_cutter",
@@ -190,7 +190,7 @@ const DEFAULT_ITEM_CATALOG: Dictionary = {
 	},
 	"walkie_talkie": {
 		"display_name_vi": "Bộ đàm từ xa",
-		"base_value": 120,
+		"base_value": 0,
 		"is_stolen_loot": false,
 		"is_heavy": false,
 		"utility_type": "",
@@ -202,7 +202,7 @@ const DEFAULT_ITEM_CATALOG: Dictionary = {
 	},
 	"hacker_deck": {
 		"display_name_vi": "Máy tính công nghệ cao",
-		"base_value": 350,
+		"base_value": 0,
 		"is_stolen_loot": false,
 		"is_heavy": false,
 		"utility_type": "",
@@ -214,7 +214,7 @@ const DEFAULT_ITEM_CATALOG: Dictionary = {
 	},
 	"ammo_pistol": {
 		"display_name_vi": "Băng đạn súng lục",
-		"base_value": 40,
+		"base_value": 0,
 		"is_stolen_loot": false,
 		"is_heavy": false,
 		"utility_type": "",
@@ -226,7 +226,7 @@ const DEFAULT_ITEM_CATALOG: Dictionary = {
 	},
 	"ammo_rifle": {
 		"display_name_vi": "Băng đạn súng trường",
-		"base_value": 65,
+		"base_value": 0,
 		"is_stolen_loot": false,
 		"is_heavy": false,
 		"utility_type": "",
@@ -238,7 +238,7 @@ const DEFAULT_ITEM_CATALOG: Dictionary = {
 	},
 	"ammo_50bmg": {
 		"display_name_vi": "Đạn xuyên phá .50 BMG",
-		"base_value": 120,
+		"base_value": 0,
 		"is_stolen_loot": false,
 		"is_heavy": false,
 		"utility_type": "",
@@ -344,7 +344,7 @@ const DEFAULT_ITEM_CATALOG: Dictionary = {
 		"is_weapon": false,
 		"glb_paths": ["res://assets/models/loot/flat_tv.glb"],
 		"color": Color(0.14, 0.16, 0.20),
-		"size": Vector3(0.95, 0.62, 0.16),
+		"size": Vector3(0.88, 0.50, 0.14),
 	},
 	"microwave": {
 		"display_name_vi": "Lò vi sóng",
@@ -356,7 +356,7 @@ const DEFAULT_ITEM_CATALOG: Dictionary = {
 		"is_weapon": false,
 		"glb_paths": ["res://assets/models/loot/microwave.glb"],
 		"color": Color(0.82, 0.84, 0.88),
-		"size": Vector3(0.62, 0.38, 0.44),
+		"size": Vector3(0.58, 0.34, 0.42),
 	},
 	"heavy_safe": {
 		"display_name_vi": "Két sắt hạng nặng",
@@ -368,7 +368,7 @@ const DEFAULT_ITEM_CATALOG: Dictionary = {
 		"is_weapon": false,
 		"glb_paths": ["res://assets/models/loot/heavy_safe.glb"],
 		"color": Color(0.28, 0.31, 0.35),
-		"size": Vector3(0.68, 0.72, 0.64),
+		"size": Vector3(0.58, 0.52, 0.54),
 	},
 	"gold_statue": {
 		"display_name_vi": "Tượng vàng nguyên khối",
@@ -380,7 +380,7 @@ const DEFAULT_ITEM_CATALOG: Dictionary = {
 		"is_weapon": false,
 		"glb_paths": ["res://assets/models/loot/gold_statue.glb"],
 		"color": Color(1.0, 0.80, 0.16),
-		"size": Vector3(0.52, 0.92, 0.52),
+		"size": Vector3(0.46, 0.64, 0.46),
 	},
 }
 
@@ -396,6 +396,120 @@ static func get_autoload(context: Node, autoload_name: String) -> Node:
 		if st.root != null:
 			return st.root.get_node_or_null(autoload_name)
 	return null
+
+
+static func is_online_multiplayer(context: Node) -> bool:
+	var nm: Node = get_autoload(context, "NetworkManager")
+	if nm == null or not ("is_online_multiplayer" in nm) or not bool(nm.get("is_online_multiplayer")):
+		return false
+	if context != null and context.is_inside_tree() and context.multiplayer != null:
+		return context.multiplayer.multiplayer_peer != null
+	return false
+
+
+static func is_host_authority(context: Node) -> bool:
+	if not is_online_multiplayer(context):
+		return true
+	var nm: Node = get_autoload(context, "NetworkManager")
+	if nm != null and nm.has_method("is_host"):
+		return bool(nm.call("is_host"))
+	if context != null and context.is_inside_tree() and context.multiplayer != null:
+		return context.multiplayer.is_server()
+	return true
+
+
+static func find_player_by_peer_id(context: Node, target_peer_id: int) -> Node3D:
+	var st: SceneTree = null
+	if context != null and context.is_inside_tree():
+		st = context.get_tree()
+	elif Engine.get_main_loop() is SceneTree:
+		st = Engine.get_main_loop() as SceneTree
+	if st == null:
+		return null
+	for p in st.get_nodes_in_group("players"):
+		if p is Node3D and "peer_id" in p and int(p.get("peer_id")) == target_peer_id:
+			return p as Node3D
+	for p2 in st.get_nodes_in_group("player"):
+		if p2 is Node3D and "peer_id" in p2 and int(p2.get("peer_id")) == target_peer_id:
+			return p2 as Node3D
+	return null
+
+
+static func play_sfx_3d(
+	context: Node,
+	sfx_id: String,
+	world_pos: Vector3,
+	vol_db: float = 0.0,
+	pitch_jitter: float = 0.06,
+	sync_rpc: bool = false
+) -> void:
+	if sfx_id.is_empty():
+		return
+	var sfx: Node = get_autoload(context, "SfxManager")
+	if sfx == null or not sfx.has_method("play_3d"):
+		return
+	var mlist: Array[Dictionary] = sfx.get_method_list()
+	for md: Dictionary in mlist:
+		if str(md.get("name", "")) == "play_3d":
+			var argc: int = (md.get("args", []) as Array).size()
+			if argc <= 2:
+				sfx.call("play_3d", sfx_id, world_pos)
+			elif argc == 3:
+				sfx.call("play_3d", sfx_id, world_pos, vol_db)
+			elif argc == 4:
+				sfx.call("play_3d", sfx_id, world_pos, vol_db, pitch_jitter)
+			else:
+				sfx.call("play_3d", sfx_id, world_pos, vol_db, pitch_jitter, sync_rpc)
+			return
+
+
+static func play_sfx_ui(context: Node, sfx_id: String, vol_db: float = 0.0) -> void:
+	if sfx_id.is_empty():
+		return
+	var sfx: Node = get_autoload(context, "SfxManager")
+	if sfx == null:
+		return
+	if sfx.has_method("play_ui"):
+		sfx.call("play_ui", sfx_id, vol_db)
+
+
+static func get_magazine_ammo(context: Node, peer_id: int, weapon_id: String) -> int:
+	var store: Node = get_autoload(context, "PlayerProfileStore")
+	if store == null or weapon_id.is_empty():
+		return 0
+	if store.has_method("get_magazine_ammo"):
+		return int(store.call("get_magazine_ammo", peer_id, weapon_id))
+	if store.has_method("get_mag_ammo"):
+		return int(store.call("get_mag_ammo", peer_id, weapon_id))
+	if store.has_method("get_profile"):
+		var prof: Variant = store.call("get_profile", peer_id)
+		if prof is Dictionary:
+			var d: Dictionary = prof as Dictionary
+			if d.has("magazine_ammo") and d["magazine_ammo"] is Dictionary:
+				return maxi(0, int((d["magazine_ammo"] as Dictionary).get(weapon_id, 0)))
+	return 0
+
+
+static func set_magazine_ammo(context: Node, peer_id: int, weapon_id: String, count: int) -> void:
+	var store: Node = get_autoload(context, "PlayerProfileStore")
+	if store == null or weapon_id.is_empty():
+		return
+	var clamped: int = maxi(0, count)
+	if store.has_method("set_magazine_ammo"):
+		store.call("set_magazine_ammo", peer_id, weapon_id, clamped)
+		return
+	if store.has_method("set_mag_ammo"):
+		store.call("set_mag_ammo", peer_id, weapon_id, clamped)
+		return
+	if store.has_method("get_profile"):
+		var prof: Variant = store.call("get_profile", peer_id)
+		if prof is Dictionary:
+			var d: Dictionary = prof as Dictionary
+			var mag_dict: Dictionary = {}
+			if d.has("magazine_ammo") and d["magazine_ammo"] is Dictionary:
+				mag_dict = d["magazine_ammo"] as Dictionary
+			mag_dict[weapon_id] = clamped
+			d["magazine_ammo"] = mag_dict
 
 
 static func instantiate_glb_or_null(candidate_paths: Array) -> Node3D:
@@ -425,7 +539,7 @@ static func make_flat_material(
 	if emissive.r > 0.01 or emissive.g > 0.01 or emissive.b > 0.01:
 		mat.emission_enabled = true
 		mat.emission = emissive
-		mat.emission_energy_multiplier = 1.6
+		mat.emission_energy_multiplier = 1.2
 	return mat
 
 
@@ -478,7 +592,6 @@ static func resolve_item_metadata(context: Node, item_id: String) -> Dictionary:
 				fallback["glb_paths"] = paths
 			if "weight_class" in obj:
 				var wc: int = int(obj.get("weight_class"))
-				# WeightClass: 0=LIGHT_SLOT, 1=UTILITY_CONSUMABLE, 2=UTILITY_PERMANENT, 3=HEAVY_TWO_HAND
 				if wc == 3:
 					fallback["is_heavy"] = true
 
@@ -562,15 +675,6 @@ static func consume_lockpick(context: Node, peer_id: int) -> bool:
 			return false
 		store.call("add_lockpicks", peer_id, -1)
 		return true
-	if store.has_method("get_profile"):
-		var prof: Variant = store.call("get_profile", peer_id)
-		if prof is Dictionary:
-			var d: Dictionary = prof as Dictionary
-			var cnt: int = int(d.get("lockpick_count", 0))
-			if cnt <= 0:
-				return false
-			d["lockpick_count"] = cnt - 1
-			return true
 	return false
 
 
@@ -585,12 +689,6 @@ static func add_utility_item(context: Node, peer_id: int, utility_type: String, 
 		if store.has_method("add_utility"):
 			store.call("add_utility", peer_id, "lockpick", amount)
 			return true
-		if store.has_method("get_profile"):
-			var prof: Variant = store.call("get_profile", peer_id)
-			if prof is Dictionary:
-				var d: Dictionary = prof as Dictionary
-				d["lockpick_count"] = int(d.get("lockpick_count", 0)) + amount
-				return true
 	elif utility_type == "ziptie":
 		if store.has_method("add_zipties"):
 			store.call("add_zipties", peer_id, amount)
@@ -598,12 +696,6 @@ static func add_utility_item(context: Node, peer_id: int, utility_type: String, 
 		if store.has_method("add_utility"):
 			store.call("add_utility", peer_id, "ziptie", amount)
 			return true
-		if store.has_method("get_profile"):
-			var prof2: Variant = store.call("get_profile", peer_id)
-			if prof2 is Dictionary:
-				var d2: Dictionary = prof2 as Dictionary
-				d2["ziptie_count"] = int(d2.get("ziptie_count", 0)) + amount
-				return true
 	elif utility_type == "glass_cutter":
 		if store.has_method("set_has_glass_cutter"):
 			store.call("set_has_glass_cutter", peer_id, true)
@@ -611,11 +703,6 @@ static func add_utility_item(context: Node, peer_id: int, utility_type: String, 
 		if store.has_method("grant_glass_cutter"):
 			store.call("grant_glass_cutter", peer_id)
 			return true
-		if store.has_method("get_profile"):
-			var prof3: Variant = store.call("get_profile", peer_id)
-			if prof3 is Dictionary:
-				(prof3 as Dictionary)["has_glass_cutter"] = true
-				return true
 	return false
 
 
@@ -625,10 +712,6 @@ static func get_ziptie_count(context: Node, peer_id: int) -> int:
 		return 0
 	if store.has_method("get_ziptie_count"):
 		return int(store.call("get_ziptie_count", peer_id))
-	if store.has_method("get_profile"):
-		var prof: Variant = store.call("get_profile", peer_id)
-		if prof is Dictionary and (prof as Dictionary).has("ziptie_count"):
-			return int((prof as Dictionary)["ziptie_count"])
 	return 0
 
 
@@ -638,22 +721,6 @@ static func consume_ziptie(context: Node, peer_id: int) -> bool:
 		return false
 	if store.has_method("consume_ziptie"):
 		return bool(store.call("consume_ziptie", peer_id))
-	if store.has_method("use_ziptie"):
-		return bool(store.call("use_ziptie", peer_id))
-	if store.has_method("add_zipties"):
-		if get_ziptie_count(context, peer_id) <= 0:
-			return false
-		store.call("add_zipties", peer_id, -1)
-		return true
-	if store.has_method("get_profile"):
-		var prof: Variant = store.call("get_profile", peer_id)
-		if prof is Dictionary:
-			var d: Dictionary = prof as Dictionary
-			var cnt: int = int(d.get("ziptie_count", 0))
-			if cnt <= 0:
-				return false
-			d["ziptie_count"] = cnt - 1
-			return true
 	return false
 
 
@@ -665,10 +732,6 @@ static func has_glass_cutter(context: Node, peer_id: int) -> bool:
 		return bool(store.call("has_glass_cutter", peer_id))
 	if store.has_method("get_has_glass_cutter"):
 		return bool(store.call("get_has_glass_cutter", peer_id))
-	if store.has_method("get_profile"):
-		var prof: Variant = store.call("get_profile", peer_id)
-		if prof is Dictionary and (prof as Dictionary).has("has_glass_cutter"):
-			return bool((prof as Dictionary)["has_glass_cutter"])
 	return false
 
 
