@@ -93,7 +93,13 @@ func take_weapon_hit(hit_info: Dictionary = {}) -> Dictionary:
 	if shot_id >= 0:
 		brain.record_shot_id(shot_id)
 
+	var impact_world_pos: Vector3 = global_position if is_inside_tree() else position
+	var raw_pos_var: Variant = hit_info.get("position", hit_info.get("hit_pos", null))
+	if raw_pos_var is Vector3:
+		impact_world_pos = raw_pos_var as Vector3
+
 	if brain.is_eliminated():
+		brain.trigger_hit_flinch(impact_world_pos, effective_is_head, false)
 		brain.apply_ragdoll_impulse(impulse * 0.45)
 		var dead_res: Dictionary = {
 			"handled": true,
@@ -192,6 +198,8 @@ func take_weapon_hit(hit_info: Dictionary = {}) -> Dictionary:
 				else:
 					var stun_dmg: float = raw_damage * (1.25 if effective_is_head else 1.0)
 					brain.apply_non_lethal_stun_damage(stun_dmg, impulse, attacker_peer_id, weapon_id)
+
+	brain.trigger_hit_flinch(impact_world_pos, effective_is_head, blocked_by_armor)
 
 	var result: Dictionary = {
 		"handled": true,

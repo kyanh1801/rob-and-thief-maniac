@@ -8,11 +8,11 @@ radius = 0.26
 height = 1.24
 
 [sub_resource type="SphereShape3D" id="SphereShape3D_head_hit"]
-radius = 0.26
+radius = 0.2
 
 [sub_resource type="CapsuleShape3D" id="CapsuleShape3D_torso_hit"]
-radius = 0.38
-height = 1.34
+radius = 0.26
+height = 1.05
 
 [sub_resource type="StandardMaterial3D" id="StandardMaterial3D_bar_bg"]
 transparency = 1
@@ -41,6 +41,7 @@ model_glb_path = "res://assets/models/characters/npc_police.glb"
 max_hp = 150.0
 max_ko_hp = 105.0
 vision_range = 20.0
+vision_fov_deg = 125.0
 patrol_speed = 3.0
 chase_speed = 5.05
 arrest_range = 1.65
@@ -57,7 +58,7 @@ radius = 0.36
 height = 1.72
 
 [node name="HeadHitbox" type="Area3D" parent="."]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.58, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.51, 0)
 collision_layer = 8
 collision_mask = 0
 script = ExtResource("2_hitbox")
@@ -68,7 +69,7 @@ npc_brain_path = NodePath("..")
 shape = SubResource("SphereShape3D_head_hit")
 
 [node name="BodyHitbox" type="Area3D" parent="."]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.68, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.88, 0)
 collision_layer = 8
 collision_mask = 0
 script = ExtResource("2_hitbox")
