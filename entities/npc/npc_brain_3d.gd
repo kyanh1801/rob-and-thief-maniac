@@ -58,8 +58,11 @@ signal player_handcuffed(officer: NPCBrain3D, player: Node3D)
 @export var has_riot_helmet: bool = false
 @export var ko_duration_seconds: float = 60.0
 @export var call_duration_seconds: float = 5.0
-@export var vision_range: float = 15.0
-@export var vision_fov_deg: float = 125.0
+@export var vision_range: float = 8.0
+@export var vision_fov_deg: float = 68.0
+@export var instant_spot_enabled: bool = false
+@export var pursuit_give_up_seconds: float = 6.5
+@export var guard_leash_distance: float = 26.0
 @export var hearing_sensitivity: float = 1.0
 @export var noise_wake_threshold: float = 0.5
 @export var patrol_speed: float = 2.4
@@ -106,7 +109,9 @@ var handcuff_target_player: Node3D = null
 var swat_aim_timer: float = 0.45
 var _had_swat_los: bool = false
 
-## Combat, Hearing & Navigation State
+## Combat, Suspicion, Pursuit Give-Up, Hearing & Navigation State
+var suspicion_level: float = 0.0
+var lost_los_timer: float = 0.0
 var current_target_player: Node3D = null
 var last_known_threat_pos: Vector3 = Vector3.ZERO
 var has_threat_pos: bool = false
@@ -129,6 +134,10 @@ var ziptie_visual: MeshInstance3D = null
 var call_billboard_root: Node3D = null
 var call_label_3d: Label3D = null
 var call_bar_fill_pivot: Node3D = null
+var suspicion_billboard_root: Node3D = null
+var suspicion_qmark_label: Label3D = null
+var suspicion_bar_fill_pivot: Node3D = null
+var suspicion_bar_fill_mat: StandardMaterial3D = null
 var sleep_indicator_label: Label3D = null
 var _sleep_z_small_1: Label3D = null
 var _sleep_z_small_2: Label3D = null
@@ -199,6 +208,7 @@ func _ready() -> void:
 	_update_physics_layers_for_state()
 	_update_sleep_visuals()
 	_update_call_billboard()
+	_update_suspicion_billboard()
 	_update_equipment_visibility()
 	_client_prev_pos = _safe_world_pos()
 	sync_hitboxes_to_visuals()
@@ -213,8 +223,11 @@ func _apply_role_defaults() -> void:
 				model_glb_path = "res://assets/models/characters/npc_civilian.glb"
 			max_hp = 100.0 if is_equal_approx(max_hp, 100.0) else max_hp
 			max_ko_hp = 100.0 if is_equal_approx(max_ko_hp, 100.0) else max_ko_hp
-			if is_equal_approx(vision_fov_deg, 125.0):
-				vision_fov_deg = 120.0
+			if vision_range >= 13.5 or is_equal_approx(vision_range, 8.0):
+				vision_range = 8.0
+			if vision_fov_deg >= 110.0 or is_equal_approx(vision_fov_deg, 68.0):
+				vision_fov_deg = 68.0
+			pursuit_give_up_seconds = 6.5 if is_equal_approx(pursuit_give_up_seconds, 6.5) else pursuit_give_up_seconds
 			patrol_speed = 2.35
 			chase_speed = 4.20
 			add_to_group("npc_civilian")
@@ -227,9 +240,11 @@ func _apply_role_defaults() -> void:
 				max_hp = 130.0
 			if is_equal_approx(max_ko_hp, 100.0):
 				max_ko_hp = 100.0
-			vision_range = maxf(vision_range, 18.0)
-			if is_equal_approx(vision_fov_deg, 125.0):
-				vision_fov_deg = 115.0
+			if vision_range >= 16.0 or is_equal_approx(vision_range, 8.0):
+				vision_range = 10.0
+			if vision_fov_deg >= 110.0 or is_equal_approx(vision_fov_deg, 68.0):
+				vision_fov_deg = 72.0
+			pursuit_give_up_seconds = 6.5 if is_equal_approx(pursuit_give_up_seconds, 6.5) else pursuit_give_up_seconds
 			patrol_speed = 2.80
 			chase_speed = 4.65
 			add_to_group("npc_guard")
@@ -242,9 +257,11 @@ func _apply_role_defaults() -> void:
 				max_hp = 150.0
 			if is_equal_approx(max_ko_hp, 100.0):
 				max_ko_hp = 105.0
-			vision_range = maxf(vision_range, 20.0)
-			if is_equal_approx(vision_fov_deg, 125.0):
-				vision_fov_deg = 125.0
+			if vision_range >= 16.0 or is_equal_approx(vision_range, 8.0):
+				vision_range = 11.0
+			if vision_fov_deg >= 110.0 or is_equal_approx(vision_fov_deg, 68.0):
+				vision_fov_deg = 74.0
+			pursuit_give_up_seconds = 6.5 if is_equal_approx(pursuit_give_up_seconds, 6.5) else pursuit_give_up_seconds
 			patrol_speed = 3.00
 			chase_speed = 5.05
 			add_to_group("npc_police")
@@ -259,9 +276,12 @@ func _apply_role_defaults() -> void:
 				max_ko_hp = 240.0
 			immune_to_cheap_melee_ko = true
 			has_riot_helmet = true
-			vision_range = maxf(vision_range, 24.0)
-			if is_equal_approx(vision_fov_deg, 125.0):
-				vision_fov_deg = 135.0
+			if vision_range >= 18.0 or is_equal_approx(vision_range, 8.0):
+				vision_range = 13.5
+			if vision_fov_deg >= 110.0 or is_equal_approx(vision_fov_deg, 68.0):
+				vision_fov_deg = 82.0
+			if is_equal_approx(pursuit_give_up_seconds, 6.5):
+				pursuit_give_up_seconds = 8.5
 			patrol_speed = 3.50
 			chase_speed = 5.35
 			swat_aim_timer = swat_aim_delay_duration
@@ -444,6 +464,59 @@ func _ensure_structure() -> void:
 		call_bar_fill_pivot.add_child(bar_fill)
 
 		call_billboard_root.visible = false
+
+	# 7B. Gradual "?" Suspicion Meter Billboard (Yellow -> Orange "?" + sleek progress bar)
+	var existing_susp: Node = get_node_or_null("SuspicionBillboard")
+	if existing_susp is Node3D:
+		suspicion_billboard_root = existing_susp as Node3D
+		suspicion_qmark_label = suspicion_billboard_root.get_node_or_null("SuspicionQMark") as Label3D
+		suspicion_bar_fill_pivot = suspicion_billboard_root.get_node_or_null("SuspicionBarFillPivot") as Node3D
+	else:
+		suspicion_billboard_root = Node3D.new()
+		suspicion_billboard_root.name = "SuspicionBillboard"
+		suspicion_billboard_root.position = Vector3(0.0, 2.16, 0.0)
+		suspicion_billboard_root.visible = false
+		add_child(suspicion_billboard_root)
+
+		suspicion_qmark_label = Label3D.new()
+		suspicion_qmark_label.name = "SuspicionQMark"
+		suspicion_qmark_label.position = Vector3(0.0, 0.17, 0.0)
+		suspicion_qmark_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+		suspicion_qmark_label.font_size = 34
+		suspicion_qmark_label.outline_size = 8
+		suspicion_qmark_label.modulate = Color(1.0, 0.90, 0.18, 0.96)
+		suspicion_qmark_label.text = "?"
+		suspicion_billboard_root.add_child(suspicion_qmark_label)
+
+		var s_bg := MeshInstance3D.new()
+		s_bg.name = "SuspicionBarBg"
+		var s_bg_quad := QuadMesh.new()
+		s_bg_quad.size = Vector2(0.56, 0.075)
+		s_bg.mesh = s_bg_quad
+		var s_bg_mat := StandardMaterial3D.new()
+		s_bg_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		s_bg_mat.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
+		s_bg_mat.albedo_color = Color(0.08, 0.08, 0.10, 0.90)
+		s_bg_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		s_bg.material_override = s_bg_mat
+		suspicion_billboard_root.add_child(s_bg)
+
+		suspicion_bar_fill_pivot = Node3D.new()
+		suspicion_bar_fill_pivot.name = "SuspicionBarFillPivot"
+		suspicion_bar_fill_pivot.position = Vector3(0.0, 0.0, 0.01)
+		suspicion_billboard_root.add_child(suspicion_bar_fill_pivot)
+
+		var s_fill := MeshInstance3D.new()
+		s_fill.name = "SuspicionBarFill"
+		var s_fill_quad := QuadMesh.new()
+		s_fill_quad.size = Vector2(0.52, 0.048)
+		s_fill.mesh = s_fill_quad
+		suspicion_bar_fill_mat = StandardMaterial3D.new()
+		suspicion_bar_fill_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		suspicion_bar_fill_mat.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
+		suspicion_bar_fill_mat.albedo_color = Color(1.0, 0.88, 0.18, 1.0)
+		s_fill.material_override = suspicion_bar_fill_mat
+		suspicion_bar_fill_pivot.add_child(s_fill)
 
 	# 8. Sleeping Civilian minimal floating "Z" "z" "z" glyph letters (zero emojis!)
 	var existing_sleep_lbl: Node = get_node_or_null("SleepZzzLabel")
@@ -661,8 +734,8 @@ func _setup_held_equipment() -> void:
 			flashlight_spotlight.name = "FlashlightCone"
 			flashlight_spotlight.position = Vector3(0.0, 0.0, -0.15)
 			flashlight_spotlight.shadow_enabled = false
-			flashlight_spotlight.spot_range = 13.0
-			flashlight_spotlight.spot_angle = 32.0
+			flashlight_spotlight.spot_range = 11.5
+			flashlight_spotlight.spot_angle = 36.0
 			flashlight_spotlight.spot_attenuation = 1.25
 			flashlight_spotlight.light_energy = 2.15
 			flashlight_spotlight.light_color = Color(1.0, 0.95, 0.82, 1.0)
@@ -975,6 +1048,7 @@ func _physics_process(delta: float) -> void:
 		_update_equipment_visibility()
 		_update_swat_laser_sight()
 		_update_call_billboard()
+		_update_suspicion_billboard()
 		sync_hitboxes_to_visuals()
 		return
 
@@ -1006,6 +1080,7 @@ func _physics_process(delta: float) -> void:
 	_update_procedural_limb_poses(delta, horiz_spd)
 	_update_equipment_visibility()
 	_update_swat_laser_sight()
+	_update_suspicion_billboard()
 	sync_hitboxes_to_visuals()
 	_broadcast_npc_net_tick(delta)
 
@@ -1190,13 +1265,7 @@ func _pick_unobstructed_escape_point() -> Vector3:
 
 
 func _process_patrol(delta: float) -> void:
-	# Police & SWAT only lock onto a visible player (never through solid walls!)
 	if role in [NPCRole.POLICE, NPCRole.SWAT] and _get_wanted_stars() >= (3 if role == NPCRole.SWAT else 1):
-		var visible_target: Node3D = _find_nearest_visible_active_player(vision_range)
-		if visible_target != null:
-			current_target_player = visible_target
-			_set_state(State.COMBAT_CHASE)
-			return
 		if has_threat_pos:
 			var dist_inc: float = _move_toward_point(last_known_threat_pos, chase_speed * 0.9, delta)
 			if dist_inc <= 1.2:
@@ -1225,37 +1294,106 @@ func _process_investigating(delta: float) -> void:
 		_set_state(State.ALERT_PATROL)
 
 
-## Vision Scans (Strictly Wall-Occluded via LAYER_WORLD_WALL | LAYER_DOOR_BREAKABLE)
+## Vision Scans, Fair Night Flashlight Cones, Public Sidewalk Innocence & Gradual "?" Suspicion Meter
+
+func get_suspicion_ratio() -> float:
+	return clampf(suspicion_level, 0.0, 1.0)
+
+
+func is_actively_engaging_or_calling() -> bool:
+	if is_incapacitated():
+		return false
+	if state == State.CALLING_POLICE_5S:
+		return true
+	if state == State.COMBAT_CHASE and current_target_player != null and is_instance_valid(current_target_player):
+		if _is_player_jailed(current_target_player) or _is_player_hidden_in_spot(current_target_player):
+			return false
+		return _has_clear_line_of_fire(current_target_player)
+	return false
+
 
 func _process_vision_checks(delta: float) -> void:
-	vision_scan_timer -= delta
-	if vision_scan_timer > 0.0:
-		return
-	vision_scan_timer = 0.15
-
+	var dt: float = maxf(delta, 0.0)
 	if not is_inside_tree() or is_incapacitated() or state == State.SLEEPING or state == State.CALLING_POLICE_5S:
+		if suspicion_level > 0.0:
+			suspicion_level = 0.0
+			_update_suspicion_billboard()
 		return
 
-	# 1. Check for un-reported knocked-out / zip-tied / eliminated NPC bodies first
-	var npcs: Array[Node] = get_tree().get_nodes_in_group("npc")
-	for node: Node in npcs:
-		if node == self or not (node is NPCBrain3D):
-			continue
-		var other: NPCBrain3D = node as NPCBrain3D
-		if can_see_unreported_body(other):
-			notify_saw_body(other)
-			if state == State.CALLING_POLICE_5S:
-				return
+	# 1. Throttle NPC-to-NPC corpse scans to 0.15s while keeping player suspicion smooth at 60Hz
+	vision_scan_timer -= dt
+	if vision_scan_timer <= 0.0:
+		vision_scan_timer = 0.15
+		var npcs: Array[Node] = get_tree().get_nodes_in_group("npc")
+		for node: Node in npcs:
+			if node == self or not (node is NPCBrain3D):
+				continue
+			var other: NPCBrain3D = node as NPCBrain3D
+			if can_see_unreported_body(other):
+				notify_saw_body(other)
+				if state == State.CALLING_POLICE_5S:
+					suspicion_level = 0.0
+					_update_suspicion_billboard()
+					return
 
-	# 2. Check for intruding players with strict line-of-sight wall check
+	# During active COMBAT_CHASE, _process_combat_chase manages target tracking & 6.5s give-up
+	if state == State.COMBAT_CHASE:
+		_update_suspicion_billboard()
+		return
+
+	# 2. Scan visible players and accumulate/decay gradual "?" suspicion meter
+	var best_player: Node3D = null
+	var best_dist: float = INF
+	var self_pos: Vector3 = _safe_world_pos()
 	var players: Array[Node3D] = _get_all_player_nodes()
 	for p: Node3D in players:
-		if _is_player_jailed(p):
+		if _is_player_jailed(p) or _is_player_hidden_in_spot(p):
 			continue
 		if _has_vision_to_node(p):
-			spot_player(p)
-			if state == State.CALLING_POLICE_5S or state == State.COMBAT_CHASE:
-				return
+			var d: float = self_pos.distance_to(p.global_position)
+			if d < best_dist:
+				best_dist = d
+				best_player = p
+
+	if best_player == null:
+		suspicion_level = move_toward(suspicion_level, 0.0, 0.70 * dt)
+		_update_suspicion_billboard()
+		return
+
+	var p_pos: Vector3 = best_player.global_position if best_player.is_inside_tree() else best_player.position
+
+	# Public Sidewalk Innocence: 0-star Street Police let empty-handed pedestrians walk along the road (|x| <= 8.2m, dist > 1.8m)
+	var is_innocent_pedestrian: bool = (
+		role == NPCRole.POLICE
+		and _get_wanted_stars() == 0
+		and absf(p_pos.x) <= 8.2
+		and best_dist > 1.8
+		and not _is_player_visibly_suspicious(best_player)
+	)
+	if is_innocent_pedestrian:
+		if suspicion_level < 0.20:
+			suspicion_level = minf(0.20, suspicion_level + 0.30 * dt)
+		else:
+			suspicion_level = move_toward(suspicion_level, 0.20, 0.70 * dt)
+		_update_suspicion_billboard()
+		return
+
+	var rate: float = 0.45
+	if best_dist < 3.5:
+		rate = 1.85
+	elif best_dist <= 7.5:
+		rate = 0.75
+	if _is_player_crouching(best_player):
+		rate *= 0.65
+
+	if instant_spot_enabled:
+		suspicion_level = 1.0
+	else:
+		suspicion_level = minf(1.0, suspicion_level + rate * dt)
+
+	_update_suspicion_billboard()
+	if suspicion_level >= 1.0:
+		spot_player(best_player)
 
 
 func can_see_unreported_body(other: NPCBrain3D) -> bool:
@@ -1288,9 +1426,11 @@ func notify_saw_body(other: NPCBrain3D) -> bool:
 func spot_player(player: Node3D) -> void:
 	if player == null or not is_instance_valid(player) or is_incapacitated():
 		return
-	if _is_player_jailed(player):
+	if _is_player_jailed(player) or _is_player_hidden_in_spot(player):
 		return
 
+	suspicion_level = 1.0
+	lost_los_timer = 0.0
 	current_target_player = player
 	last_known_threat_pos = player.global_position
 	has_threat_pos = true
@@ -1307,6 +1447,7 @@ func spot_player(player: Node3D) -> void:
 		if _get_wanted_stars() < 1:
 			_raise_wanted_stars_non_lethal()
 		_set_state(State.COMBAT_CHASE)
+	_update_suspicion_billboard()
 
 
 ## 5-Second Police Call & Strict Anti-Infinite-Loop
@@ -1465,10 +1606,62 @@ func _update_call_billboard() -> void:
 		call_bar_fill_pivot.position.x = -0.5 * (1.0 - ratio)
 
 
-## Combat Chase, SWAT 0.45s Aim Delay, Taser Slow & 1.8s Handcuff Windup at 1.65m
+func _update_suspicion_billboard() -> void:
+	if suspicion_billboard_root == null:
+		return
+	var show_susp: bool = (
+		not is_incapacitated()
+		and not is_being_carried
+		and not is_handcuffing
+		and state not in [State.SLEEPING, State.CALLING_POLICE_5S, State.COMBAT_CHASE]
+		and suspicion_level > 0.08
+		and suspicion_level < 1.0
+	)
+	suspicion_billboard_root.visible = show_susp
+	if not show_susp:
+		return
+
+	var r: float = get_suspicion_ratio()
+	var col: Color = Color(1.0, 0.90, 0.18, 0.96).lerp(Color(1.0, 0.32, 0.10, 1.0), r)
+	if suspicion_qmark_label != null:
+		suspicion_qmark_label.modulate = col
+	if suspicion_bar_fill_mat != null:
+		suspicion_bar_fill_mat.albedo_color = col
+	if suspicion_bar_fill_pivot != null:
+		suspicion_bar_fill_pivot.scale.x = maxf(r, 0.001)
+		suspicion_bar_fill_pivot.position.x = -0.26 * (1.0 - r)
+
+
+func drop_pursuit_and_return_to_patrol() -> void:
+	cancel_handcuff_windup()
+	current_target_player = null
+	has_threat_pos = false
+	lost_los_timer = 0.0
+	suspicion_level = 0.0
+	_had_swat_los = false
+	swat_aim_timer = swat_aim_delay_duration
+	if not _resolved_waypoints.is_empty():
+		var best_idx: int = 0
+		var best_d: float = INF
+		for i: int in range(_resolved_waypoints.size()):
+			var d: float = _spawn_origin.distance_to(_resolved_waypoints[i])
+			if d < best_d:
+				best_d = d
+				best_idx = i
+		_waypoint_index = best_idx
+	_set_state(State.ALERT_PATROL)
+	_update_suspicion_billboard()
+
+
+## Combat Chase, 6.5s Lose-Sight Give-Up, Guard Leash, SWAT 0.45s Aim Delay & 1.8s Handcuff Windup
 
 func _process_combat_chase(delta: float) -> void:
-	# Validate current target; re-acquire ONLY visible active players (never through solid walls!)
+	# Guard property leash: Rich House guards drop aggro and walk home if pulled > 26m from spawn!
+	if role == NPCRole.GUARD and _safe_world_pos().distance_to(_spawn_origin) > guard_leash_distance:
+		drop_pursuit_and_return_to_patrol()
+		return
+
+	# Validate current target; re-acquire ONLY visible non-hidden active players!
 	if current_target_player == null or not is_instance_valid(current_target_player) or _is_player_jailed(current_target_player):
 		cancel_handcuff_windup()
 		current_target_player = _find_nearest_visible_active_player(vision_range)
@@ -1477,30 +1670,39 @@ func _process_combat_chase(delta: float) -> void:
 		_had_swat_los = false
 		swat_aim_timer = swat_aim_delay_duration
 		if has_threat_pos:
+			lost_los_timer += delta
+			if lost_los_timer >= pursuit_give_up_seconds:
+				drop_pursuit_and_return_to_patrol()
+				return
 			var dist_last: float = _move_toward_point(last_known_threat_pos, chase_speed, delta)
-			if dist_last <= 1.2:
-				has_threat_pos = false
+			if dist_last <= 1.15 and visual_root != null:
+				visual_root.rotation.y += 2.2 * delta
 		else:
-			_set_state(State.ALERT_PATROL)
+			drop_pursuit_and_return_to_patrol()
 		return
 
-	var has_los: bool = _has_clear_line_of_fire(current_target_player)
+	var target_hidden: bool = _is_player_hidden_in_spot(current_target_player)
+	var has_los: bool = (not target_hidden) and _has_clear_line_of_fire(current_target_player)
 	if has_los:
+		lost_los_timer = 0.0
+		suspicion_level = 1.0
 		last_known_threat_pos = current_target_player.global_position
 		has_threat_pos = true
 	else:
 		cancel_handcuff_windup()
 		_had_swat_los = false
 		swat_aim_timer = swat_aim_delay_duration
-		# Navigate around walls/doorways toward last known position instead of shooting through walls!
+		lost_los_timer += delta
+		# NEVER update last_known_threat_pos while out of sight (zero wallhack tracking)!
+		if lost_los_timer >= pursuit_give_up_seconds:
+			drop_pursuit_and_return_to_patrol()
+			return
 		if has_threat_pos:
 			var d_last: float = _move_toward_point(last_known_threat_pos, chase_speed, delta)
-			if d_last <= 1.0:
-				has_threat_pos = false
-				current_target_player = null
+			if d_last <= 1.15 and visual_root != null:
+				visual_root.rotation.y += 2.2 * delta
 		else:
-			current_target_player = null
-			_set_state(State.ALERT_PATROL)
+			drop_pursuit_and_return_to_patrol()
 		return
 
 	var target_pos: Vector3 = current_target_player.global_position
@@ -2457,14 +2659,19 @@ func _update_physics_layers_for_state() -> void:
 
 
 func _set_state(new_state: State) -> void:
+	if is_incapacitated() or new_state in [State.KNOCKED_OUT, State.ZIP_TIED, State.ELIMINATED]:
+		suspicion_level = 0.0
+		lost_los_timer = 0.0
 	if state == new_state:
 		_update_sleep_visuals()
+		_update_suspicion_billboard()
 		return
 	var prev: int = int(state)
 	state = new_state
 	_update_physics_layers_for_state()
 	_update_sleep_visuals()
 	_update_call_billboard()
+	_update_suspicion_billboard()
 	state_changed.emit(prev, int(new_state))
 
 
@@ -2622,7 +2829,8 @@ func _broadcast_npc_net_tick(delta: float) -> void:
 		int(state),
 		call_timer,
 		is_handcuffing,
-		handcuff_windup_timer
+		handcuff_windup_timer,
+		suspicion_level
 	)
 
 
@@ -2633,7 +2841,8 @@ func _rpc_sync_npc_tick(
 	sync_state_int: int,
 	sync_call_t: float,
 	sync_cuff_active: bool,
-	sync_cuff_t: float
+	sync_cuff_t: float,
+	sync_suspicion: float = 0.0
 ) -> void:
 	if not is_being_carried and is_inside_tree():
 		global_position = global_position.lerp(sync_pos, 0.5)
@@ -2642,11 +2851,13 @@ func _rpc_sync_npc_tick(
 	call_timer = sync_call_t
 	is_handcuffing = sync_cuff_active
 	handcuff_windup_timer = sync_cuff_t
+	suspicion_level = sync_suspicion
 	var st: State = int(sync_state_int) as State
 	if state != st:
 		_set_state(st)
 		_set_ragdoll_pose(is_incapacitated())
 	_update_call_billboard()
+	_update_suspicion_billboard()
 
 
 ## Autoload, SFX, Taser Slow & Player Integration Bridges
@@ -2959,20 +3170,62 @@ func _get_object_method_arg_count(obj: Object, method_name: String) -> int:
 	return 1
 
 
+func _is_player_hidden_in_spot(target: Node) -> bool:
+	if target == null or not is_instance_valid(target):
+		return false
+	if "is_hidden_in_spot" in target and bool(target.get("is_hidden_in_spot")):
+		return true
+	if target.has_method("is_hidden_in_hiding_spot") and bool(target.call("is_hidden_in_hiding_spot")):
+		return true
+	return false
+
+
+func _is_player_crouching(target: Node) -> bool:
+	if target == null or not is_instance_valid(target):
+		return false
+	if "is_crouching" in target:
+		return bool(target.get("is_crouching"))
+	return false
+
+
+func _is_player_visibly_suspicious(player: Node3D) -> bool:
+	if player == null or not is_instance_valid(player):
+		return false
+	if player.has_method("is_visibly_suspicious"):
+		return bool(player.call("is_visibly_suspicious"))
+	if "is_carrying_heavy" in player and bool(player.get("is_carrying_heavy")):
+		return true
+	if "is_carrying_light" in player and bool(player.get("is_carrying_light")):
+		return true
+	if "equipped_item_id" in player:
+		var eq_id: String = String(player.get("equipped_item_id"))
+		if not eq_id.is_empty() and eq_id not in ["fists", "walkie_talkie", "medkit"]:
+			return true
+	return false
+
+
 func _has_vision_to_node(target: Node3D) -> bool:
 	if target == null or not is_instance_valid(target):
 		return false
 	if is_incapacitated() or state == State.SLEEPING:
 		return false
+	if _is_player_hidden_in_spot(target):
+		return false
+	if "is_hidden_in_cover" in target and bool(target.get("is_hidden_in_cover")):
+		return false
+
 	var eye_pos: Vector3 = _safe_world_pos() + Vector3(0.0, 1.55, 0.0)
 	var tgt_base: Vector3 = target.global_position if target.is_inside_tree() else target.position
-	var target_pos: Vector3 = tgt_base + Vector3(0.0, 0.75, 0.0)
+	var crouching: bool = _is_player_crouching(target)
+	var target_pos: Vector3 = tgt_base + Vector3(0.0, 0.52 if crouching else 0.75, 0.0)
 	var to_target: Vector3 = target_pos - eye_pos
 	var dist: float = to_target.length()
-	if dist > vision_range:
+	var effective_range: float = vision_range * (0.65 if crouching else 1.0)
+	if dist > effective_range:
 		return false
-	# Enforce vision_fov_deg strictly across ALL NPC roles (Civilian, Guard, Police, SWAT) unless touching (< 1.35m)!
-	if dist >= 1.35 and visual_root != null:
+
+	# Enforce vision_fov_deg strictly across ALL NPC roles unless physically bumping (< 0.95m)!
+	if dist >= 0.95 and visual_root != null:
 		var fwd_basis: Basis = visual_root.global_transform.basis if visual_root.is_inside_tree() else (transform.basis * visual_root.transform.basis)
 		var forward: Vector3 = -fwd_basis.z
 		var flat_to: Vector3 = Vector3(to_target.x, 0.0, to_target.z)
@@ -2987,9 +3240,14 @@ func _has_vision_to_node(target: Node3D) -> bool:
 func _has_clear_line_of_fire(target: Node3D) -> bool:
 	if target == null or not is_instance_valid(target):
 		return false
+	if _is_player_hidden_in_spot(target) or _is_player_jailed(target):
+		return false
 	var muzzle: Vector3 = _safe_world_pos() + Vector3(0.0, 1.40, 0.0)
 	var tgt_base: Vector3 = target.global_position if target.is_inside_tree() else target.position
-	var chest: Vector3 = tgt_base + Vector3(0.0, 0.85, 0.0)
+	var max_pursuit_los: float = maxf(vision_range * 1.45, 16.0)
+	if muzzle.distance_to(tgt_base) > max_pursuit_los:
+		return false
+	var chest: Vector3 = tgt_base + Vector3(0.0, 0.58 if _is_player_crouching(target) else 0.85, 0.0)
 	return _ray_unobstructed_by_wall(muzzle, chest)
 
 

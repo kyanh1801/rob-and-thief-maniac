@@ -3,6 +3,7 @@ extends Node3D
 
 signal police_units_spawned(units: Array[NPCBrain3D], wanted_stars: int)
 signal swat_units_spawned(units: Array[NPCBrain3D])
+signal reinforcements_retired(retired_count: int)
 
 @export var police_scene_path: String = "res://entities/npc/npc_police.tscn"
 @export var swat_scene_path: String = "res://entities/npc/npc_swat.tscn"
@@ -48,7 +49,9 @@ func _process(_delta: float) -> void:
 	if current_stars != _last_seen_wanted_stars:
 		var prev: int = _last_seen_wanted_stars
 		_last_seen_wanted_stars = current_stars
-		if current_stars > prev:
+		if current_stars <= 0:
+			retire_spawned_reinforcements()
+		elif current_stars > prev:
 			var target_pt: Vector3 = _last_incident_pos if _has_incident_pos else _safe_world_pos()
 			_handle_wanted_escalation(current_stars, target_pt)
 
@@ -68,13 +71,56 @@ func _connect_game_session() -> void:
 
 func _on_game_session_wanted_changed(new_stars: Variant = 0, _old_stars: Variant = 0) -> void:
 	var stars: int = int(new_stars)
-	if stars > _last_seen_wanted_stars:
+	if stars <= 0:
+		_last_seen_wanted_stars = 0
+		_has_incident_pos = false
+		retire_spawned_reinforcements()
+	elif stars > _last_seen_wanted_stars:
 		_last_seen_wanted_stars = stars
 		if is_inside_tree():
 			var target_pt: Vector3 = _last_incident_pos if _has_incident_pos else _safe_world_pos()
 			_handle_wanted_escalation(stars, target_pt)
 	else:
 		_last_seen_wanted_stars = stars
+
+
+func retire_spawned_reinforcements() -> int:
+	_prune_invalid_units()
+	var retired: int = 0
+
+	var kept_police: Array[NPCBrain3D] = []
+	for cop: NPCBrain3D in spawned_police_units:
+		if cop == null or not is_instance_valid(cop):
+			continue
+		if cop.is_incapacitated() or cop.is_being_carried:
+			kept_police.append(cop)
+		else:
+			cop.cancel_handcuff_windup()
+			cop.remove_from_group("npc")
+			cop.remove_from_group("npcs")
+			cop.remove_from_group("npc_police")
+			cop.queue_free()
+			retired += 1
+	spawned_police_units = kept_police
+
+	var kept_swat: Array[NPCBrain3D] = []
+	for swat: NPCBrain3D in spawned_swat_units:
+		if swat == null or not is_instance_valid(swat):
+			continue
+		if swat.is_incapacitated() or swat.is_being_carried:
+			kept_swat.append(swat)
+		else:
+			swat.cancel_handcuff_windup()
+			swat.remove_from_group("npc")
+			swat.remove_from_group("npcs")
+			swat.remove_from_group("npc_swat")
+			swat.queue_free()
+			retired += 1
+	spawned_swat_units = kept_swat
+
+	if retired > 0:
+		reinforcements_retired.emit(retired)
+	return retired
 
 
 func on_police_incident_reported(incident_pos: Vector3, wanted_stars: int, _is_lethal: bool = false) -> void:

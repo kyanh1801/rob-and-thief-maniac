@@ -9,6 +9,8 @@ const CLOSET_GLB_PATH: String = "res://assets/models/props/closet_wardrobe.glb"
 
 signal body_hidden(npc: NPCBrain3D)
 signal body_revealed(npc: NPCBrain3D)
+signal player_entered_hiding(player: Node)
+signal player_exited_hiding(player: Node)
 
 @export var spot_name_vi: String = "Bụi Rậm Giấu Xác"
 @export var is_closet: bool = false:
@@ -175,33 +177,90 @@ func interact(player: Node) -> bool:
 	if player == null or not is_instance_valid(player):
 		return false
 
-	var carried: Node = _resolve_player_carried_node(player)
-	if not (carried is NPCBrain3D):
-		if player.has_method("notify_message"):
-			player.call("notify_message", "Hãy bế xác NPC đang bất tỉnh/khử lại đây để giấu!")
-		return false
-
-	var npc: NPCBrain3D = carried as NPCBrain3D
-	var pid: int = _extract_peer_id(player)
-	if not npc.can_be_carried() and not npc.is_being_carried:
-		return false
-
-	# Release player's heavy carry state cleanly first so player returns to State.NORMAL
-	_release_from_player_grip(player)
-
-	if try_hide_corpse(pid, npc):
-		if player.has_method("notify_message"):
-			player.call("notify_message", "Đã giấu xác vào %s!" % spot_name_vi)
+	# 1. If player is already hidden inside a bush/closet -> step smoothly back out!
+	if _is_player_hidden(player):
+		if player.has_method("exit_hiding_spot"):
+			player.call("exit_hiding_spot")
+		elif "is_hidden_in_spot" in player:
+			player.set("is_hidden_in_spot", false)
+		player_exited_hiding.emit(player)
 		return true
-	return false
+
+	# 2. If player is carrying an incapacitated NPC corpse/KO body -> stash body in cover as before!
+	var carried: Node = _resolve_player_carried_node(player)
+	if carried is NPCBrain3D:
+		var npc: NPCBrain3D = carried as NPCBrain3D
+		var pid: int = _extract_peer_id(player)
+		if not npc.can_be_carried() and not npc.is_being_carried:
+			return false
+		_release_from_player_grip(player)
+		if try_hide_corpse(pid, npc):
+			if player.has_method("notify_message"):
+				player.call("notify_message", "Đã giấu xác vào %s!" % spot_name_vi)
+			return true
+		return false
+
+	# 3. Block hiding if player is carrying heavy two-handed loot
+	if carried != null or ("is_carrying_heavy" in player and bool(player.get("is_carrying_heavy"))):
+		if player.has_method("notify_message"):
+			player.call("notify_message", "Không thể chui vào %s khi đang bê vật nặng!" % spot_name_vi)
+		return false
+
+	# 4. Block hiding right in front of an awake hostile NPC who has direct LOS within 4.0m
+	if player is Node3D and _is_hostile_npc_watching_within_4m(player as Node3D):
+		if player.has_method("notify_message"):
+			player.call("notify_message", "Đang bị nhìn thấy ở cự ly gần — hãy chạy khuất góc trước khi núp!")
+		return false
+
+	# 5. Enter live player hiding inside Bush / Closet!
+	var spot_pos: Vector3 = global_position if is_inside_tree() else position
+	var entered: bool = false
+	if player.has_method("enter_hiding_spot"):
+		entered = bool(player.call("enter_hiding_spot", spot_pos, spot_name_vi))
+	elif "is_hidden_in_spot" in player:
+		player.set("is_hidden_in_spot", true)
+		entered = true
+	if entered:
+		_play_hide_sfx(spot_pos)
+		player_entered_hiding.emit(player)
+	return entered
 
 
 func get_interaction_prompt(player: Node = null) -> String:
 	if player != null:
+		if _is_player_hidden(player):
+			return "[E] / [WASD] Chui ra khỏi chỗ nấp"
 		var carried: Node = _resolve_player_carried_node(player)
 		if carried is NPCBrain3D:
 			return "[E] Giấu xác vào %s" % spot_name_vi
-	return "[E / G] %s (Bế xác lại gần để phi tang)" % spot_name_vi
+		if carried != null or ("is_carrying_heavy" in player and bool(player.get("is_carrying_heavy"))):
+			return "Thả vật nặng [G] để núp vào %s" % spot_name_vi
+	return "[E] Núp vào Tủ gỗ" if is_closet else "[E] Núp vào Bụi rậm"
+
+
+func _is_player_hidden(player: Node) -> bool:
+	if player == null or not is_instance_valid(player):
+		return false
+	if "is_hidden_in_spot" in player and bool(player.get("is_hidden_in_spot")):
+		return true
+	if player.has_method("is_hidden") and bool(player.call("is_hidden")):
+		return true
+	return false
+
+
+func _is_hostile_npc_watching_within_4m(player_3d: Node3D) -> bool:
+	if not is_inside_tree() or get_tree() == null or player_3d == null:
+		return false
+	var p_pos: Vector3 = player_3d.global_position if player_3d.is_inside_tree() else player_3d.position
+	for n: Node in get_tree().get_nodes_in_group("npc"):
+		if n is NPCBrain3D:
+			var npc: NPCBrain3D = n as NPCBrain3D
+			if npc.is_incapacitated() or npc.state == NPCBrain3D.State.SLEEPING or npc.role == NPCBrain3D.NPCRole.CIVILIAN:
+				continue
+			if npc.global_position.distance_to(p_pos) <= 4.0:
+				if npc.state == NPCBrain3D.State.COMBAT_CHASE and npc._has_vision_to_node(player_3d):
+					return true
+	return false
 
 
 func _resolve_player_carried_node(player: Node) -> Node:
