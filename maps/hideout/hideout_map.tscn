@@ -11,22 +11,22 @@
 script = ExtResource("1_ctrl")
 
 [node name="SellZoneLever3D" parent="." instance=ExtResource("2_lever")]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -6.8, 0, -1.0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -7.4, 0, 0.5)
 
 [node name="TeamVan3D" parent="." instance=ExtResource("3_van")]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 6.8, 0, -2.5)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 7.6, 0, -1.5)
 is_in_hideout = true
 
 [node name="ShopTerminalStation" type="StaticBody3D" parent="."]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4.0, 0, -8.8)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -5.8, 0, -8.8)
 script = ExtResource("4_station")
 station_tab = 0
-station_title_vi = "🖥 MÁY TÍNH CỬA HÀNG"
+station_title_vi = "🖥 CỬA HÀNG TRANG BỊ"
 prompt_text_vi = "[E] Mở Cửa Hàng Vũ Khí & Trang Bị"
 screen_color = Color(1, 0.82, 0.22, 1)
 
 [node name="SkillBoardStation" type="StaticBody3D" parent="."]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.2, 0, -8.8)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.0, 0, -8.8)
 script = ExtResource("4_station")
 station_tab = 1
 station_title_vi = "⚡ BẢNG 8 NHÁNH SKILL"
@@ -34,15 +34,15 @@ prompt_text_vi = "[E] Mở Bảng Nâng Cấp 8 Nhánh Skill Cá Nhân"
 screen_color = Color(0.28, 0.82, 1, 1)
 
 [node name="MapBoardStation" type="StaticBody3D" parent="."]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 3.6, 0, -8.8)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 5.8, 0, -8.8)
 script = ExtResource("4_station")
 station_tab = 2
-station_title_vi = "🗺 BẢN ĐỒ PHI VỤ & MỞ MAP"
+station_title_vi = "🗺 BẢN ĐỒ PHI VỤ"
 prompt_text_vi = "[E] Mở Bảng Chọn Map & Hồ Sơ Mật"
 screen_color = Color(0.28, 0.94, 0.54, 1)
 
 [node name="ShopDeliverySpawn" type="Marker3D" parent="."]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -6.4, 1.15, -7.8)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -9.8, 1.15, -7.6)
 
 [node name="HUD" parent="." instance=ExtResource("5_hud")]
 

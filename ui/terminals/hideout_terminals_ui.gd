@@ -4,29 +4,29 @@ extends CanvasLayer
 signal terminal_closed
 signal heist_map_launched(map_id: String)
 
-const SHOP_CATALOG: Array[Dictionary] = [
-	{"id": "bat", "cat": "Vũ khí đánh ngất", "name": "Gậy Bóng Chày", "price": 60, "desc": "Đánh ngất NPC ~60 giây (không giết)."},
-	{"id": "pan", "cat": "Vũ khí đánh ngất", "name": "Chảo Gang", "price": 65, "desc": "Đập choáng ngất ragdoll ~60 giây."},
-	{"id": "crowbar", "cat": "Đánh ngất & Cạy cửa", "name": "Xà Beng", "price": 90, "desc": "Đánh ngất NPC + nạy bung cửa gỗ nhanh nhưng gây tiếng ồn lớn."},
-	{"id": "hammer", "cat": "Vũ khí hỗn hợp", "name": "Búa Tạ Đa Dụng", "price": 140, "desc": "1 phát bay cửa gỗ! Đập người đứng = Ngất; đập bồi người đang ngất = Khử thẳng!"},
-	{"id": "knife", "cat": "Vũ khí khử êm", "name": "Dao Găm", "price": 110, "desc": "Tốc độ chém nhanh, cực êm, 3 nhát khử mục tiêu."},
-	{"id": "axe", "cat": "Vũ khí hạng nặng", "name": "Rìu Chiến", "price": 180, "desc": "1 bổ bay cửa gỗ, 2 nhát bổ khử mục tiêu."},
-	{"id": "katana", "cat": "Vũ khí dứt điểm", "name": "Kiếm Katana", "price": 320, "desc": "Tầm chém rộng, 1 nhát chém Oneshot khử ngay, 2 chém bay cửa."},
-	{"id": "silenced_pistol", "cat": "Súng ám sát", "name": "Súng Lục Giảm Thanh", "price": 280, "desc": "Tiếng nổ rất êm. 2 viên vào thân hoặc 1 viên Headshot khử."},
-	{"id": "ak47", "cat": "Súng trường", "name": "Súng Trường AK-47", "price": 450, "desc": "Xả liên thanh mạnh, bắn nát cửa mỏng. 2 viên thân / 1 Headshot (tiếng nổ lớn)."},
-	{"id": "barrett_50cal", "cat": "Đại bác bắn tỉa", "name": "Barrett .50 Cal", "price": 950, "desc": "1 viên Oneshot mọi vị trí + ĐỤC XUYÊN TƯỜNG & xuyên nhiều kẻ địch (cực hợp với Ping đỏ 5s)!"},
-	{"id": "ammo_pistol", "cat": "Đạn tiêu hao", "name": "Hộp Đạn Lục (x12)", "price": 35, "desc": "Tiếp thêm 12 viên đạn cho Súng lục giảm thanh."},
-	{"id": "ammo_rifle", "cat": "Đạn tiêu hao", "name": "Băng Đạn Trường (x30)", "price": 55, "desc": "Tiếp thêm 30 viên đạn trường cho AK-47."},
-	{"id": "ammo_50bmg", "cat": "Đạn tiêu hao", "name": "Hộp Đạn .50 BMG (x5)", "price": 120, "desc": "Tiếp thêm 5 viên đại bác xuyên tường cho Barrett .50 Cal."},
-	{"id": "lockpick", "cat": "Ô phụ trợ (Tiêu hao)", "name": "Kẹp Cạy Khóa (x1)", "price": 20, "desc": "Không tốn ô Hotbar. Dùng để mở khóa cửa êm ái."},
-	{"id": "ziptie", "cat": "Ô phụ trợ (Tiêu hao)", "name": "Dây Rút Nhựa (x1)", "price": 25, "desc": "Không tốn ô Hotbar. Bấm [F] trói chặt NPC đang bất tỉnh để không tỉnh lại."},
-	{"id": "glass_cutter", "cat": "Ô phụ trợ (Vĩnh viễn)", "name": "Dao Cắt Kính Vĩnh Viễn", "price": 150, "desc": "Mua 1 lần dùng mãi! Cắt cửa sổ kính không phát tiếng động (chỉ mất nếu bị bắt bỏ tù không ai cứu)."},
-	{"id": "medkit", "cat": "Thiết bị Hotbar", "name": "Túi Cứu Thương Medkit", "price": 80, "desc": "Tự băng bó đứng dậy khi đang bò lết (Solo/Co-op) hoặc cứu đồng đội bị gục."},
-	{"id": "walkie_talkie", "cat": "Thiết bị Hotbar", "name": "Bộ Đàm Từ Xa", "price": 95, "desc": "Bền vĩnh viễn. Nhấn giữ [T] để đàm thoại giọng nói xuyên bản đồ với đồng đội."},
-	{"id": "hacker_deck", "cat": "Công nghệ cao", "name": "Máy Tính Công Nghệ Cao", "price": 260, "desc": "[Cần Hacker Cấp 1] Tắt Camera, rút Thẻ ngân hàng, Ping đỏ xuyên tường 5s; Cấp 2 hack Ví Crypto & tạo Báo Động Giả!"},
-	{"id": "armor_1", "cat": "Áo giáp", "name": "Áo Giáp Nhẹ Cấp 1 (15%)", "price": 150, "desc": "Mặc trực tiếp lên người — Giảm 15% sát thương nhận vào."},
-	{"id": "armor_2", "cat": "Áo giáp", "name": "Áo Giáp Trung Cấp 2 (30%)", "price": 320, "desc": "Mặc trực tiếp lên người — Giảm 30% sát thương nhận vào."},
-	{"id": "armor_3", "cat": "Áo giáp", "name": "Áo Giáp Hạng Nặng Cấp 3 (45%)", "price": 550, "desc": "Mặc trực tiếp lên người — Giảm 45% sát thương nhận vào."},
+const ORDERED_SHOP_IDS: Array[Dictionary] = [
+	{"id": "bat", "cat": "Vũ khí đánh ngất"},
+	{"id": "pan", "cat": "Vũ khí đánh ngất"},
+	{"id": "crowbar", "cat": "Đánh ngất & Cạy cửa"},
+	{"id": "hammer", "cat": "Vũ khí hỗn hợp"},
+	{"id": "knife", "cat": "Vũ khí khử êm"},
+	{"id": "axe", "cat": "Vũ khí hạng nặng"},
+	{"id": "katana", "cat": "Vũ khí dứt điểm"},
+	{"id": "silenced_pistol", "cat": "Súng ám sát"},
+	{"id": "ak47", "cat": "Súng trường"},
+	{"id": "barrett_50cal", "cat": "Đại bác xuyên tường"},
+	{"id": "ammo_pistol", "cat": "Đạn tiêu hao"},
+	{"id": "ammo_rifle", "cat": "Đạn tiêu hao"},
+	{"id": "ammo_50bmg", "cat": "Đạn tiêu hao"},
+	{"id": "lockpick", "cat": "Ô phụ trợ (Tiêu hao)"},
+	{"id": "ziptie", "cat": "Ô phụ trợ (Tiêu hao)"},
+	{"id": "glass_cutter", "cat": "Ô phụ trợ (Vĩnh viễn)"},
+	{"id": "medkit", "cat": "Thiết bị Hotbar"},
+	{"id": "walkie_talkie", "cat": "Thiết bị Hotbar"},
+	{"id": "hacker_deck", "cat": "Công nghệ cao"},
+	{"id": "armor_1", "cat": "Áo giáp (15% Giảm ST)"},
+	{"id": "armor_2", "cat": "Áo giáp (30% Giảm ST)"},
+	{"id": "armor_3", "cat": "Áo giáp (45% Giảm ST)"},
 ]
 
 const SKILL_DEFS: Array[Dictionary] = [
@@ -100,6 +100,7 @@ var is_open: bool = false
 var active_tab_index: int = 0
 var spawn_to_van_tray: bool = false
 var delivery_spawn_node: Node3D = null
+var _tray_spawn_seq: int = 0
 
 @onready var root_control: Control = $RootControl
 @onready var window_card: PanelContainer = $RootControl/CenterContainer/WindowCard
@@ -111,7 +112,7 @@ var delivery_spawn_node: Node3D = null
 @onready var btn_tab_maps: Button = $RootControl/CenterContainer/WindowCard/MainVBox/TabButtonsRow/BtnTabMaps
 
 @onready var shop_view: VBoxContainer = $RootControl/CenterContainer/WindowCard/MainVBox/ContentStack/ShopView
-@onready var chk_deliver_tray: CheckBox = $RootControl/CenterContainer/WindowCard/MainVBox/ContentStack/ShopView/ShopTopBar/ChkDeliverTray
+@onready var chk_deliver_tray: Button = $RootControl/CenterContainer/WindowCard/MainVBox/ContentStack/ShopView/ShopTopBar/ChkDeliverTray
 @onready var shop_grid: GridContainer = $RootControl/CenterContainer/WindowCard/MainVBox/ContentStack/ShopView/ShopScroll/ShopGrid
 
 @onready var skills_view: VBoxContainer = $RootControl/CenterContainer/WindowCard/MainVBox/ContentStack/SkillsView
@@ -128,10 +129,20 @@ func _ready() -> void:
 	add_to_group("hideout_terminals_ui")
 	_apply_base_styles()
 	btn_close.pressed.connect(close_terminal)
-	btn_tab_shop.pressed.connect(func() -> void: switch_tab(0))
-	btn_tab_skills.pressed.connect(func() -> void: switch_tab(1))
-	btn_tab_maps.pressed.connect(func() -> void: switch_tab(2))
-	chk_deliver_tray.toggled.connect(func(pressed: bool) -> void: spawn_to_van_tray = pressed)
+	btn_tab_shop.pressed.connect(func() -> void:
+		AutoloadBridge.play_ui_click(get_tree())
+		switch_tab(0)
+	)
+	btn_tab_skills.pressed.connect(func() -> void:
+		AutoloadBridge.play_ui_click(get_tree())
+		switch_tab(1)
+	)
+	btn_tab_maps.pressed.connect(func() -> void:
+		AutoloadBridge.play_ui_click(get_tree())
+		switch_tab(2)
+	)
+	chk_deliver_tray.toggled.connect(_on_deliver_tray_toggled)
+	_refresh_deliver_tray_button()
 	root_control.visible = false
 	is_open = false
 	refresh_all_tabs()
@@ -140,11 +151,28 @@ func _ready() -> void:
 func _unhandled_input(event: InputEvent) -> void:
 	if not is_open:
 		return
-	if event is InputEventKey:
-		var kev: InputEventKey = event as InputEventKey
-		if kev.pressed and not kev.echo and kev.keycode == KEY_ESCAPE:
-			close_terminal()
-			get_viewport().set_input_as_handled()
+	if (InputMap.has_action("pause_menu") and event.is_action_pressed("pause_menu")) or (
+		event is InputEventKey and (event as InputEventKey).pressed and not (event as InputEventKey).echo and (event as InputEventKey).keycode == KEY_ESCAPE
+	):
+		close_terminal()
+		get_viewport().set_input_as_handled()
+
+
+func _on_deliver_tray_toggled(pressed: bool) -> void:
+	spawn_to_van_tray = pressed
+	AutoloadBridge.play_ui_click(get_tree())
+	_refresh_deliver_tray_button()
+
+
+func _refresh_deliver_tray_button() -> void:
+	if chk_deliver_tray == null:
+		return
+	if spawn_to_van_tray:
+		chk_deliver_tray.text = "☑ ĐANG BẬT: Xuất ra Bàn Nhận Đồ (chất lên Xe Tải)"
+		UIThemeBuilder.style_button(chk_deliver_tray, UIThemeBuilder.ACCENT_GREEN, Color(0.10, 0.28, 0.16, 0.96), 13)
+	else:
+		chk_deliver_tray.text = "☐ Xuất ra Bàn Nhận Đồ (để chất sẵn lên Xe Tải)"
+		UIThemeBuilder.style_button(chk_deliver_tray, UIThemeBuilder.ACCENT_GOLD, Color(0.16, 0.19, 0.26, 0.95), 13)
 
 
 func _apply_base_styles() -> void:
@@ -155,6 +183,8 @@ func _apply_base_styles() -> void:
 func open_terminal(tab_idx: int = 0) -> void:
 	is_open = true
 	root_control.visible = true
+	AutoloadBridge.play_ui_click(get_tree())
+	AutoloadBridge.set_world_labels_visible(get_tree(), false)
 	if DisplayServer.get_name() != "headless":
 		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	switch_tab(tab_idx)
@@ -163,6 +193,8 @@ func open_terminal(tab_idx: int = 0) -> void:
 func close_terminal() -> void:
 	is_open = false
 	root_control.visible = false
+	AutoloadBridge.play_ui_click(get_tree())
+	AutoloadBridge.set_world_labels_visible(get_tree(), true)
 	if DisplayServer.get_name() != "headless":
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 	terminal_closed.emit()
@@ -211,23 +243,39 @@ func _set_feedback(msg: String, is_err: bool = false) -> void:
 		feedback_label.modulate = UIThemeBuilder.ACCENT_RED if is_err else UIThemeBuilder.ACCENT_GREEN
 
 
-func _resolve_shop_price(item_id: String, default_price: int) -> int:
+## Queries 100% single-source item name, description, and shop_price directly from GameRegistry!
+func _resolve_shop_entry_from_registry(item_id: String, category_label: String) -> Dictionary:
 	var reg: Node = AutoloadBridge.get_autoload(get_tree(), "GameRegistry")
-	if reg != null:
-		if item_id.begins_with("armor_") and reg.has_method("get_armor_price"):
-			var tier: int = int(item_id.trim_prefix("armor_"))
-			var ap: int = int(reg.call("get_armor_price", tier))
-			if ap > 0:
-				return ap
-		if reg.has_method("get_item"):
-			var obj: Variant = reg.call("get_item", item_id)
-			if obj != null and "shop_price" in obj and int(obj.get("shop_price")) > 0:
-				return int(obj.get("shop_price"))
-		if reg.has_method("get_weapon"):
-			var wobj: Variant = reg.call("get_weapon", item_id)
-			if wobj != null and "shop_price" in wobj and int(wobj.get("shop_price")) > 0:
-				return int(wobj.get("shop_price"))
-	return default_price
+	if item_id.begins_with("armor_"):
+		var tier: int = int(item_id.trim_prefix("armor_"))
+		var dr_pct: int = tier * 15
+		var a_price: int = 150 * tier
+		var a_name: String = "Áo Giáp Cấp %d (%d%%)" % [tier, dr_pct]
+		var a_desc: String = "Mặc trực tiếp lên người — Giảm %d%% sát thương nhận vào." % dr_pct
+		if reg != null:
+			if reg.has_method("get_armor_price"):
+				var rp: int = int(reg.call("get_armor_price", tier))
+				if rp > 0:
+					a_price = rp
+			if reg.has_method("get_armor_meta"):
+				var ameta: Variant = reg.call("get_armor_meta", tier)
+				if typeof(ameta) == TYPE_DICTIONARY:
+					var ad: Dictionary = ameta
+					if ad.has("display_name_vi") and not str(ad["display_name_vi"]).is_empty():
+						a_name = str(ad["display_name_vi"])
+					if ad.has("description_vi") and not str(ad["description_vi"]).is_empty():
+						a_desc = str(ad["description_vi"])
+		return {"id": item_id, "cat": category_label, "name": a_name, "desc": a_desc, "price": a_price}
+
+	if reg != null and reg.has_method("get_item"):
+		var obj: Variant = reg.call("get_item", item_id)
+		if obj != null:
+			var r_name: String = str(obj.get("display_name_vi")) if "display_name_vi" in obj else item_id
+			var r_desc: String = str(obj.get("description_vi")) if "description_vi" in obj else ""
+			var r_price: int = int(obj.get("shop_price")) if "shop_price" in obj else 100
+			return {"id": item_id, "cat": category_label, "name": r_name, "desc": r_desc, "price": r_price}
+
+	return {"id": item_id, "cat": category_label, "name": item_id, "desc": "", "price": 100}
 
 
 func _populate_shop_tab(peer_id: int, wallet: int) -> void:
@@ -239,9 +287,11 @@ func _populate_shop_tab(peer_id: int, wallet: int) -> void:
 	var utils: Dictionary = AutoloadBridge.get_utility_counts(get_tree(), peer_id)
 	var has_cutter: bool = bool(utils["has_glass_cutter"])
 
-	for entry: Dictionary in SHOP_CATALOG:
-		var item_id: String = str(entry["id"])
-		var price: int = _resolve_shop_price(item_id, int(entry["price"]))
+	for slot_spec: Dictionary in ORDERED_SHOP_IDS:
+		var item_id: String = str(slot_spec["id"])
+		var entry: Dictionary = _resolve_shop_entry_from_registry(item_id, str(slot_spec["cat"]))
+		var price: int = int(entry["price"])
+
 		var card: PanelContainer = PanelContainer.new()
 		card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		UIThemeBuilder.style_panel(card, UIThemeBuilder.BG_CARD, UIThemeBuilder.BORDER_MUTED, 1, 6, 10)
@@ -252,7 +302,7 @@ func _populate_shop_tab(peer_id: int, wallet: int) -> void:
 		var top_row: HBoxContainer = HBoxContainer.new()
 		var title_lbl: Label = Label.new()
 		title_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		title_lbl.text = "%s" % str(entry["name"])
+		title_lbl.text = str(entry["name"])
 		title_lbl.add_theme_font_size_override("font_size", 15)
 		title_lbl.add_theme_color_override("font_color", UIThemeBuilder.ACCENT_GOLD)
 
@@ -267,7 +317,7 @@ func _populate_shop_tab(peer_id: int, wallet: int) -> void:
 		var desc_lbl: Label = Label.new()
 		desc_lbl.text = str(entry["desc"])
 		desc_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		desc_lbl.custom_minimum_size = Vector2(360.0, 38.0)
+		desc_lbl.custom_minimum_size = Vector2(360.0, 36.0)
 		desc_lbl.add_theme_font_size_override("font_size", 12)
 		desc_lbl.add_theme_color_override("font_color", UIThemeBuilder.TEXT_SECONDARY)
 		vbox.add_child(desc_lbl)
@@ -304,6 +354,7 @@ func _populate_shop_tab(peer_id: int, wallet: int) -> void:
 
 
 func _on_buy_shop_item(item_id: String, item_name: String, price: int) -> void:
+	AutoloadBridge.play_ui_click(get_tree())
 	var peer_id: int = AutoloadBridge.get_local_peer_id(get_tree())
 	var pps: Node = AutoloadBridge.get_autoload(get_tree(), "PlayerProfileStore")
 	var wallet: int = AutoloadBridge.get_wallet_cash(get_tree(), peer_id)
@@ -324,22 +375,53 @@ func _on_buy_shop_item(item_id: String, item_name: String, price: int) -> void:
 			refresh_all_tabs()
 			return
 
-	if not spawn_to_van_tray and pps != null and pps.has_method("purchase_shop_item"):
-		if bool(pps.call("purchase_shop_item", peer_id, item_id)):
-			var local_ply2: Node = _find_local_player(peer_id)
-			if local_ply2 != null and local_ply2.has_method("refresh_from_profile"):
-				local_ply2.call("refresh_from_profile")
-			_set_feedback("✓ Đã mua %s (-$%d) vào túi trang bị!" % [item_name, price], false)
-			refresh_all_tabs()
+	if not spawn_to_van_tray:
+		var reg: Node = AutoloadBridge.get_autoload(get_tree(), "GameRegistry")
+		if reg != null and reg.has_method("get_item") and pps != null and pps.has_method("has_hotbar_free_slot"):
+			var def_obj: Variant = reg.call("get_item", item_id)
+			if def_obj != null and "occupies_hotbar" in def_obj and bool(def_obj.get("occupies_hotbar")):
+				if not bool(pps.call("has_hotbar_free_slot", peer_id)):
+					_set_feedback("Túi Hotbar đã đầy! Hãy cất/vứt bớt đồ hoặc bật 'Xuất ra Bàn Nhận Đồ'.", true)
+					return
+
+		if pps != null and pps.has_method("purchase_shop_item"):
+			if bool(pps.call("purchase_shop_item", peer_id, item_id)):
+				var local_ply2: Node = _find_local_player(peer_id)
+				if local_ply2 != null and local_ply2.has_method("refresh_from_profile"):
+					local_ply2.call("refresh_from_profile")
+				_set_feedback("✓ Đã mua %s (-$%d) vào túi trang bị!" % [item_name, price], false)
+				refresh_all_tabs()
+				return
+			_set_feedback("Không thể mua %s (kiểm tra túi đồ hoặc số dư Ví Riêng)!" % item_name, true)
 			return
 
-	# Deduct cash from personal wallet ONLY (never touches shared Quota!) and spawn on Hideout tray
+	# ChkDeliverTray enabled -> deduct wallet cash and spawn authoritatively on BOTH Host and Client!
 	if not _spend_wallet_cash(pps, peer_id, price):
 		_set_feedback("Không thể thanh toán từ Ví Riêng!", true)
 		return
 
-	var delivered_desc: String = _deliver_purchased_item(pps, peer_id, item_id)
-	_set_feedback("✓ Đã mua %s (-$%d): %s" % [item_name, price, delivered_desc], false)
+	var reg2: Node = AutoloadBridge.get_autoload(get_tree(), "GameRegistry")
+	if reg2 != null and reg2.has_method("get_weapon") and pps != null:
+		var w_def_obj: Variant = reg2.call("get_weapon", item_id)
+		if w_def_obj != null and "is_ranged" in w_def_obj and bool(w_def_obj.get("is_ranged")):
+			var msize: int = int(w_def_obj.get("mag_size"))
+			var atype: String = str(w_def_obj.get("ammo_type"))
+			if msize > 0:
+				if (
+					pps.has_method("get_magazine_ammo")
+					and pps.has_method("set_magazine_ammo")
+					and int(pps.call("get_magazine_ammo", peer_id, item_id)) <= 0
+				):
+					pps.call("set_magazine_ammo", peer_id, item_id, msize)
+				elif not atype.is_empty() and pps.has_method("add_ammo"):
+					pps.call("add_ammo", peer_id, atype, msize)
+
+	_request_synced_tray_spawn(item_id, peer_id)
+	_set_feedback(
+		"✓ Đã mua %s (-$%d): Đã xuất hàng ra Bàn Nhận Đồ cạnh máy tính (hàng hợp pháp, chất sẵn lên Xe Tải được)!"
+		% [item_name, price],
+		false
+	)
 	refresh_all_tabs()
 
 
@@ -348,16 +430,8 @@ func _spend_wallet_cash(pps: Node, peer_id: int, amount: int) -> bool:
 		return false
 	if pps.has_method("spend_wallet_cash"):
 		return bool(pps.call("spend_wallet_cash", peer_id, amount))
-	if pps.has_method("try_spend_cash"):
-		return bool(pps.call("try_spend_cash", peer_id, amount))
 	if pps.has_method("add_wallet_cash"):
 		pps.call("add_wallet_cash", peer_id, -amount)
-		return true
-	if pps.has_method("set_wallet_cash") and pps.has_method("get_wallet_cash"):
-		var cur: int = int(pps.call("get_wallet_cash", peer_id))
-		if cur < amount:
-			return false
-		pps.call("set_wallet_cash", peer_id, cur - amount)
 		return true
 	return false
 
@@ -374,59 +448,103 @@ func _deliver_purchased_item(pps: Node, peer_id: int, item_id: String) -> String
 		return "Đã mặc lên người!"
 
 	if not spawn_to_van_tray:
-		if item_id == "lockpick":
-			if pps != null and pps.has_method("add_lockpicks"):
-				pps.call("add_lockpicks", peer_id, 1)
-				return "Đã thêm vào Ô phụ trợ Kẹp khóa!"
-		elif item_id == "ziptie":
-			if pps != null and pps.has_method("add_zipties"):
-				pps.call("add_zipties", peer_id, 1)
-				return "Đã thêm vào Ô phụ trợ Dây rút!"
-		elif item_id == "glass_cutter":
-			if pps != null and pps.has_method("set_has_glass_cutter"):
-				pps.call("set_has_glass_cutter", peer_id, true)
-				return "Đã trang bị vào Ô phụ trợ vĩnh viễn!"
-			elif pps != null and pps.has_method("grant_glass_cutter"):
-				pps.call("grant_glass_cutter", peer_id)
-				return "Đã trang bị vào Ô phụ trợ vĩnh viễn!"
+		if item_id == "lockpick" and pps != null and pps.has_method("add_lockpicks"):
+			pps.call("add_lockpicks", peer_id, 1)
+			return "Đã thêm vào Ô phụ trợ Kẹp khóa!"
+		elif item_id == "ziptie" and pps != null and pps.has_method("add_zipties"):
+			pps.call("add_zipties", peer_id, 1)
+			return "Đã thêm vào Ô phụ trợ Dây rút!"
+		elif item_id == "glass_cutter" and pps != null and pps.has_method("set_has_glass_cutter"):
+			pps.call("set_has_glass_cutter", peer_id, true)
+			return "Đã trang bị vào Ô phụ trợ vĩnh viễn!"
 		elif item_id in ["ammo_pistol", "ammo_rifle", "ammo_50bmg"]:
-			var rounds: int = 12
-			if item_id == "ammo_rifle":
-				rounds = 30
-			elif item_id == "ammo_50bmg":
-				rounds = 5
-			if local_player != null and local_player.has_method("add_ammo_reserve"):
-				local_player.call("add_ammo_reserve", item_id, rounds)
-				return "Đã nạp +%d viên vào kho đạn!" % rounds
+			var rounds: int = 12 if item_id == "ammo_pistol" else (30 if item_id == "ammo_rifle" else 5)
 			if pps != null and pps.has_method("add_ammo"):
 				pps.call("add_ammo", peer_id, item_id, rounds)
 				return "Đã nạp +%d viên vào kho đạn!" % rounds
-		else:
-			if pps != null:
-				for hm: String in ["add_hotbar_item", "try_add_hotbar_item", "give_item"]:
-					if pps.has_method(hm):
-						var added: Variant = pps.call(hm, peer_id, item_id)
-						if typeof(added) != TYPE_BOOL or bool(added):
-							if local_player != null and local_player.has_method("refresh_from_profile"):
-								local_player.call("refresh_from_profile")
-							return "Đã cất vào thanh Hotbar!"
+		elif pps != null and pps.has_method("add_hotbar_item"):
+			var slot_idx: int = int(pps.call("add_hotbar_item", peer_id, item_id))
+			if slot_idx >= 0:
+				if local_player != null and local_player.has_method("refresh_from_profile"):
+					local_player.call("refresh_from_profile")
+				return "Đã cất vào thanh Hotbar!"
 
-	# Spawn physical shop item (is_stolen_loot = false, brought_before_heist = true) on Hideout tray
 	if _spawn_shop_world_item(item_id):
 		return "Đã xuất hàng ra Bàn Nhận Đồ cạnh máy tính (hàng hợp pháp, có thể xếp sẵn lên Xe Tải)!"
 	return "Đã nhận trang bị!"
 
 
-func _spawn_shop_world_item(item_id: String) -> bool:
+func _request_synced_tray_spawn(item_id: String, buyer_peer_id: int) -> bool:
+	var nm: Node = AutoloadBridge.get_autoload(get_tree(), "NetworkManager")
+	var is_online: bool = (
+		nm != null
+		and "is_online_multiplayer" in nm
+		and bool(nm.get("is_online_multiplayer"))
+		and multiplayer != null
+		and multiplayer.has_multiplayer_peer()
+	)
+	if is_online:
+		if multiplayer.is_server():
+			_host_execute_tray_spawn(item_id, buyer_peer_id, true)
+		else:
+			_rpc_request_host_tray_spawn.rpc_id(1, item_id, buyer_peer_id)
+		return true
+
+	_host_execute_tray_spawn(item_id, buyer_peer_id, false)
+	return true
+
+
+@rpc("any_peer", "call_local", "reliable")
+func _rpc_request_host_tray_spawn(item_id: String, buyer_peer_id: int) -> void:
+	if multiplayer != null and multiplayer.has_multiplayer_peer() and not multiplayer.is_server():
+		return
+	var sender_id: int = multiplayer.get_remote_sender_id() if (multiplayer != null and multiplayer.has_multiplayer_peer()) else buyer_peer_id
+	var resolved_buyer: int = sender_id if sender_id > 0 else buyer_peer_id
+	_host_execute_tray_spawn(item_id, resolved_buyer, true)
+
+
+func _host_execute_tray_spawn(item_id: String, buyer_peer_id: int, broadcast_rpc: bool) -> void:
+	_tray_spawn_seq += 1
+	var det_name: String = "ShopTrayItem_%d_%d" % [buyer_peer_id, _tray_spawn_seq]
+	var base_pos: Vector3 = Vector3(-9.8, 1.15, -7.6)
+	if delivery_spawn_node != null and is_instance_valid(delivery_spawn_node):
+		base_pos = delivery_spawn_node.global_position
+	var col_idx: int = (_tray_spawn_seq - 1) % 3
+	var row_idx: int = ((_tray_spawn_seq - 1) / 3) % 3
+	var spawn_pos: Vector3 = base_pos + Vector3(
+		float(col_idx - 1) * 0.28,
+		0.18 + float(row_idx) * 0.14,
+		float(_tray_spawn_seq % 2) * 0.22 - 0.11
+	)
+	if broadcast_rpc and multiplayer != null and multiplayer.has_multiplayer_peer():
+		_rpc_spawn_tray_item_deterministic.rpc(det_name, item_id, spawn_pos)
+	else:
+		_spawn_tray_item_local_deterministic(det_name, item_id, spawn_pos)
+
+
+@rpc("authority", "call_local", "reliable")
+func _rpc_spawn_tray_item_deterministic(det_name: String, item_id: String, world_pos: Vector3) -> void:
+	_spawn_tray_item_local_deterministic(det_name, item_id, world_pos)
+
+
+func _spawn_tray_item_local_deterministic(det_name: String, item_id: String, world_pos: Vector3) -> bool:
 	var path: String = "res://entities/items/world_item_3d.tscn"
 	if not ResourceLoader.exists(path):
 		return false
 	var ps: PackedScene = load(path) as PackedScene
 	if ps == null:
 		return false
+	var parent_scene: Node = get_parent()
+	if parent_scene == null:
+		parent_scene = get_tree().current_scene if get_tree().current_scene != null else get_tree().root
+	if parent_scene.get_node_or_null(det_name) != null:
+		return true
+
 	var inst: Node3D = ps.instantiate() as Node3D
 	if inst == null:
 		return false
+	inst.name = det_name
+	inst.set_multiplayer_authority(1)
 	if inst.has_method("setup_from_item_id"):
 		inst.call("setup_from_item_id", item_id, true, 0)
 	else:
@@ -434,17 +552,13 @@ func _spawn_shop_world_item(item_id: String) -> bool:
 		inst.set("is_stolen_loot", false)
 		inst.set("brought_before_heist", true)
 
-	var parent_scene: Node = get_tree().current_scene
-	if parent_scene == null:
-		parent_scene = get_tree().root
-	parent_scene.add_child(inst)
-
-	if delivery_spawn_node != null and is_instance_valid(delivery_spawn_node):
-		var jitter: Vector3 = Vector3(randf_range(-0.35, 0.35), 0.25, randf_range(-0.25, 0.25))
-		inst.global_position = delivery_spawn_node.global_position + jitter
-	else:
-		inst.global_position = Vector3(-2.5, 1.2, -1.5)
+	parent_scene.add_child(inst, true)
+	inst.global_position = world_pos
 	return true
+
+
+func _spawn_shop_world_item(item_id: String) -> bool:
+	return _request_synced_tray_spawn(item_id, AutoloadBridge.get_local_peer_id(get_tree()))
 
 
 func _populate_skills_tab(peer_id: int, wallet: int) -> void:
@@ -452,13 +566,17 @@ func _populate_skills_tab(peer_id: int, wallet: int) -> void:
 		child.queue_free()
 
 	var pps: Node = AutoloadBridge.get_autoload(get_tree(), "PlayerProfileStore")
+	var reg: Node = AutoloadBridge.get_autoload(get_tree(), "GameRegistry")
 
 	for sdef: Dictionary in SKILL_DEFS:
 		var skey: String = str(sdef["key"])
 		var max_lv: int = int(sdef["max_lv"])
+		if reg != null and reg.has_method("get_skill_max_level"):
+			var rmax: int = int(reg.call("get_skill_max_level", skey))
+			if rmax > 0:
+				max_lv = rmax
 		var cur_lv: int = clampi(AutoloadBridge.get_skill_level(get_tree(), peer_id, skey), 0, max_lv)
 		var up_cost: int = int(sdef["base_cost"]) + cur_lv * int(sdef["step_cost"])
-		var reg: Node = AutoloadBridge.get_autoload(get_tree(), "GameRegistry")
 		if reg != null and reg.has_method("get_skill_upgrade_cost"):
 			var reg_cost: int = int(reg.call("get_skill_upgrade_cost", skey, cur_lv))
 			if reg_cost > 0:
@@ -517,6 +635,7 @@ func _populate_skills_tab(peer_id: int, wallet: int) -> void:
 
 
 func _on_upgrade_skill(skill_key: String, skill_name: String, next_lv: int, cost: int) -> void:
+	AutoloadBridge.play_ui_click(get_tree())
 	var peer_id: int = AutoloadBridge.get_local_peer_id(get_tree())
 	var pps: Node = AutoloadBridge.get_autoload(get_tree(), "PlayerProfileStore")
 	if pps == null:
@@ -524,9 +643,7 @@ func _on_upgrade_skill(skill_key: String, skill_name: String, next_lv: int, cost
 
 	var upgraded: bool = false
 	if pps.has_method("purchase_skill_upgrade"):
-		upgraded = bool(pps.call("purchase_skill_upgrade", peer_id, skey_or_id(skill_key)))
-	elif pps.has_method("try_upgrade_skill"):
-		upgraded = bool(pps.call("try_upgrade_skill", peer_id, skill_key))
+		upgraded = bool(pps.call("purchase_skill_upgrade", peer_id, skill_key))
 	else:
 		if not _spend_wallet_cash(pps, peer_id, cost):
 			_set_feedback("Ví riêng không đủ $%d để nâng %s!" % [cost, skill_name], true)
@@ -574,7 +691,7 @@ func _populate_maps_tab(peer_id: int, wallet: int) -> void:
 			"id": "mansion_district",
 			"scene": "res://maps/extra_maps/mansion_district_map.tscn",
 			"title": "MAP 2: KHU BIỆT THỰ CAO CẤP (Đạt Mốc Quota 1 + Góp $800)",
-			"desc": "Khu dinh thự thượng lưu tuần tra dày đặc bảo vệ có vũ trang & Camera chồng chéo, nhiều Gara xe sang để trộm, Két sắt nặng, Ví Crypto và cất giấu Hồ Sơ Mật #2 & #3.",
+			"desc": "Khu dinh thự thượng lưu (~$8,500 chiến lợi phẩm) tuần tra dày đặc bảo vệ có vũ trang & Camera chồng chéo, 3 Gara xe sang để trộm, Két sắt nặng, Ví Crypto và cất giấu Hồ Sơ Mật #2 & #3.",
 			"type": "quota_cash",
 			"cost": 800,
 		},
@@ -582,7 +699,7 @@ func _populate_maps_tab(peer_id: int, wallet: int) -> void:
 			"id": "secret_vault",
 			"scene": "res://maps/extra_maps/secret_vault_map.tscn",
 			"title": "MAP ĐẶC BIỆT: KHO BẠC NGẦM BÍ MẬT (Thu thập đủ 3/3 Hồ Sơ Mật)",
-			"desc": "Không thể mua bằng tiền! Chỉ mở khóa khi cả đội thu thập đủ cả 3 Hồ Sơ Mật (#1, #2, #3). Hầm ngầm chứa đầy Tượng Vàng ròng, Két Sắt Đại Gia, Ví Crypto cấp cao và lưới laser SWAT tinh nhuệ!",
+			"desc": "Không thể mua bằng tiền! Chỉ mở khóa khi cả đội thu thập đủ cả 3 Hồ Sơ Mật (#1, #2, #3). Hầm ngầm (~$12,000 chiến lợi phẩm) chứa 8 Tượng Vàng ròng, 6 Két Sắt Đại Gia, 6 Ví Crypto và lưới SWAT tinh nhuệ!",
 			"type": "clues_only",
 			"cost": 0,
 		},
@@ -691,26 +808,13 @@ func _has_clue(gs: Node, clue_id: String) -> bool:
 		return false
 	if gs.has_method("has_collected_clue"):
 		return bool(gs.call("has_collected_clue", clue_id))
-	if gs.has_method("has_clue"):
-		return bool(gs.call("has_clue", clue_id))
-	for prop: String in ["collected_clues", "clues_collected"]:
-		if prop in gs:
-			var raw: Variant = gs.get(prop)
-			if typeof(raw) == TYPE_ARRAY:
-				return (raw as Array).has(clue_id)
-			if typeof(raw) == TYPE_DICTIONARY:
-				return bool((raw as Dictionary).get(clue_id, false))
 	return false
-
-
-func skey_or_id(skill_key: String) -> String:
-	return skill_key
 
 
 func _get_completed_milestones(gs: Node) -> int:
 	if gs == null:
 		return 0
-	for prop: String in ["highest_quota_milestone_reached", "completed_quota_milestones", "quota_milestones_cleared", "current_cycle_index"]:
+	for prop: String in ["highest_quota_milestone_reached", "completed_quota_milestones", "current_cycle_index"]:
 		if prop in gs:
 			return int(gs.get(prop))
 	return 0
@@ -721,28 +825,21 @@ func _get_map_contributed_cash(gs: Node, map_id: String) -> int:
 		return 0
 	if gs.has_method("get_map_unlock_progress"):
 		return int(gs.call("get_map_unlock_progress", map_id))
-	if gs.has_method("get_map_unlock_contribution"):
-		return int(gs.call("get_map_unlock_contribution", map_id))
-	for prop: String in ["map_unlock_contributions", "map_contributions"]:
-		if prop in gs and typeof(gs.get(prop)) == TYPE_DICTIONARY:
-			var d: Dictionary = gs.get(prop)
-			return int(d.get(map_id, 0))
 	return 0
 
 
 func _check_map_unlocked(gs: Node, map_id: String, map_type: String, clue_cnt: int) -> bool:
 	if map_id == "suburb_01":
 		return true
-	if gs != null:
-		for m: String in ["is_map_unlocked", "has_unlocked_map"]:
-			if gs.has_method(m):
-				return bool(gs.call(m, map_id))
+	if gs != null and gs.has_method("is_map_unlocked"):
+		return bool(gs.call("is_map_unlocked", map_id))
 	if map_type == "clues_only":
 		return clue_cnt >= 3
 	return false
 
 
 func _on_contribute_map(map_id: String, amount: int) -> void:
+	AutoloadBridge.play_ui_click(get_tree())
 	var gs: Node = AutoloadBridge.get_autoload(get_tree(), "GameSession")
 	var peer_id: int = AutoloadBridge.get_local_peer_id(get_tree())
 	if gs == null or amount <= 0:
@@ -760,6 +857,7 @@ func _on_contribute_map(map_id: String, amount: int) -> void:
 
 
 func _on_launch_heist_map(map_id: String, scene_path: String) -> void:
+	AutoloadBridge.play_ui_click(get_tree())
 	if not AutoloadBridge.is_host_authority(get_tree()):
 		_set_feedback("Chỉ Chủ Phòng (Host) mới có thể phát lệnh khởi hành!", true)
 		return

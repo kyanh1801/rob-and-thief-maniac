@@ -8,6 +8,42 @@ static func get_autoload(tree: SceneTree, node_name: String) -> Node:
 	return tree.root.get_node_or_null(node_name)
 
 
+static func play_ui_click(tree: SceneTree, vol_db: float = -4.0) -> void:
+	var sfx: Node = get_autoload(tree, "SfxManager")
+	if sfx != null and sfx.has_method("play_ui"):
+		sfx.call("play_ui", "ui_click", vol_db)
+
+
+static var _is_quitting: bool = false
+
+
+static func safe_quit_game(tree: SceneTree) -> void:
+	if tree == null or _is_quitting:
+		return
+	_is_quitting = true
+	var vrb: Node = get_autoload(tree, "VoiceRadioBus")
+	if vrb != null and vrb.has_method("safe_shutdown_audio"):
+		vrb.call("safe_shutdown_audio")
+	var sfx: Node = get_autoload(tree, "SfxManager")
+	if sfx != null and sfx.has_method("safe_shutdown_sfx"):
+		sfx.call("safe_shutdown_sfx")
+	var nm: Node = get_autoload(tree, "NetworkManager")
+	if nm != null and nm.has_method("disconnect_network"):
+		nm.call("disconnect_network")
+	# Drain 2 process frames so Windows WASAPI finishes any active mix callback cleanly before C++ teardown
+	await tree.process_frame
+	await tree.process_frame
+	tree.quit(0)
+
+
+static func set_world_labels_visible(tree: SceneTree, vis: bool) -> void:
+	if tree == null:
+		return
+	for node: Node in tree.get_nodes_in_group("world_label_3d"):
+		if node is Node3D:
+			(node as Node3D).visible = vis
+
+
 static func get_local_peer_id(tree: SceneTree) -> int:
 	var nm: Node = get_autoload(tree, "NetworkManager")
 	if nm != null and nm.has_method("get_local_peer_id"):

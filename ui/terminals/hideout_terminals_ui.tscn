@@ -22,7 +22,7 @@ anchor_right = 1.0
 anchor_bottom = 1.0
 grow_horizontal = 2
 grow_vertical = 2
-color = Color(0.01, 0.02, 0.04, 0.68)
+color = Color(0.01, 0.02, 0.05, 0.92)
 
 [node name="CenterContainer" type="CenterContainer" parent="RootControl"]
 layout_mode = 1
@@ -33,7 +33,7 @@ grow_horizontal = 2
 grow_vertical = 2
 
 [node name="WindowCard" type="PanelContainer" parent="RootControl/CenterContainer"]
-custom_minimum_size = Vector2(1020, 620)
+custom_minimum_size = Vector2(1060, 640)
 layout_mode = 2
 
 [node name="MainVBox" type="VBoxContainer" parent="RootControl/CenterContainer/WindowCard"]
@@ -48,14 +48,14 @@ theme_override_constants/separation = 14
 layout_mode = 2
 size_flags_horizontal = 3
 theme_override_colors/font_color = Color(1, 0.85, 0.25, 1)
-theme_override_font_sizes/font_size = 22
+theme_override_font_sizes/font_size = 21
 text = "🖥 HỆ THỐNG ĐIỀU HÀNH CĂN CỨ (HIDEOUT TERMINAL)"
 
 [node name="WalletHeaderLabel" type="Label" parent="RootControl/CenterContainer/WindowCard/MainVBox/HeaderRow"]
 layout_mode = 2
 theme_override_colors/font_color = Color(0.32, 0.94, 0.56, 1)
 theme_override_font_sizes/font_size = 16
-text = "💰 Ví Riêng: $0  |  Hoa Hồng: 20%"
+text = "💰 Ví Riêng: $60  |  Hoa Hồng: 20%"
 
 [node name="BtnClose" type="Button" parent="RootControl/CenterContainer/WindowCard/MainVBox/HeaderRow"]
 custom_minimum_size = Vector2(115, 36)
@@ -105,13 +105,15 @@ theme_override_constants/separation = 14
 layout_mode = 2
 size_flags_horizontal = 3
 theme_override_colors/font_color = Color(0.8, 0.86, 0.96, 1)
-theme_override_font_sizes/font_size = 13
-text = "Lưu ý: Mua trang bị chỉ trừ Ví Riêng (không giảm Quota chung). Vũ khí bền vĩnh viễn, không thể đem bán vào Khu Bán Đồ."
+theme_override_font_sizes/font_size = 12
+text = "Mua trang bị chỉ trừ Ví Riêng (không giảm Quota chung). Vũ khí bền vĩnh viễn, không thể bán vào Khu Bán Đồ."
+autowrap_mode = 3
 
-[node name="ChkDeliverTray" type="CheckBox" parent="RootControl/CenterContainer/WindowCard/MainVBox/ContentStack/ShopView/ShopTopBar"]
+[node name="ChkDeliverTray" type="Button" parent="RootControl/CenterContainer/WindowCard/MainVBox/ContentStack/ShopView/ShopTopBar"]
+custom_minimum_size = Vector2(360, 34)
 layout_mode = 2
-theme_override_font_sizes/font_size = 13
-text = "Xuất ra Bàn Nhận Đồ (để chất sẵn lên Xe Tải)"
+toggle_mode = true
+text = "☐ Xuất ra Bàn Nhận Đồ (để chất sẵn lên Xe Tải)"
 
 [node name="ShopScroll" type="ScrollContainer" parent="RootControl/CenterContainer/WindowCard/MainVBox/ContentStack/ShopView"]
 layout_mode = 2

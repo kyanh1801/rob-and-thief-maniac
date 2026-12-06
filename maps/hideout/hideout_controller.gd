@@ -3,13 +3,13 @@ extends Node3D
 
 ## Daytime Hideout Map Controller (Map 0).
 ## Completely separate daytime indoor/garage facility with TeamVan3D, SellZoneLever3D,
-## Shop Computer Terminal, 8-Skill Upgrade Board, and Map Selection / Unlock Board.
+## spaced Shop/Skill/Map Terminals (0 label overlap), and live Co-op multi-player spawning.
 
 const SPAWN_POSITIONS: Array[Vector3] = [
-	Vector3(-1.5, 0.2, 5.5),
-	Vector3(0.5, 0.2, 5.5),
-	Vector3(2.5, 0.2, 5.5),
-	Vector3(0.5, 0.2, 7.2),
+	Vector3(-2.0, 0.2, 5.5),
+	Vector3(0.0, 0.2, 5.5),
+	Vector3(2.0, 0.2, 5.5),
+	Vector3(0.0, 0.2, 7.4),
 ]
 
 @onready var team_van: TeamVan3D = $TeamVan3D as TeamVan3D
@@ -34,13 +34,22 @@ func _ready() -> void:
 	MapSessionSpawner.spawn_players_if_live_session(self, SPAWN_POSITIONS)
 
 	var nm: Node = AutoloadBridge.get_autoload(get_tree(), "NetworkManager")
-	if nm != null and nm.has_signal("peer_list_changed"):
-		var cb: Callable = Callable(self, "_on_peers_changed")
-		if not nm.is_connected("peer_list_changed", cb):
-			nm.connect("peer_list_changed", cb)
+	if nm != null:
+		if nm.has_signal("peer_list_changed"):
+			var cb: Callable = Callable(self, "_on_peers_changed")
+			if not nm.is_connected("peer_list_changed", cb):
+				nm.connect("peer_list_changed", cb)
+		if nm.has_signal("player_info_updated"):
+			var icb: Callable = Callable(self, "_on_player_info_updated")
+			if not nm.is_connected("player_info_updated", icb):
+				nm.connect("player_info_updated", icb)
 
 
 func _on_peers_changed(_peers: Array) -> void:
+	MapSessionSpawner.spawn_players_if_live_session(self, SPAWN_POSITIONS)
+
+
+func _on_player_info_updated(_peer_id: int, _info: Dictionary) -> void:
 	MapSessionSpawner.spawn_players_if_live_session(self, SPAWN_POSITIONS)
 
 
@@ -87,77 +96,69 @@ func _build_hideout_architecture() -> void:
 	arch_root.name = "HideoutArchitecture"
 	add_child(arch_root)
 
-	var floor_mat: StandardMaterial3D = MapArchBuilder.make_flat_mat(Color(0.26, 0.28, 0.31), 0.88, 0.05)
-	var wall_mat: StandardMaterial3D = MapArchBuilder.make_flat_mat(Color(0.46, 0.34, 0.28), 0.90, 0.02)
+	var floor_mat: StandardMaterial3D = MapArchBuilder.make_flat_mat(Color(0.24, 0.26, 0.30), 0.90, 0.04)
+	var wall_mat: StandardMaterial3D = MapArchBuilder.make_flat_mat(Color(0.44, 0.33, 0.27), 0.90, 0.02)
 	var beam_mat: StandardMaterial3D = MapArchBuilder.make_flat_mat(Color(0.18, 0.20, 0.24), 0.65, 0.55)
-	var bay_stripe_mat: StandardMaterial3D = MapArchBuilder.make_flat_mat(Color(0.22, 0.55, 0.82), 0.70, 0.20)
-	var table_mat: StandardMaterial3D = MapArchBuilder.make_flat_mat(Color(0.32, 0.24, 0.18), 0.82, 0.08)
+	var bay_stripe_mat: StandardMaterial3D = MapArchBuilder.make_flat_mat(Color(0.20, 0.48, 0.72), 0.78, 0.15)
+	var table_mat: StandardMaterial3D = MapArchBuilder.make_flat_mat(Color(0.32, 0.24, 0.18), 0.85, 0.06)
 
-	# Solid concrete floor (top surface flush at y = 0.0 so SellZoneLever3D and TeamVan3D sit cleanly)
-	MapArchBuilder.add_static_box(arch_root, "MainFloor", Vector3(0.0, -0.25, 0.0), Vector3(26.0, 0.5, 22.0), floor_mat)
+	MapArchBuilder.add_static_box(arch_root, "MainFloor", Vector3(0.0, -0.25, 0.0), Vector3(28.0, 0.5, 22.0), floor_mat)
 
-	# Warehouse Perimeter Walls (26m x 22m, height 6m)
-	MapArchBuilder.add_static_box(arch_root, "NorthWall", Vector3(0.0, 3.0, -11.0), Vector3(26.0, 6.0, 0.5), wall_mat)
-	MapArchBuilder.add_static_box(arch_root, "SouthWall", Vector3(0.0, 3.0, 11.0), Vector3(26.0, 6.0, 0.5), wall_mat)
-	MapArchBuilder.add_static_box(arch_root, "WestWall", Vector3(-13.0, 3.0, 0.0), Vector3(0.5, 6.0, 22.0), wall_mat)
-	# East wall with sunny Garage Bay shutter opening
+	MapArchBuilder.add_static_box(arch_root, "NorthWall", Vector3(0.0, 3.0, -11.0), Vector3(28.0, 6.0, 0.5), wall_mat)
+	MapArchBuilder.add_static_box(arch_root, "SouthWall", Vector3(0.0, 3.0, 11.0), Vector3(28.0, 6.0, 0.5), wall_mat)
+	MapArchBuilder.add_static_box(arch_root, "WestWall", Vector3(-14.0, 3.0, 0.0), Vector3(0.5, 6.0, 22.0), wall_mat)
 	MapArchBuilder.add_wall_with_doorway_z(
-		arch_root, "EastGarageWall", Vector3(13.0, 0.0, 0.0), 22.0, 6.0, 0.5, -2.5, 6.0, 4.2, wall_mat
+		arch_root, "EastGarageWall", Vector3(14.0, 0.0, 0.0), 22.0, 6.0, 0.5, -1.5, 6.0, 4.2, wall_mat
 	)
 
-	# Sunlit Courtyard Apron outside Garage Bay
-	var yard_mat: StandardMaterial3D = MapArchBuilder.make_flat_mat(Color(0.36, 0.39, 0.42), 0.90, 0.02)
-	MapArchBuilder.add_static_box(arch_root, "SunnyCourtyard", Vector3(18.0, -0.25, -2.5), Vector3(10.0, 0.5, 12.0), yard_mat)
-	MapArchBuilder.add_static_box(arch_root, "CourtyardFenceN", Vector3(18.0, 1.2, -8.5), Vector3(10.0, 2.4, 0.4), beam_mat)
-	MapArchBuilder.add_static_box(arch_root, "CourtyardFenceS", Vector3(18.0, 1.2, 3.5), Vector3(10.0, 2.4, 0.4), beam_mat)
-	MapArchBuilder.add_static_box(arch_root, "CourtyardGateE", Vector3(23.0, 1.2, -2.5), Vector3(0.4, 2.4, 12.0), beam_mat)
+	var yard_mat: StandardMaterial3D = MapArchBuilder.make_flat_mat(Color(0.34, 0.37, 0.40), 0.90, 0.02)
+	MapArchBuilder.add_static_box(arch_root, "SunnyCourtyard", Vector3(19.0, -0.25, -1.5), Vector3(10.0, 0.5, 12.0), yard_mat)
+	MapArchBuilder.add_static_box(arch_root, "CourtyardFenceN", Vector3(19.0, 1.2, -7.5), Vector3(10.0, 2.4, 0.4), beam_mat)
+	MapArchBuilder.add_static_box(arch_root, "CourtyardFenceS", Vector3(19.0, 1.2, 4.5), Vector3(10.0, 2.4, 0.4), beam_mat)
+	MapArchBuilder.add_static_box(arch_root, "CourtyardGateE", Vector3(24.0, 1.2, -1.5), Vector3(0.4, 2.4, 12.0), beam_mat)
 
-	# Roof with open sunny skylight in the center so warm daylight pours in!
-	MapArchBuilder.add_static_box(arch_root, "RoofNorth", Vector3(0.0, 6.1, -8.0), Vector3(26.4, 0.35, 6.5), beam_mat)
-	MapArchBuilder.add_static_box(arch_root, "RoofSouth", Vector3(0.0, 6.1, 8.0), Vector3(26.4, 0.35, 6.5), beam_mat)
-	MapArchBuilder.add_static_box(arch_root, "RoofBeamA", Vector3(-5.0, 5.85, 0.0), Vector3(0.45, 0.35, 22.0), beam_mat)
-	MapArchBuilder.add_static_box(arch_root, "RoofBeamB", Vector3(5.0, 5.85, 0.0), Vector3(0.45, 0.35, 22.0), beam_mat)
+	MapArchBuilder.add_static_box(arch_root, "RoofNorth", Vector3(0.0, 6.1, -8.0), Vector3(28.4, 0.35, 6.5), beam_mat)
+	MapArchBuilder.add_static_box(arch_root, "RoofSouth", Vector3(0.0, 6.1, 8.0), Vector3(28.4, 0.35, 6.5), beam_mat)
+	MapArchBuilder.add_static_box(arch_root, "RoofBeamA", Vector3(-6.0, 5.85, 0.0), Vector3(0.45, 0.35, 22.0), beam_mat)
+	MapArchBuilder.add_static_box(arch_root, "RoofBeamB", Vector3(6.0, 5.85, 0.0), Vector3(0.45, 0.35, 22.0), beam_mat)
 
-	# Garage Bay Floor Markings under TeamVan3D
-	MapArchBuilder.add_static_box(arch_root, "GarageBayOutline", Vector3(6.8, 0.015, -2.5), Vector3(4.2, 0.03, 7.2), bay_stripe_mat, false)
+	MapArchBuilder.add_static_box(arch_root, "GarageBayOutline", Vector3(7.6, 0.015, -1.5), Vector3(4.2, 0.03, 7.2), bay_stripe_mat, false)
 
-	# Shop Delivery Tray Table next to Shop Terminal
-	MapArchBuilder.add_static_box(arch_root, "ShopDeliveryTable", Vector3(-6.4, 0.45, -7.8), Vector3(1.8, 0.9, 1.1), table_mat, true)
+	# Shop Delivery Tray Table cleanly separated at x = -9.8 so zero labels collide!
+	MapArchBuilder.add_static_box(arch_root, "ShopDeliveryTable", Vector3(-9.8, 0.45, -7.6), Vector3(1.8, 0.9, 1.1), table_mat, true)
 	MapArchBuilder.add_label_3d(
 		arch_root,
 		"DeliverySign",
-		Vector3(-6.4, 1.55, -7.8),
-		"📦 BÀN NHẬN TRANG BỊ SHOP\n(Mang ra Xe Tải chất sẵn trước phi vụ)",
+		Vector3(-9.8, 1.65, -7.6),
+		"📦 BÀN NHẬN ĐỒ SHOP",
 		Color(0.45, 0.92, 1.0),
-		0.0068,
-		32
+		0.0065,
+		30
 	)
 
-	# Floating Vietnamese Signage for Sell Zone & Garage Van
 	MapArchBuilder.add_label_3d(
 		arch_root,
 		"SellZoneSign",
-		Vector3(-6.8, 3.1, -1.0),
-		"💰 KHU BÁN ĐỒ ĂN TRỘM + CẦN GẠT\nNém đồ trộm vào ô vàng -> Gạt cần nhận 100% Quota + 20%..40% Ví riêng!",
+		Vector3(-7.4, 3.2, 0.5),
+		"💰 KHU BÁN ĐỒ ĂN TRỘM + CẦN GẠT\n(100% Quota + 20%..40% Ví riêng)",
 		Color(1.0, 0.85, 0.22),
-		0.0078,
-		36
+		0.0072,
+		34
 	)
 	MapArchBuilder.add_label_3d(
 		arch_root,
 		"GarageVanSign",
-		Vector3(6.8, 3.4, -2.5),
-		"🚐 GARA XE TẢI ĐỘI (TEAM VAN)\nChất sẵn vũ khí/Medkit trước khi đi — Không bị mất nếu thất bại!",
+		Vector3(7.6, 3.5, -1.5),
+		"🚐 GARA XE TẢI ĐỘI (TEAM VAN)\nChất sẵn đồ hợp pháp trước phi vụ!",
 		Color(0.35, 0.95, 0.58),
-		0.0078,
-		36
+		0.0072,
+		34
 	)
 
-	# Warm indoor workshop OmniLights
-	for lp: Vector3 in [Vector3(-6.5, 4.6, -2.0), Vector3(0.0, 4.8, -7.5), Vector3(6.8, 4.6, -2.5)]:
+	for lp: Vector3 in [Vector3(-6.5, 4.6, -2.0), Vector3(0.0, 4.8, -7.5), Vector3(7.6, 4.6, -1.5)]:
 		var light: OmniLight3D = OmniLight3D.new()
 		light.position = lp
-		light.light_color = Color(1.0, 0.92, 0.76)
-		light.light_energy = 1.35
-		light.omni_range = 16.0
+		light.light_color = Color(1.0, 0.92, 0.78)
+		light.light_energy = 1.05
+		light.omni_range = 15.0
 		arch_root.add_child(light)
