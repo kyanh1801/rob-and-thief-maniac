@@ -22,6 +22,7 @@ signal player_damaged_directional(final_dmg: float, current_hp: float, max_hp: f
 signal low_hp_heartbeat_pulsed(current_hp: float, max_hp: float)
 signal light_item_carried(item: Node3D)
 signal light_item_pocketed(item_id: String, slot_idx: int)
+signal hiding_state_changed(is_hidden: bool, spot_pos: Vector3, spot_label: String)
 signal player_downed(peer_id: int)
 signal player_revived(peer_id: int)
 signal player_jailed(peer_id: int, jail_pos: Vector3)
@@ -76,6 +77,7 @@ const LOW_HP_HEARTBEAT_INTERVAL: float = 0.95
 @export var selected_slot: int = 0
 @export var is_crouching: bool = false
 @export var is_sprinting: bool = false
+@export var is_hidden_in_spot: bool = false
 
 var current_hp: float = 100.0
 var max_stamina: float = 100.0
@@ -86,6 +88,8 @@ var is_carrying_heavy: bool = false
 var is_carrying_light: bool = false
 var is_jailed: bool = false
 var is_ragdolled: bool = false
+var active_hiding_spot_pos: Vector3 = Vector3.ZERO
+var active_hiding_spot_label: String = ""
 
 var hotbar_items: Array[String] = ["", "", "", "", ""]
 var _slot_item_metadata: Dictionary = {}
@@ -130,6 +134,8 @@ var _damage_punch_pitch: float = 0.0
 var _damage_punch_roll: float = 0.0
 var _low_hp_sway_accum: float = 0.0
 var _low_hp_heartbeat_timer: float = 0.0
+var _pre_hide_exit_pos: Vector3 = Vector3.INF
+var _hide_move_release_grace: float = 0.0
 
 static var _drop_seq_counter: int = 0
 
@@ -230,6 +236,15 @@ func _unhandled_input(event: InputEvent) -> void:
 		try_toggle_camera()
 	elif event.is_action_pressed("interact"):
 		try_interact()
+	elif is_hidden_in_spot and event.is_action_pressed("jump"):
+		exit_hiding_spot()
+	elif is_hidden_in_spot and (
+		event.is_action_pressed("move_forward")
+		or event.is_action_pressed("move_back")
+		or event.is_action_pressed("move_left")
+		or event.is_action_pressed("move_right")
+	):
+		exit_hiding_spot()
 	elif InputMap.has_action("pocket_item") and event.is_action_pressed("pocket_item"):
 		try_pocket_carried_light_item()
 	elif event.is_action_pressed("drop_throw"):
@@ -259,7 +274,12 @@ func _physics_process(delta: float) -> void:
 		return
 
 	if not is_local_player_authority():
-		_apply_capsule_dimensions(is_crouching or state == State.DOWNED_CRAWLING)
+		_apply_capsule_dimensions(is_crouching or is_hidden_in_spot or state == State.DOWNED_CRAWLING)
+		_sync_collision_for_state()
+		if visual_root_3p != null:
+			visual_root_3p.visible = not is_hidden_in_spot
+		if carried_light_item != null and is_instance_valid(carried_light_item):
+			carried_light_item.visible = not is_hidden_in_spot
 		if head_pivot != null:
 			head_pivot.rotation.x = head_pitch
 
@@ -316,6 +336,29 @@ func _physics_move_local(delta: float) -> void:
 		crouch_input = Input.is_action_pressed("crouch")
 		sprint_input = Input.is_action_pressed("sprint")
 		jump_input = Input.is_action_just_pressed("jump")
+
+	if is_hidden_in_spot:
+		var wants_jump_exit: bool = (not _is_ui_blocking_gameplay_input()) and (jump_input or Input.is_action_pressed("jump"))
+		if _hide_move_release_grace > 0.0:
+			if input_vec.length_squared() <= 0.04:
+				_hide_move_release_grace = 0.0
+			else:
+				_hide_move_release_grace = maxf(0.0, _hide_move_release_grace - delta)
+		if wants_jump_exit or (_hide_move_release_grace <= 0.0 and input_vec.length_squared() > 0.04):
+			exit_hiding_spot()
+		else:
+			velocity = Vector3.ZERO
+			is_sprinting = false
+			is_crouching = true
+			_apply_capsule_dimensions(true)
+			var anchor_target: Vector3 = Vector3(active_hiding_spot_pos.x, active_hiding_spot_pos.y + 0.02, active_hiding_spot_pos.z)
+			if is_inside_tree():
+				global_position = global_position.lerp(anchor_target, minf(1.0, delta * 18.0))
+			else:
+				position = position.lerp(anchor_target, minf(1.0, delta * 18.0))
+			_update_head_height(delta)
+			_update_viewmodel_walk_bob(delta, false)
+			return
 
 	var wish_dir: Vector3 = (transform.basis * Vector3(input_vec.x, 0.0, input_vec.y)).normalized()
 
@@ -492,7 +535,7 @@ func _update_head_height(delta: float) -> void:
 		target_y = 0.88
 	elif state == State.DOWNED_CRAWLING:
 		target_y = 0.48
-	elif is_crouching:
+	elif is_crouching or is_hidden_in_spot:
 		target_y = 0.88
 	head_pivot.position.y = lerpf(head_pivot.position.y, target_y, minf(1.0, delta * 14.0))
 
@@ -684,7 +727,183 @@ func can_sprint_while_carrying() -> bool:
 
 
 func can_use_weapons() -> bool:
-	return state == State.NORMAL
+	return state == State.NORMAL and not is_hidden_in_spot
+
+
+## Wave 4: Live Player Hiding in Bushes & Closets + Public Sidewalk Innocence Check
+
+func is_hidden() -> bool:
+	return is_hidden_in_spot
+
+
+func enter_hiding_spot(spot_world_pos: Vector3, spot_label: String = "") -> bool:
+	if state in [State.CARRYING_HEAVY, State.DOWNED_CRAWLING, State.CUFFED_JAILED, State.DRIVING_CAR]:
+		return false
+
+	var cur_pos: Vector3 = global_position if is_inside_tree() else position
+	var flat_delta: Vector3 = Vector3(cur_pos.x - spot_world_pos.x, 0.0, cur_pos.z - spot_world_pos.z)
+	var flat_dist: float = flat_delta.length()
+	if flat_dist > 0.12 and flat_dist <= 2.8:
+		_pre_hide_exit_pos = spot_world_pos + flat_delta.normalized() * clampf(flat_dist, 0.78, 1.25)
+		_pre_hide_exit_pos.y = cur_pos.y
+	else:
+		var b_ref: Basis = global_transform.basis if is_inside_tree() else transform.basis
+		var out_dir: Vector3 = Vector3(-b_ref.z.x, 0.0, -b_ref.z.z)
+		if out_dir.length_squared() < 0.001:
+			out_dir = Vector3.BACK
+		_pre_hide_exit_pos = spot_world_pos + out_dir.normalized() * 0.82
+		_pre_hide_exit_pos.y = spot_world_pos.y
+
+	var cur_mv: Vector2 = Vector2.ZERO
+	if not _is_ui_blocking_gameplay_input():
+		cur_mv = Input.get_vector("move_left", "move_right", "move_forward", "move_back")
+	_hide_move_release_grace = 0.25 if cur_mv.length_squared() > 0.04 else 0.0
+
+	_apply_hiding_state_local(true, spot_world_pos, spot_label, Vector3.INF)
+	if ModelLoaderHelper.is_online_multiplayer(self) and is_inside_tree():
+		_rpc_sync_hiding_state.rpc(true, spot_world_pos, spot_label, _pre_hide_exit_pos)
+	return true
+
+
+func exit_hiding_spot() -> void:
+	if not is_hidden_in_spot:
+		return
+
+	var base_spot: Vector3 = active_hiding_spot_pos
+	var exit_pos: Vector3 = base_spot
+	if _pre_hide_exit_pos != Vector3.INF and _pre_hide_exit_pos.is_finite():
+		exit_pos = _pre_hide_exit_pos
+	else:
+		var b_ref: Basis = global_transform.basis if is_inside_tree() else transform.basis
+		var fwd_flat: Vector3 = Vector3(-b_ref.z.x, 0.0, -b_ref.z.z)
+		if fwd_flat.length_squared() < 0.001:
+			fwd_flat = Vector3.BACK
+		exit_pos = base_spot + fwd_flat.normalized() * 0.78
+
+	# Verify exit_pos does not clip through an adjacent wall or closed door
+	if is_inside_tree() and get_world_3d() != null and base_spot.distance_squared_to(exit_pos) > 0.01:
+		var q := PhysicsRayQueryParameters3D.create(
+			base_spot + Vector3(0.0, 0.65, 0.0),
+			exit_pos + Vector3(0.0, 0.65, 0.0),
+			LAYER_WORLD_WALL | LAYER_DOOR_BREAKABLE
+		)
+		q.exclude = [get_rid()]
+		var hit: Dictionary = get_world_3d().direct_space_state.intersect_ray(q)
+		if not hit.is_empty():
+			var hit_pt: Vector3 = hit["position"] as Vector3
+			exit_pos = Vector3(base_spot.lerp(hit_pt, 0.45).x, base_spot.y, base_spot.lerp(hit_pt, 0.45).z)
+
+	_apply_hiding_state_local(false, Vector3.ZERO, "", exit_pos)
+	if ModelLoaderHelper.is_online_multiplayer(self) and is_inside_tree():
+		_rpc_sync_hiding_state.rpc(false, Vector3.ZERO, "", exit_pos)
+
+
+func toggle_hiding_spot(spot_world_pos: Vector3, spot_label: String = "") -> bool:
+	if is_hidden_in_spot:
+		exit_hiding_spot()
+		return true
+	return enter_hiding_spot(spot_world_pos, spot_label)
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _rpc_sync_hiding_state(
+	hidden_now: bool,
+	spot_pos: Vector3,
+	spot_label: String,
+	pos_arg: Vector3
+) -> void:
+	if hidden_now:
+		_pre_hide_exit_pos = pos_arg
+		_apply_hiding_state_local(true, spot_pos, spot_label, Vector3.INF)
+	else:
+		_apply_hiding_state_local(false, Vector3.ZERO, "", pos_arg)
+
+
+func _apply_hiding_state_local(
+	hidden_now: bool,
+	spot_pos: Vector3,
+	spot_label: String,
+	exit_world_pos: Vector3
+) -> void:
+	if hidden_now:
+		is_hidden_in_spot = true
+		active_hiding_spot_pos = spot_pos
+		active_hiding_spot_label = spot_label
+		velocity = Vector3.ZERO
+		is_sprinting = false
+		is_crouching = true
+		_manual_crouch_override = false
+		var target_origin: Vector3 = Vector3(spot_pos.x, spot_pos.y + 0.02, spot_pos.z)
+		if is_inside_tree():
+			global_position = target_origin
+		else:
+			position = target_origin
+		_apply_capsule_dimensions(true)
+		if head_pivot != null:
+			head_pivot.position.y = 0.88
+		_sync_collision_for_state()
+		if carried_light_item != null and is_instance_valid(carried_light_item):
+			carried_light_item.visible = false
+		_apply_camera_mode_visuals()
+		var is_closet_sfx: bool = spot_label.to_lower().contains("tủ") or spot_label.to_lower().contains("closet")
+		ModelLoaderHelper.play_sfx_3d(self, "door_open" if is_closet_sfx else "pocket_stash", target_origin, -4.5, 0.06, false)
+		hiding_state_changed.emit(true, spot_pos, spot_label)
+	else:
+		is_hidden_in_spot = false
+		active_hiding_spot_pos = Vector3.ZERO
+		active_hiding_spot_label = ""
+		_pre_hide_exit_pos = Vector3.INF
+		_hide_move_release_grace = 0.0
+		if exit_world_pos != Vector3.INF and exit_world_pos.is_finite():
+			if is_inside_tree():
+				global_position = Vector3(exit_world_pos.x, exit_world_pos.y + 0.02, exit_world_pos.z)
+			else:
+				position = Vector3(exit_world_pos.x, exit_world_pos.y + 0.02, exit_world_pos.z)
+		if _can_stand_up_safely():
+			is_crouching = false
+			_apply_capsule_dimensions(false)
+			if head_pivot != null:
+				head_pivot.position.y = 1.52
+		else:
+			is_crouching = true
+			_apply_capsule_dimensions(true)
+		_sync_collision_for_state()
+		if carried_light_item != null and is_instance_valid(carried_light_item):
+			carried_light_item.visible = true
+		_apply_camera_mode_visuals()
+		var sfx_pt: Vector3 = global_position if is_inside_tree() else position
+		ModelLoaderHelper.play_sfx_3d(self, "step_walk", sfx_pt, -5.5, 0.06, false)
+		hiding_state_changed.emit(false, sfx_pt, "")
+
+
+func is_inside_private_property() -> bool:
+	var wpos: Vector3 = global_position if is_inside_tree() else position
+	if is_inside_tree() and get_tree() != null and get_tree().current_scene != null:
+		var cs: Node = get_tree().current_scene
+		if "map_preset" in cs and str(cs.get("map_preset")) == "secret_vault":
+			if wpos.z <= 16.5:
+				return true
+	# Public road + sidewalks run along |x| <= 8.2 (south of PoliceStation restricted interior z < -36.5)
+	if absf(wpos.x) > 8.2 or wpos.z < -36.5:
+		return true
+	return false
+
+
+func is_on_public_sidewalk() -> bool:
+	return not is_inside_private_property()
+
+
+func is_visibly_suspicious() -> bool:
+	if is_hidden_in_spot:
+		return false
+	if state in [State.CARRYING_HEAVY, State.CARRYING_LIGHT, State.DRIVING_CAR]:
+		return true
+	var eq_id: String = get_equipped_item_id()
+	if not eq_id.is_empty() and eq_id != "fists" and eq_id != "walkie_talkie" and eq_id != "medkit":
+		return true
+	if is_crouching and is_inside_private_property():
+		return true
+	return false
 
 
 func get_equipped_item_id() -> String:
@@ -726,6 +945,22 @@ func set_camera_third_person(enable_3p: bool) -> void:
 
 
 func _apply_camera_mode_visuals() -> void:
+	if is_hidden_in_spot:
+		if equipped_model_anchor != null:
+			equipped_model_anchor.visible = false
+		if light_loot_cradle_anchor != null:
+			light_loot_cradle_anchor.visible = false
+		if fp_hands_root != null:
+			fp_hands_root.visible = false
+		if visual_root_3p != null:
+			visual_root_3p.visible = false
+		if is_local_player_authority():
+			if fp_camera != null:
+				fp_camera.current = not is_third_person
+			if tp_camera != null:
+				tp_camera.current = is_third_person
+		return
+
 	if equipped_model_anchor != null:
 		equipped_model_anchor.visible = (state == State.NORMAL and not _equipped_is_light_loot)
 	if light_loot_cradle_anchor != null:
@@ -1437,6 +1672,8 @@ func take_damage(raw_dmg: float, attacker: Node = null, attacker_pos: Vector3 = 
 
 
 func _enter_downed_crawling() -> void:
+	if is_hidden_in_spot:
+		exit_hiding_spot()
 	if state == State.CARRYING_HEAVY:
 		drop_carried_object(false)
 	elif state == State.CARRYING_LIGHT:
@@ -1549,6 +1786,8 @@ func _rpc_set_cuffed_in_jail(jail_pos: Vector3) -> void:
 
 
 func _apply_set_cuffed_in_jail_local(jail_pos: Vector3) -> void:
+	if is_hidden_in_spot:
+		exit_hiding_spot()
 	if state == State.CARRYING_HEAVY:
 		drop_carried_object(false)
 	elif state == State.CARRYING_LIGHT:
@@ -1607,6 +1846,8 @@ func free_from_jail(release_pos: Vector3 = Vector3.INF) -> void:
 ## Vehicle Enter / Exit Callbacks
 
 func on_entered_vehicle(vehicle: Node3D) -> void:
+	if is_hidden_in_spot:
+		exit_hiding_spot()
 	if state == State.CARRYING_HEAVY:
 		drop_carried_object(false)
 	elif state == State.CARRYING_LIGHT:
@@ -1651,6 +1892,10 @@ func try_interact() -> bool:
 	if state == State.CUFFED_JAILED:
 		return false
 
+	if is_hidden_in_spot:
+		exit_hiding_spot()
+		return true
+
 	if state == State.DRIVING_CAR and current_vehicle != null and is_instance_valid(current_vehicle):
 		if current_vehicle.has_method("exit_car"):
 			current_vehicle.call("exit_car")
@@ -1681,6 +1926,10 @@ func try_interact() -> bool:
 
 	var target: Node = _get_raycast_interact_target()
 	if target == null:
+		if state in [State.NORMAL, State.CARRYING_LIGHT] and is_inside_tree() and get_tree() != null:
+			var best_hs: Node3D = _find_nearby_hiding_spot(1.85)
+			if best_hs != null and best_hs.has_method("interact"):
+				return bool(best_hs.call("interact", self))
 		return false
 
 	if target is PlayerController3D and target != self:
@@ -1704,6 +1953,10 @@ func try_use_utility() -> bool:
 		return false
 	var target: Node = _get_raycast_interact_target()
 	if target == null:
+		if state in [State.NORMAL, State.CARRYING_LIGHT] and is_inside_tree() and get_tree() != null:
+			var best_hs: Node3D = _find_nearby_hiding_spot(1.85)
+			if best_hs != null and best_hs.has_method("interact"):
+				return bool(best_hs.call("interact", self))
 		return false
 	if target.has_method("use_utility"):
 		return bool(target.call("use_utility", self))
@@ -1870,7 +2123,7 @@ func _set_state_internal(new_state: int) -> void:
 
 
 func _sync_collision_for_state() -> void:
-	if state == State.DRIVING_CAR or being_carried_by != null:
+	if state == State.DRIVING_CAR or being_carried_by != null or is_hidden_in_spot:
 		collision_layer = 0
 		collision_mask = 0
 	elif state == State.DOWNED_CRAWLING:
@@ -1914,9 +2167,34 @@ func _get_raycast_interact_target() -> Node:
 	return n
 
 
+func _find_nearby_hiding_spot(max_horiz_dist: float = 1.85) -> Node3D:
+	if not is_inside_tree() or get_tree() == null:
+		return null
+	var my_pos: Vector3 = global_position
+	var best: Node3D = null
+	var best_d: float = max_horiz_dist
+	for hs in get_tree().get_nodes_in_group("hiding_spot"):
+		if not (hs is Node3D) or not is_instance_valid(hs):
+			continue
+		var hs3d: Node3D = hs as Node3D
+		if not hs3d.is_inside_tree():
+			continue
+		var hs_pos: Vector3 = hs3d.global_position
+		if absf(hs_pos.y - my_pos.y) > 1.8:
+			continue
+		var d_horiz: float = Vector2(hs_pos.x - my_pos.x, hs_pos.z - my_pos.z).length()
+		if d_horiz <= best_d:
+			best_d = d_horiz
+			best = hs3d
+	return best
+
+
 func _update_interaction_prompt_scan() -> void:
 	if state == State.CUFFED_JAILED:
 		current_prompt_text = "Đang bị giam — Chờ đồng đội giải cứu!"
+		return
+	if is_hidden_in_spot:
+		current_prompt_text = "[E] / [WASD] Chui ra khỏi chỗ nấp"
 		return
 	if state == State.DRIVING_CAR:
 		current_prompt_text = "[E] Xuống xe  |  [V] Đổi góc nhìn 1st / 3rd (Xoay chuột 360°)"
@@ -1956,6 +2234,14 @@ func _update_interaction_prompt_scan() -> void:
 
 	var target: Node = _get_raycast_interact_target()
 	if target == null:
+		var near_hs: Node3D = _find_nearby_hiding_spot(1.85)
+		if near_hs != null and near_hs.has_method("get_interaction_prompt"):
+			var nh_mlist: Array[Dictionary] = near_hs.get_method_list()
+			for nh_md: Dictionary in nh_mlist:
+				if str(nh_md.get("name", "")) == "get_interaction_prompt":
+					var nh_argc: int = (nh_md.get("args", []) as Array).size()
+					current_prompt_text = str(near_hs.call("get_interaction_prompt", self) if nh_argc >= 1 else near_hs.call("get_interaction_prompt"))
+					return
 		current_prompt_text = ""
 		return
 	if target is PlayerController3D and target != self and (target as PlayerController3D).is_downed_crawling():

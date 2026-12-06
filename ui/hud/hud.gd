@@ -20,6 +20,11 @@ const CHAT_IDLE_FADE_SECONDS: float = 6.0
 @onready var wanted_card: PanelContainer = $RootControl/TopCenterAnchor/WantedCard
 @onready var stars_label: Label = $RootControl/TopCenterAnchor/WantedCard/VBox/StarsLabel
 @onready var wanted_sub_label: Label = $RootControl/TopCenterAnchor/WantedCard/VBox/WantedSubLabel
+@onready var wanted_cooldown_bar: ProgressBar = $RootControl/TopCenterAnchor/WantedCard/VBox/WantedCooldownBar
+
+@onready var suspicion_card: PanelContainer = $RootControl/SuspicionCard
+@onready var suspicion_label: Label = $RootControl/SuspicionCard/VBox/SuspicionLabel
+@onready var suspicion_bar: ProgressBar = $RootControl/SuspicionCard/VBox/SuspicionBar
 
 @onready var economy_card: PanelContainer = $RootControl/TopRightCard
 @onready var clock_label: Label = $RootControl/TopRightCard/VBox/ClockRow/ClockLabel
@@ -80,6 +85,9 @@ var _damage_flash_alpha: float = 0.0
 var _last_tracked_hp: float = -1.0
 var _bound_player_ref: Node = null
 var _last_dir_hit_msec: int = -1000
+var _cached_evading: bool = false
+var _cached_evade_rem: float = 0.0
+var _cached_evade_tot: float = 0.0
 
 
 func _ready() -> void:
@@ -87,6 +95,7 @@ func _ready() -> void:
 	_apply_styles()
 	_rebuild_hotbar_slots(5)
 	wanted_card.visible = false
+	suspicion_card.visible = false
 	toast_card.visible = false
 	mic_warn_card.visible = false
 	carry_obscure_rect.visible = false
@@ -103,12 +112,16 @@ func _ready() -> void:
 	var vrb: Node = AutoloadBridge.get_autoload(get_tree(), "VoiceRadioBus")
 	if vrb != null and vrb.has_signal("mic_mute_changed"):
 		vrb.connect("mic_mute_changed", _on_mic_mute_changed)
+	var gs: Node = AutoloadBridge.get_autoload(get_tree(), "GameSession")
+	if gs != null and gs.has_signal("wanted_evasion_updated"):
+		gs.connect("wanted_evasion_updated", _on_wanted_evasion_updated)
 
 
 func _apply_styles() -> void:
 	var sleek_bg: Color = Color(0.05, 0.07, 0.11, 0.78)
 	var sleek_border: Color = Color(0.86, 0.91, 0.98, 0.78)
 	UIThemeBuilder.style_panel(wanted_card, Color(0.08, 0.05, 0.09, 0.88), UIThemeBuilder.ACCENT_RED, 2, 6, 6)
+	UIThemeBuilder.style_panel(suspicion_card, Color(0.06, 0.07, 0.11, 0.86), UIThemeBuilder.ACCENT_GOLD, 1, 6, 5)
 	UIThemeBuilder.style_panel(economy_card, sleek_bg, sleek_border, 1, 6, 7)
 	UIThemeBuilder.style_panel(status_card, sleek_bg, sleek_border, 1, 6, 7)
 	UIThemeBuilder.style_panel(hotbar_card, sleek_bg, sleek_border, 1, 6, 6)
@@ -121,6 +134,8 @@ func _apply_styles() -> void:
 	UIThemeBuilder.style_panel(util_glass_panel, UIThemeBuilder.BG_CARD, UIThemeBuilder.BORDER_MUTED, 1, 5, 4)
 
 	UIThemeBuilder.style_progress_bar(quota_bar, UIThemeBuilder.ACCENT_GOLD)
+	UIThemeBuilder.style_progress_bar(wanted_cooldown_bar, UIThemeBuilder.ACCENT_CYAN)
+	UIThemeBuilder.style_progress_bar(suspicion_bar, UIThemeBuilder.ACCENT_GOLD)
 	UIThemeBuilder.style_progress_bar(hp_bar, UIThemeBuilder.ACCENT_RED)
 	UIThemeBuilder.style_progress_bar(armor_bar, UIThemeBuilder.ACCENT_CYAN)
 	UIThemeBuilder.style_progress_bar(stamina_bar, UIThemeBuilder.ACCENT_GREEN)
@@ -334,18 +349,37 @@ func _find_local_player(peer_id: int) -> Node:
 	return get_tree().get_first_node_in_group("local_player")
 
 
+func _on_wanted_evasion_updated(_stars: int, is_evading: bool, remaining_sec: float, total_sec: float) -> void:
+	_cached_evading = is_evading
+	_cached_evade_rem = remaining_sec
+	_cached_evade_tot = total_sec
+
+
 func _update_wanted_stars() -> void:
 	var gs: Node = AutoloadBridge.get_autoload(get_tree(), "GameSession")
 	var stars: int = 0
+	var is_evading: bool = _cached_evading
+	var rem_sec: float = _cached_evade_rem
+	var tot_sec: float = _cached_evade_tot
+
 	if gs != null:
 		if gs.has_method("get_wanted_stars"):
 			stars = int(gs.call("get_wanted_stars"))
 		elif "wanted_stars" in gs:
 			stars = int(gs.get("wanted_stars"))
+		if "is_wanted_evading" in gs:
+			is_evading = bool(gs.get("is_wanted_evading"))
+		if "wanted_cooldown_remaining" in gs:
+			rem_sec = float(gs.get("wanted_cooldown_remaining"))
+		if "wanted_cooldown_total" in gs:
+			tot_sec = float(gs.get("wanted_cooldown_total"))
 	stars = clampi(stars, 0, 3)
+
+	_update_suspicion_meter(stars)
 
 	if stars <= 0:
 		wanted_card.visible = false
+		wanted_cooldown_bar.visible = false
 		return
 
 	wanted_card.visible = true
@@ -354,22 +388,61 @@ func _update_wanted_stars() -> void:
 		star_text += "★ " if i < stars else "☆ "
 	stars_label.text = star_text.strip_edges()
 
+	if is_evading and rem_sec > 0.0:
+		var evade_mix: float = 0.5 + 0.5 * sin(_flash_accum * 4.2)
+		var evade_border: Color = UIThemeBuilder.ACCENT_CYAN.lerp(UIThemeBuilder.ACCENT_GOLD, evade_mix * 0.45)
+		UIThemeBuilder.style_panel(wanted_card, Color(0.05, 0.09, 0.13, 0.88), evade_border, 2, 6, 6)
+		stars_label.modulate = UIThemeBuilder.ACCENT_GOLD
+		wanted_sub_label.text = "ĐANG CẮT ĐUÔI — XÓA TRUY NÃ SAU %ds" % maxi(ceili(rem_sec), 1)
+		wanted_sub_label.modulate = UIThemeBuilder.ACCENT_CYAN
+		wanted_cooldown_bar.visible = true
+		var safe_tot: float = maxf(tot_sec, maxf(rem_sec, 1.0))
+		wanted_cooldown_bar.max_value = safe_tot
+		wanted_cooldown_bar.value = clampf(rem_sec, 0.0, safe_tot)
+		return
+
+	wanted_cooldown_bar.visible = false
 	var siren_mix: float = 0.5 + 0.5 * sin(_flash_accum * (5.5 + float(stars) * 2.0))
 	var siren_border: Color = Color(1.0, 0.20, 0.24, 0.95).lerp(Color(0.24, 0.56, 1.0, 0.95), siren_mix)
-	UIThemeBuilder.style_panel(wanted_card, Color(0.06, 0.05, 0.10, 0.88), siren_border, 2, 6, 6)
+	UIThemeBuilder.style_panel(wanted_card, Color(0.08, 0.05, 0.10, 0.88), siren_border, 2, 6, 6)
+	stars_label.modulate = UIThemeBuilder.ACCENT_GOLD if stars == 1 else (Color(1.0, 0.54, 0.22, 1.0) if stars == 2 else siren_border.lightened(0.20))
+	wanted_sub_label.text = "TRUY NÃ CẤP %d — HÃY KHUẤT TẦM MẮT CẢNH SÁT!" % stars
+	wanted_sub_label.modulate = UIThemeBuilder.ACCENT_GOLD if stars == 1 else Color(1.0, 0.40, 0.38, 1.0)
 
-	if stars == 1:
-		stars_label.modulate = UIThemeBuilder.ACCENT_GOLD
-		wanted_sub_label.text = "TRUY NÃ CẤP 1 — Cảnh sát tuần tra"
-		wanted_sub_label.modulate = UIThemeBuilder.ACCENT_GOLD
-	elif stars == 2:
-		stars_label.modulate = Color(1.0, 0.54, 0.22, 1.0)
-		wanted_sub_label.text = "TRUY NÃ CẤP 2 — Cảnh sát vây bắt"
-		wanted_sub_label.modulate = Color(1.0, 0.60, 0.28, 1.0)
+
+func _update_suspicion_meter(wanted_stars: int) -> void:
+	if suspicion_card == null:
+		return
+	if wanted_stars > 0:
+		suspicion_card.visible = false
+		return
+
+	var peak_susp: float = 0.0
+	for node: Node in get_tree().get_nodes_in_group("npc"):
+		if node == null or not is_instance_valid(node):
+			continue
+		if node.has_method("is_incapacitated") and bool(node.call("is_incapacitated")):
+			continue
+		var s_val: float = 0.0
+		if node.has_method("get_suspicion_ratio"):
+			s_val = float(node.call("get_suspicion_ratio"))
+		elif "suspicion_level" in node:
+			s_val = float(node.get("suspicion_level"))
+		if s_val > peak_susp:
+			peak_susp = s_val
+
+	if peak_susp > 0.08 and peak_susp < 1.0:
+		suspicion_card.visible = true
+		var pct: int = clampi(roundi(peak_susp * 100.0), 1, 99)
+		var warn_col: Color = UIThemeBuilder.ACCENT_GOLD.lerp(Color(1.0, 0.32, 0.18, 1.0), clampf((peak_susp - 0.35) / 0.65, 0.0, 1.0))
+		suspicion_label.text = "? PHÁT HIỆN: %d%%" % pct
+		suspicion_label.modulate = warn_col
+		suspicion_bar.max_value = 100.0
+		suspicion_bar.value = float(pct)
+		UIThemeBuilder.style_panel(suspicion_card, Color(0.06, 0.07, 0.11, 0.86), warn_col, 1, 6, 5)
+		UIThemeBuilder.style_progress_bar(suspicion_bar, warn_col)
 	else:
-		stars_label.modulate = siren_border.lightened(0.20)
-		wanted_sub_label.text = "TRUY NÃ CẤP 3 — ĐẶC NHIỆM SWAT!"
-		wanted_sub_label.modulate = Color(1.0, 0.34, 0.36, 1.0)
+		suspicion_card.visible = false
 
 
 func _update_clock_and_economy(peer_id: int) -> void:
@@ -411,6 +484,14 @@ func _update_clock_and_economy(peer_id: int) -> void:
 	var wallet: int = AutoloadBridge.get_wallet_cash(get_tree(), peer_id)
 	var cut_pct: int = AutoloadBridge.get_cut_percent_display(get_tree(), peer_id)
 	wallet_cut_label.text = "Ví Riêng: $%d  |  Hoa Hồng: %d%%" % [wallet, cut_pct]
+
+
+func _is_player_hidden_in_spot(local_player: Node) -> bool:
+	if local_player == null:
+		return false
+	if "is_hidden_in_spot" in local_player and typeof(local_player.get("is_hidden_in_spot")) == TYPE_BOOL:
+		return bool(local_player.get("is_hidden_in_spot"))
+	return false
 
 
 func _is_player_carrying_light_loot(local_player: Node) -> bool:
@@ -658,6 +739,8 @@ func _query_firearm_ammo(peer_id: int, local_player: Node, weapon_id: String) ->
 ## Returns an empty string during normal standing walk (no verbose debug clutter!),
 ## and only surfaces meaningful stealth/downed/jailed state badges!
 func _derive_compact_stance_badge(player: Node) -> String:
+	if _is_player_hidden_in_spot(player):
+		return "ĐANG ẨN NẤP KÍN (Khuất tầm nhìn)"
 	if "is_jailed" in player and typeof(player.get("is_jailed")) == TYPE_BOOL and bool(player.get("is_jailed")):
 		return "BỊ CÒNG TAY TRONG ĐỒN"
 	if player.has_method("is_downed") and bool(player.call("is_downed")):
@@ -833,6 +916,9 @@ func _resolve_item_short_name(entry: Variant) -> String:
 
 func _update_contextual_prompts(local_player: Node) -> void:
 	var prompt_str: String = _external_prompt_override
+	if prompt_str.is_empty() and _is_player_hidden_in_spot(local_player):
+		prompt_str = "[E] / [WASD] Chui ra khỏi chỗ nấp"
+
 	if prompt_str.is_empty() and local_player != null:
 		if local_player.has_method("get_interaction_prompt"):
 			prompt_str = str(local_player.call("get_interaction_prompt"))
@@ -847,7 +933,7 @@ func _update_contextual_prompts(local_player: Node) -> void:
 	if not prompt_str.is_empty():
 		prompt_card.visible = true
 		prompt_label.text = prompt_str
-		sub_hints_label.visible = not prompt_str.contains("[B] Cất")
+		sub_hints_label.visible = not (prompt_str.contains("[B] Cất") or prompt_str.contains("Chui ra khỏi chỗ nấp"))
 	else:
 		prompt_card.visible = false
 
@@ -860,6 +946,7 @@ func get_hud_panel_rects() -> Dictionary:
 		"hotbar": hotbar_card.get_global_rect(),
 		"bottom_right_chat": chat_card.get_global_rect(),
 		"top_center_wanted": wanted_card.get_global_rect(),
+		"top_center_suspicion": suspicion_card.get_global_rect(),
 		"top_right_economy": economy_card.get_global_rect(),
 	}
 

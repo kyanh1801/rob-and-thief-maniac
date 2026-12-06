@@ -35,6 +35,9 @@ properties/7/replication_mode = 2
 properties/8/path = NodePath(".:is_sprinting")
 properties/8/spawn = true
 properties/8/replication_mode = 2
+properties/9/path = NodePath(".:is_hidden_in_spot")
+properties/9/spawn = true
+properties/9/replication_mode = 2
 
 [node name="Player3D" type="CharacterBody3D"]
 collision_layer = 4

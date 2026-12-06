@@ -147,23 +147,23 @@ layout_mode = 1
 anchors_preset = 5
 anchor_left = 0.5
 anchor_right = 0.5
-offset_left = -180.0
+offset_left = -200.0
 offset_top = 10.0
-offset_right = 180.0
-offset_bottom = 66.0
+offset_right = 200.0
+offset_bottom = 72.0
 grow_horizontal = 2
 mouse_filter = 2
 
 [node name="WantedCard" type="PanelContainer" parent="RootControl/TopCenterAnchor"]
 visible = false
-custom_minimum_size = Vector2(280, 48)
+custom_minimum_size = Vector2(340, 54)
 layout_mode = 2
 mouse_filter = 2
 
 [node name="VBox" type="VBoxContainer" parent="RootControl/TopCenterAnchor/WantedCard"]
 layout_mode = 2
 mouse_filter = 2
-theme_override_constants/separation = 1
+theme_override_constants/separation = 2
 
 [node name="StarsLabel" type="Label" parent="RootControl/TopCenterAnchor/WantedCard/VBox"]
 layout_mode = 2
@@ -174,8 +174,50 @@ horizontal_alignment = 1
 [node name="WantedSubLabel" type="Label" parent="RootControl/TopCenterAnchor/WantedCard/VBox"]
 layout_mode = 2
 theme_override_font_sizes/font_size = 11
-text = "TRUY NÃ CẤP 1"
+text = "TRUY NÃ CẤP 1 — HÃY KHUẤT TẦM MẮT CẢNH SÁT!"
 horizontal_alignment = 1
+
+[node name="WantedCooldownBar" type="ProgressBar" parent="RootControl/TopCenterAnchor/WantedCard/VBox"]
+visible = false
+custom_minimum_size = Vector2(0, 6)
+layout_mode = 2
+mouse_filter = 2
+max_value = 14.0
+value = 14.0
+show_percentage = false
+
+[node name="SuspicionCard" type="PanelContainer" parent="RootControl"]
+visible = false
+layout_mode = 1
+anchors_preset = 5
+anchor_left = 0.5
+anchor_right = 0.5
+offset_left = -122.0
+offset_top = 76.0
+offset_right = 122.0
+offset_bottom = 116.0
+grow_horizontal = 2
+mouse_filter = 2
+
+[node name="VBox" type="VBoxContainer" parent="RootControl/SuspicionCard"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/separation = 3
+
+[node name="SuspicionLabel" type="Label" parent="RootControl/SuspicionCard/VBox"]
+layout_mode = 2
+theme_override_colors/font_color = Color(1, 0.88, 0.28, 1)
+theme_override_font_sizes/font_size = 12
+text = "? PHÁT HIỆN: 25%"
+horizontal_alignment = 1
+
+[node name="SuspicionBar" type="ProgressBar" parent="RootControl/SuspicionCard/VBox"]
+custom_minimum_size = Vector2(0, 6)
+layout_mode = 2
+mouse_filter = 2
+max_value = 100.0
+value = 25.0
+show_percentage = false
 
 [node name="TopRightCard" type="PanelContainer" parent="RootControl"]
 layout_mode = 1

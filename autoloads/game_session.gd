@@ -19,6 +19,7 @@ signal night_clock_updated(formatted_time: String, elapsed_sec: float, duration_
 signal night_ended(reason: String, was_team_wipe: bool)
 signal team_wiped()
 signal wanted_stars_changed(stars: int)
+signal wanted_evasion_updated(stars: int, is_evading: bool, remaining_sec: float, total_sec: float)
 signal swat_dispatched()
 signal map_unlock_contributed(map_id: String, current_pooled: int, unlock_cost: int)
 signal map_unlocked(map_id: String)
@@ -47,6 +48,9 @@ var is_in_heist_night: bool = false
 var active_heist_map_id: String = "hideout"
 var night_elapsed_seconds: float = 0.0
 var wanted_stars: int = 0
+var is_wanted_evading: bool = false
+var wanted_cooldown_remaining: float = 0.0
+var wanted_cooldown_total: float = 0.0
 
 var unlocked_maps: Dictionary = {
 	"hideout": true,
@@ -58,6 +62,7 @@ var van_cargo_manifest: Array[Dictionary] = []
 
 var _cycle_start_snapshot: Dictionary = {}
 var _clock_broadcast_accum: float = 0.0
+var _evasion_broadcast_accum: float = 0.0
 
 
 func _init() -> void:
@@ -79,6 +84,8 @@ func _process(delta: float) -> void:
 	if NetworkManager != null and not NetworkManager.is_host():
 		return
 	advance_night_clock(delta)
+	if is_in_heist_night:
+		advance_wanted_evasion(delta)
 
 
 func _on_peer_list_changed(_peers: Array[int]) -> void:
@@ -122,6 +129,9 @@ func start_new_campaign(
 	active_heist_map_id = "hideout"
 	night_elapsed_seconds = 0.0
 	wanted_stars = 0
+	is_wanted_evading = false
+	wanted_cooldown_remaining = 0.0
+	wanted_cooldown_total = 0.0
 	_reset_unlocked_maps_default()
 	map_unlock_contributions.clear()
 	collected_clues.clear()
@@ -137,6 +147,7 @@ func start_new_campaign(
 	game_mode_changed.emit(game_mode)
 	day_changed.emit(current_day_in_cycle, current_cycle_index)
 	wanted_stars_changed.emit(wanted_stars)
+	wanted_evasion_updated.emit(0, false, 0.0, 0.0)
 	_sync_state_if_host()
 
 	if transition_to_hideout and NetworkManager != null:
@@ -285,6 +296,9 @@ func rewind_to_cycle_start_snapshot() -> void:
 	current_quota_progress = 0
 	is_in_heist_night = false
 	wanted_stars = 0
+	is_wanted_evading = false
+	wanted_cooldown_remaining = 0.0
+	wanted_cooldown_total = 0.0
 	night_elapsed_seconds = 0.0
 
 	unlocked_maps = (_cycle_start_snapshot.get("unlocked_maps", unlocked_maps) as Dictionary).duplicate(true)
@@ -307,6 +321,7 @@ func rewind_to_cycle_start_snapshot() -> void:
 	refresh_quota_target()
 	day_changed.emit(current_day_in_cycle, current_cycle_index)
 	wanted_stars_changed.emit(wanted_stars)
+	wanted_evasion_updated.emit(0, false, 0.0, 0.0)
 	quota_cycle_rewound.emit(current_cycle_index)
 	_sync_state_if_host()
 
@@ -320,6 +335,9 @@ func perform_hardcore_full_wipe() -> void:
 	active_heist_map_id = "hideout"
 	night_elapsed_seconds = 0.0
 	wanted_stars = 0
+	is_wanted_evading = false
+	wanted_cooldown_remaining = 0.0
+	wanted_cooldown_total = 0.0
 	_reset_unlocked_maps_default()
 	map_unlock_contributions.clear()
 	collected_clues.clear()
@@ -332,6 +350,7 @@ func perform_hardcore_full_wipe() -> void:
 	save_cycle_start_snapshot()
 	day_changed.emit(current_day_in_cycle, current_cycle_index)
 	wanted_stars_changed.emit(wanted_stars)
+	wanted_evasion_updated.emit(0, false, 0.0, 0.0)
 	hardcore_wiped.emit()
 	_sync_state_if_host()
 
@@ -674,20 +693,59 @@ func get_collected_clue_count_for_map(map_id: String) -> int:
 	return count
 
 
-# --- Wanted Stars (0..3 -> 0 Patrol, 1-2 Police Arrest, 3 Heavy SWAT) ---
+# --- Wanted Stars & Wanted Evasion Cooldown (1★=14s, 2★=20s, 3★=28s) ---
 
 func get_wanted_stars() -> int:
 	return wanted_stars
+
+
+func get_wanted_cooldown_duration_for_stars(stars: int) -> float:
+	var clamped: int = clampi(stars, 0, MAX_WANTED_STARS)
+	if clamped <= 0:
+		return 0.0
+	if clamped == 1:
+		return 14.0
+	if clamped == 2:
+		return 20.0
+	return 28.0
+
+
+func get_wanted_cooldown_ratio() -> float:
+	if wanted_cooldown_total <= 0.0 or wanted_stars <= 0:
+		return 0.0
+	return clampf(wanted_cooldown_remaining / wanted_cooldown_total, 0.0, 1.0)
 
 
 func set_wanted_stars(stars: int) -> void:
 	var clamped: int = clampi(stars, 0, MAX_WANTED_STARS)
 	var old_stars: int = wanted_stars
 	wanted_stars = clamped
+
+	if wanted_stars <= 0:
+		is_wanted_evading = false
+		wanted_cooldown_remaining = 0.0
+		wanted_cooldown_total = 0.0
+	else:
+		var new_total: float = get_wanted_cooldown_duration_for_stars(wanted_stars)
+		wanted_cooldown_total = new_total
+		if wanted_stars >= old_stars or wanted_cooldown_remaining <= 0.0:
+			wanted_cooldown_remaining = new_total
+			is_wanted_evading = false
+		else:
+			wanted_cooldown_remaining = minf(wanted_cooldown_remaining, new_total)
+
 	if wanted_stars != old_stars:
 		wanted_stars_changed.emit(wanted_stars)
 		if wanted_stars == MAX_WANTED_STARS and old_stars < MAX_WANTED_STARS:
 			swat_dispatched.emit()
+
+	wanted_evasion_updated.emit(
+		wanted_stars,
+		is_wanted_evading,
+		wanted_cooldown_remaining,
+		wanted_cooldown_total
+	)
+	if wanted_stars != old_stars:
 		_sync_state_if_host()
 
 
@@ -696,8 +754,21 @@ func add_wanted_stars(delta_stars: int, min_floor: int = 0) -> int:
 		if is_inside_tree() and multiplayer.multiplayer_peer != null:
 			_rpc_request_add_wanted_stars.rpc_id(1, delta_stars, min_floor)
 		return clampi(maxi(wanted_stars + delta_stars, min_floor), 0, MAX_WANTED_STARS)
-	var target: int = maxi(wanted_stars + delta_stars, min_floor)
+	var target: int = clampi(maxi(wanted_stars + delta_stars, min_floor), 0, MAX_WANTED_STARS)
+	var prev_stars: int = wanted_stars
 	set_wanted_stars(target)
+	if wanted_stars > 0:
+		is_wanted_evading = false
+		wanted_cooldown_total = get_wanted_cooldown_duration_for_stars(wanted_stars)
+		wanted_cooldown_remaining = wanted_cooldown_total
+		wanted_evasion_updated.emit(
+			wanted_stars,
+			is_wanted_evading,
+			wanted_cooldown_remaining,
+			wanted_cooldown_total
+		)
+		if wanted_stars == prev_stars:
+			_sync_state_if_host()
 	return wanted_stars
 
 
@@ -713,6 +784,117 @@ func report_lethal_corpse_discovered() -> int:
 
 func clear_wanted_stars() -> void:
 	set_wanted_stars(0)
+
+
+func _get_active_scene_tree() -> SceneTree:
+	if is_inside_tree():
+		return get_tree()
+	var ml: MainLoop = Engine.get_main_loop()
+	if ml is SceneTree:
+		return ml as SceneTree
+	return null
+
+
+func _any_npc_actively_engaging_or_calling() -> bool:
+	var tree: SceneTree = _get_active_scene_tree()
+	if tree == null:
+		return false
+	for npc: Node in tree.get_nodes_in_group("npc"):
+		if npc == null or not is_instance_valid(npc) or npc.is_queued_for_deletion():
+			continue
+		if npc.has_method("is_incapacitated") and bool(npc.call("is_incapacitated")):
+			continue
+		if npc.has_method("is_actively_engaging_or_calling") and bool(npc.call("is_actively_engaging_or_calling")):
+			return true
+	return false
+
+
+func advance_wanted_evasion(delta: float) -> void:
+	if delta <= 0.0:
+		return
+	if wanted_stars <= 0:
+		if is_wanted_evading or wanted_cooldown_remaining > 0.0 or wanted_cooldown_total > 0.0:
+			is_wanted_evading = false
+			wanted_cooldown_remaining = 0.0
+			wanted_cooldown_total = 0.0
+			wanted_evasion_updated.emit(0, false, 0.0, 0.0)
+		return
+
+	if wanted_cooldown_total <= 0.0:
+		wanted_cooldown_total = get_wanted_cooldown_duration_for_stars(wanted_stars)
+		wanted_cooldown_remaining = wanted_cooldown_total
+
+	var actively_engaged: bool = _any_npc_actively_engaging_or_calling()
+	if actively_engaged:
+		var was_evading: bool = is_wanted_evading
+		is_wanted_evading = false
+		wanted_cooldown_total = get_wanted_cooldown_duration_for_stars(wanted_stars)
+		wanted_cooldown_remaining = wanted_cooldown_total
+		wanted_evasion_updated.emit(
+			wanted_stars,
+			false,
+			wanted_cooldown_remaining,
+			wanted_cooldown_total
+		)
+		if was_evading:
+			_broadcast_wanted_evasion_if_host()
+		return
+
+	var just_started_evading: bool = not is_wanted_evading
+	is_wanted_evading = true
+	wanted_cooldown_remaining = maxf(0.0, wanted_cooldown_remaining - delta)
+	_evasion_broadcast_accum += delta
+
+	if wanted_cooldown_remaining <= 0.0:
+		_evasion_broadcast_accum = 0.0
+		clear_wanted_stars()
+		var tree: SceneTree = _get_active_scene_tree()
+		if tree != null and tree.root != null:
+			var sfx_node: Node = tree.root.get_node_or_null("SfxManager")
+			if sfx_node != null and sfx_node.has_method("play_ui"):
+				sfx_node.call("play_ui", "pocket_stash", -3.0)
+		return
+
+	wanted_evasion_updated.emit(
+		wanted_stars,
+		true,
+		wanted_cooldown_remaining,
+		wanted_cooldown_total
+	)
+	if just_started_evading or _evasion_broadcast_accum >= 0.40:
+		_evasion_broadcast_accum = 0.0
+		_broadcast_wanted_evasion_if_host()
+
+
+func _broadcast_wanted_evasion_if_host() -> void:
+	if NetworkManager == null or not is_inside_tree():
+		return
+	if NetworkManager.is_online_multiplayer and NetworkManager.is_host() and multiplayer.multiplayer_peer != null:
+		_rpc_sync_wanted_evasion.rpc(
+			wanted_stars,
+			is_wanted_evading,
+			wanted_cooldown_remaining,
+			wanted_cooldown_total
+		)
+
+
+@rpc("authority", "call_remote", "unreliable_ordered")
+func _rpc_sync_wanted_evasion(
+	stars: int,
+	evading: bool,
+	rem_sec: float,
+	tot_sec: float
+) -> void:
+	wanted_stars = clampi(stars, 0, MAX_WANTED_STARS)
+	is_wanted_evading = evading
+	wanted_cooldown_remaining = maxf(rem_sec, 0.0)
+	wanted_cooldown_total = maxf(tot_sec, 0.0)
+	wanted_evasion_updated.emit(
+		wanted_stars,
+		is_wanted_evading,
+		wanted_cooldown_remaining,
+		wanted_cooldown_total
+	)
 
 
 # --- Multiplayer State Sync ---
@@ -733,6 +915,9 @@ func _sync_state_if_host() -> void:
 			"active_heist_map_id": active_heist_map_id,
 			"night_elapsed_seconds": night_elapsed_seconds,
 			"wanted_stars": wanted_stars,
+			"is_wanted_evading": is_wanted_evading,
+			"wanted_cooldown_remaining": wanted_cooldown_remaining,
+			"wanted_cooldown_total": wanted_cooldown_total,
 			"unlocked_maps": unlocked_maps,
 			"map_unlock_contributions": map_unlock_contributions,
 			"collected_clues": collected_clues,
@@ -770,6 +955,18 @@ func _rpc_sync_session_state(state: Dictionary) -> void:
 	quota_updated.emit(current_quota_progress, current_quota_target)
 	day_changed.emit(current_day_in_cycle, current_cycle_index)
 	set_wanted_stars(new_stars)
+	if state.has("is_wanted_evading"):
+		is_wanted_evading = bool(state.get("is_wanted_evading", is_wanted_evading))
+	if state.has("wanted_cooldown_total"):
+		wanted_cooldown_total = float(state.get("wanted_cooldown_total", wanted_cooldown_total))
+	if state.has("wanted_cooldown_remaining"):
+		wanted_cooldown_remaining = float(state.get("wanted_cooldown_remaining", wanted_cooldown_remaining))
+	wanted_evasion_updated.emit(
+		wanted_stars,
+		is_wanted_evading,
+		wanted_cooldown_remaining,
+		wanted_cooldown_total
+	)
 	night_clock_updated.emit(get_formatted_clock(), night_elapsed_seconds, NIGHT_DURATION_REAL_SECONDS)
 
 

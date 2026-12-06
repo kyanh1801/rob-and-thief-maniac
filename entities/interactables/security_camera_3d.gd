@@ -213,6 +213,8 @@ func scan_for_intruders_or_bodies() -> bool:
 		var p3d: Node3D = p_node as Node3D
 		if "state" in p3d and int(p3d.get("state")) == 4:
 			continue
+		if "is_hidden_in_spot" in p3d and bool(p3d.get("is_hidden_in_spot")):
+			continue
 		var target_pos: Vector3 = p3d.global_position + Vector3(0.0, 1.0, 0.0)
 		if _is_point_visible_in_fov(target_pos, p3d):
 			_raise_camera_alarm("intruder_player", p3d.global_position, false)
