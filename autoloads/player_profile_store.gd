@@ -1,9 +1,10 @@
 extends Node
 
 # PlayerProfileStore Autoload ("*res://autoloads/player_profile_store.gd")
-# Manages per-peer personal wallets, 8 individual skills with exact GDD caps,
-# armor tiers (0..3 -> 0%/15%/30%/45% DR), utility belt, hotbar slots (5..10),
-# police confiscation/restoration packages, and cycle-start snapshots.
+# Manages per-peer personal wallets ($60 starter), 8 individual skills with exact GDD caps,
+# armor tiers (0..3 -> 0%/15%/30%/45% DR), utility belt (2 starter lockpicks),
+# persisted magazine_ammo per firearm, police confiscation/restoration packages,
+# cycle-start snapshots, and full 2-way Client <-> Host ENet profile sync.
 
 signal profile_updated(peer_id: int)
 signal wallet_changed(peer_id: int, new_balance: int, delta: int)
@@ -11,9 +12,12 @@ signal skill_upgraded(peer_id: int, skill_id: String, new_level: int)
 signal hotbar_changed(peer_id: int, hotbar_items: Array[String], selected_slot: int)
 signal utility_belt_changed(peer_id: int, lockpicks: int, zipties: int, has_cutter: bool)
 signal armor_changed(peer_id: int, armor_tier: int)
+signal ammo_changed(peer_id: int, weapon_id: String, mag_ammo: int, reserve_ammo: int)
 signal gear_confiscated(peer_id: int, package_data: Dictionary)
 signal gear_restored(peer_id: int)
 
+const DEFAULT_STARTING_WALLET_CASH: int = 60
+const DEFAULT_STARTING_LOCKPICKS: int = 2
 const BASE_HOTBAR_SLOTS: int = 5
 const MAX_HOTBAR_SLOTS: int = 10
 const BASE_CUT_PERCENT: float = 0.20
@@ -34,6 +38,7 @@ const SKILL_CAPS: Dictionary = {
 }
 
 var profiles: Dictionary = {}
+var _applying_remote_rpc: bool = false
 
 
 func _init() -> void:
@@ -51,6 +56,14 @@ func _ready() -> void:
 func _on_peer_list_changed(peers: Array[int]) -> void:
 	for pid: int in peers:
 		ensure_profile(pid)
+	if (
+		NetworkManager != null
+		and NetworkManager.is_online_multiplayer
+		and NetworkManager.is_host()
+		and is_inside_tree()
+		and multiplayer.multiplayer_peer != null
+	):
+		_rpc_sync_all_profiles.rpc(profiles)
 
 
 func _create_default_profile(peer_id: int) -> Dictionary:
@@ -59,7 +72,7 @@ func _create_default_profile(peer_id: int) -> Dictionary:
 		default_hotbar.append("")
 	return {
 		"peer_id": peer_id,
-		"wallet_cash": 0,
+		"wallet_cash": DEFAULT_STARTING_WALLET_CASH,
 		"skills": {
 			"heavy_lift_lv": 0,
 			"stamina_lv": 0,
@@ -71,7 +84,7 @@ func _create_default_profile(peer_id: int) -> Dictionary:
 			"hacker_lv": 0,
 		},
 		"armor_tier": 0,
-		"lockpick_count": 0,
+		"lockpick_count": DEFAULT_STARTING_LOCKPICKS,
 		"ziptie_count": 0,
 		"has_glass_cutter": false,
 		"hotbar_items": default_hotbar,
@@ -81,13 +94,61 @@ func _create_default_profile(peer_id: int) -> Dictionary:
 			"ammo_rifle": 0,
 			"ammo_50bmg": 0,
 		},
+		"magazine_ammo": {
+			"silenced_pistol": 0,
+			"ak47": 0,
+			"barrett_50cal": 0,
+		},
 		"carried_heavy_item_id": "",
 	}
+
+
+func _ensure_profile_fields(peer_id: int, prof: Dictionary) -> void:
+	prof["peer_id"] = peer_id
+	if not prof.has("skills") or not (prof["skills"] is Dictionary):
+		prof["skills"] = {}
+	var skills_dict: Dictionary = prof["skills"] as Dictionary
+	for sk_key: Variant in SKILL_CAPS.keys():
+		var sk: String = String(sk_key)
+		skills_dict[sk] = clampi(int(skills_dict.get(sk, 0)), 0, int(SKILL_CAPS[sk]))
+	prof["skills"] = skills_dict
+	prof["wallet_cash"] = maxi(int(prof.get("wallet_cash", DEFAULT_STARTING_WALLET_CASH)), 0)
+	prof["armor_tier"] = clampi(int(prof.get("armor_tier", 0)), 0, MAX_ARMOR_TIER)
+	prof["lockpick_count"] = maxi(int(prof.get("lockpick_count", 0)), 0)
+	prof["ziptie_count"] = maxi(int(prof.get("ziptie_count", 0)), 0)
+	prof["has_glass_cutter"] = bool(prof.get("has_glass_cutter", false))
+	if not prof.has("ammo_reserve") or not (prof["ammo_reserve"] is Dictionary):
+		prof["ammo_reserve"] = {"ammo_pistol": 0, "ammo_rifle": 0, "ammo_50bmg": 0}
+	if not prof.has("magazine_ammo") or not (prof["magazine_ammo"] is Dictionary):
+		prof["magazine_ammo"] = {"silenced_pistol": 0, "ak47": 0, "barrett_50cal": 0}
+	else:
+		var mag_dict: Dictionary = prof["magazine_ammo"] as Dictionary
+		for gun_id: String in ["silenced_pistol", "ak47", "barrett_50cal"]:
+			var cap: int = _get_weapon_mag_capacity(gun_id)
+			mag_dict[gun_id] = clampi(int(mag_dict.get(gun_id, 0)), 0, cap)
+		prof["magazine_ammo"] = mag_dict
+	if not prof.has("carried_heavy_item_id"):
+		prof["carried_heavy_item_id"] = ""
+
+
+func _get_weapon_mag_capacity(weapon_id: String) -> int:
+	if GameRegistry != null:
+		var w_def: WeaponDef = GameRegistry.get_weapon(weapon_id)
+		if w_def != null and w_def.mag_size > 0:
+			return w_def.mag_size
+	if weapon_id == "silenced_pistol":
+		return 12
+	if weapon_id == "ak47":
+		return 30
+	if weapon_id == "barrett_50cal":
+		return 5
+	return 0
 
 
 func ensure_profile(peer_id: int) -> Dictionary:
 	if not profiles.has(peer_id):
 		profiles[peer_id] = _create_default_profile(peer_id)
+	_ensure_profile_fields(peer_id, profiles[peer_id] as Dictionary)
 	_resize_hotbar_to_skill(peer_id)
 	return profiles[peer_id] as Dictionary
 
@@ -99,7 +160,7 @@ func get_profile(peer_id: int) -> Dictionary:
 func reset_profile(peer_id: int) -> void:
 	profiles[peer_id] = _create_default_profile(peer_id)
 	_emit_all_for_peer(peer_id)
-	_broadcast_profile_if_host(peer_id)
+	_sync_profile_mutation(peer_id)
 
 
 func reset_all_profiles() -> void:
@@ -110,7 +171,7 @@ func reset_all_profiles() -> void:
 	for pid: int in active_ids:
 		profiles[pid] = _create_default_profile(pid)
 		_emit_all_for_peer(pid)
-		_broadcast_profile_if_host(pid)
+		_sync_profile_mutation(pid)
 
 
 # --- Wallet Cash ---
@@ -127,7 +188,7 @@ func set_wallet_cash(peer_id: int, amount: int) -> void:
 	prof["wallet_cash"] = clamped
 	wallet_changed.emit(peer_id, clamped, clamped - old_val)
 	profile_updated.emit(peer_id)
-	_broadcast_profile_if_host(peer_id)
+	_sync_profile_mutation(peer_id)
 
 
 func add_wallet_cash(peer_id: int, delta: int) -> int:
@@ -137,7 +198,7 @@ func add_wallet_cash(peer_id: int, delta: int) -> int:
 	prof["wallet_cash"] = new_val
 	wallet_changed.emit(peer_id, new_val, new_val - old_val)
 	profile_updated.emit(peer_id)
-	_broadcast_profile_if_host(peer_id)
+	_sync_profile_mutation(peer_id)
 	return new_val
 
 
@@ -179,7 +240,7 @@ func set_skill_level(peer_id: int, skill_id: String, level: int) -> int:
 		_resize_hotbar_to_skill(peer_id)
 	skill_upgraded.emit(peer_id, skill_id, clamped)
 	profile_updated.emit(peer_id)
-	_broadcast_profile_if_host(peer_id)
+	_sync_profile_mutation(peer_id)
 	return clamped
 
 
@@ -202,7 +263,6 @@ func get_heavy_lift_level(peer_id: int = 1) -> int:
 
 
 func can_lift_heavy(peer_id: int = 1) -> bool:
-	# Lv 0 cannot lift heavy 2-hand loot, NPC corpses, or downed teammates.
 	return get_skill_level(peer_id, "heavy_lift_lv") >= 1
 
 
@@ -211,12 +271,10 @@ func can_carry_corpse_or_ally(peer_id: int = 1) -> bool:
 
 
 func can_sprint_while_carrying(peer_id: int = 1) -> bool:
-	# Lv 2 allows sprinting while carrying heavy items or bodies.
 	return get_skill_level(peer_id, "heavy_lift_lv") >= 2
 
 
 func get_stamina_multiplier(peer_id: int = 1) -> float:
-	# +25% per level -> max +100% (2.0x) at Lv 4.
 	var lv: int = get_skill_level(peer_id, "stamina_lv")
 	return 1.0 + 0.25 * float(lv)
 
@@ -226,24 +284,22 @@ func get_max_stamina(peer_id: int = 1, base_stamina: float = 100.0) -> float:
 
 
 func get_move_speed_multiplier(peer_id: int = 1) -> float:
-	# +12.5% per level -> max +50% (1.5x) at Lv 4.
 	var lv: int = get_skill_level(peer_id, "move_speed_lv")
 	return 1.0 + 0.125 * float(lv)
 
 
 func get_lockpick_speed_multiplier(peer_id: int = 1) -> float:
-	# Lv 1+ grants +50% lockpick speed (1.5x).
 	var lv: int = get_skill_level(peer_id, "lockpick_lv")
 	return 1.5 if lv >= 1 else 1.0
 
 
 func get_lockpick_noise_multiplier(peer_id: int = 1) -> float:
-	# Lv 2 makes lockpicking completely silent (0.0 noise).
+	# Lv 0 -> 1.0 (4.8m), Lv 1 -> ~0.5208 (2.5m), Lv 2 -> 0.0 (silent).
 	var lv: int = get_skill_level(peer_id, "lockpick_lv")
 	if lv >= 2:
 		return 0.0
 	if lv == 1:
-		return 0.75
+		return 2.5 / 4.8
 	return 1.0
 
 
@@ -252,13 +308,12 @@ func is_lockpick_silent(peer_id: int = 1) -> bool:
 
 
 func get_max_hotbar_slots(peer_id: int = 1) -> int:
-	# Base 5 slots + 1/lv -> max 10 slots at Lv 5.
 	var lv: int = get_skill_level(peer_id, "hotbar_slots_lv")
 	return clampi(BASE_HOTBAR_SLOTS + lv, BASE_HOTBAR_SLOTS, MAX_HOTBAR_SLOTS)
 
 
 func get_cut_percent(peer_id: int = 1) -> float:
-	# Base 20% + 5%/lv -> strictly capped at 40% (0.40) at Lv 4!
+	# Strictly 20% base + 5%/lv -> capped at 40% (0.40) per GDD.
 	var lv: int = get_skill_level(peer_id, "cut_bonus_lv")
 	return minf(BASE_CUT_PERCENT + CUT_BONUS_PER_LEVEL * float(lv), MAX_CUT_PERCENT_CAP)
 
@@ -292,7 +347,7 @@ func set_armor_tier(peer_id: int, tier: int) -> void:
 	prof["armor_tier"] = clamped
 	armor_changed.emit(peer_id, clamped)
 	profile_updated.emit(peer_id)
-	_broadcast_profile_if_host(peer_id)
+	_sync_profile_mutation(peer_id)
 
 
 func get_armor_damage_reduction(peer_id: int = 1) -> float:
@@ -315,11 +370,17 @@ func purchase_armor(peer_id: int, tier: int) -> bool:
 	return true
 
 
-# --- Utility Belt (Lockpicks, Zip-ties, Permanent Glass Cutter) & Ammo ---
+# --- Utility Belt (Lockpicks, Zip-ties, Permanent Glass Cutter) ---
 
 func get_lockpick_count(peer_id: int = 1) -> int:
 	var prof: Dictionary = ensure_profile(peer_id)
 	return maxi(int(prof.get("lockpick_count", 0)), 0)
+
+
+func set_lockpick_count(peer_id: int, count: int) -> void:
+	var prof: Dictionary = ensure_profile(peer_id)
+	prof["lockpick_count"] = maxi(count, 0)
+	_emit_utility_belt(peer_id)
 
 
 func add_lockpicks(peer_id: int, count: int) -> void:
@@ -339,6 +400,12 @@ func consume_lockpick(peer_id: int = 1) -> bool:
 func get_ziptie_count(peer_id: int = 1) -> int:
 	var prof: Dictionary = ensure_profile(peer_id)
 	return maxi(int(prof.get("ziptie_count", 0)), 0)
+
+
+func set_ziptie_count(peer_id: int, count: int) -> void:
+	var prof: Dictionary = ensure_profile(peer_id)
+	prof["ziptie_count"] = maxi(count, 0)
+	_emit_utility_belt(peer_id)
 
 
 func add_zipties(peer_id: int, count: int) -> void:
@@ -378,8 +445,10 @@ func _emit_utility_belt(peer_id: int) -> void:
 		get_has_glass_cutter(peer_id)
 	)
 	profile_updated.emit(peer_id)
-	_broadcast_profile_if_host(peer_id)
+	_sync_profile_mutation(peer_id)
 
+
+# --- Persisted Reserve Ammo & Magazine Ammo ---
 
 func get_ammo(peer_id: int, ammo_type: String) -> int:
 	if ammo_type.is_empty():
@@ -387,6 +456,17 @@ func get_ammo(peer_id: int, ammo_type: String) -> int:
 	var prof: Dictionary = ensure_profile(peer_id)
 	var ammo_dict: Dictionary = prof.get("ammo_reserve", {}) as Dictionary
 	return maxi(int(ammo_dict.get(ammo_type, 0)), 0)
+
+
+func set_ammo(peer_id: int, ammo_type: String, amount: int) -> void:
+	if ammo_type.is_empty():
+		return
+	var prof: Dictionary = ensure_profile(peer_id)
+	var ammo_dict: Dictionary = prof.get("ammo_reserve", {}) as Dictionary
+	ammo_dict[ammo_type] = maxi(amount, 0)
+	prof["ammo_reserve"] = ammo_dict
+	profile_updated.emit(peer_id)
+	_sync_profile_mutation(peer_id)
 
 
 func add_ammo(peer_id: int, ammo_type: String, amount: int) -> void:
@@ -397,7 +477,7 @@ func add_ammo(peer_id: int, ammo_type: String, amount: int) -> void:
 	ammo_dict[ammo_type] = maxi(int(ammo_dict.get(ammo_type, 0)) + amount, 0)
 	prof["ammo_reserve"] = ammo_dict
 	profile_updated.emit(peer_id)
-	_broadcast_profile_if_host(peer_id)
+	_sync_profile_mutation(peer_id)
 
 
 func consume_ammo(peer_id: int, ammo_type: String, amount: int = 1) -> bool:
@@ -408,6 +488,68 @@ func consume_ammo(peer_id: int, ammo_type: String, amount: int = 1) -> bool:
 		return false
 	add_ammo(peer_id, ammo_type, -amount)
 	return true
+
+
+func get_magazine_ammo(peer_id: int, weapon_id: String) -> int:
+	if weapon_id.is_empty():
+		return 0
+	var prof: Dictionary = ensure_profile(peer_id)
+	var mag_dict: Dictionary = prof.get("magazine_ammo", {}) as Dictionary
+	return maxi(int(mag_dict.get(weapon_id, 0)), 0)
+
+
+func set_magazine_ammo(peer_id: int, weapon_id: String, amount: int) -> int:
+	if weapon_id.is_empty():
+		return 0
+	var prof: Dictionary = ensure_profile(peer_id)
+	var mag_dict: Dictionary = prof.get("magazine_ammo", {}) as Dictionary
+	var cap: int = _get_weapon_mag_capacity(weapon_id)
+	var clamped: int = clampi(amount, 0, cap) if cap > 0 else maxi(amount, 0)
+	mag_dict[weapon_id] = clamped
+	prof["magazine_ammo"] = mag_dict
+
+	var reserve: int = 0
+	var w_def: WeaponDef = GameRegistry.get_weapon(weapon_id) if GameRegistry != null else null
+	if w_def != null and not w_def.ammo_type.is_empty():
+		reserve = get_ammo(peer_id, w_def.ammo_type)
+	ammo_changed.emit(peer_id, weapon_id, clamped, reserve)
+	profile_updated.emit(peer_id)
+	_sync_profile_mutation(peer_id)
+	return clamped
+
+
+func consume_magazine_ammo(peer_id: int, weapon_id: String, amount: int = 1) -> bool:
+	if weapon_id.is_empty() or amount <= 0:
+		return true
+	var cur: int = get_magazine_ammo(peer_id, weapon_id)
+	if cur < amount:
+		return false
+	set_magazine_ammo(peer_id, weapon_id, cur - amount)
+	return true
+
+
+func reload_weapon_magazine(peer_id: int, weapon_id: String) -> int:
+	var w_def: WeaponDef = GameRegistry.get_weapon(weapon_id) if GameRegistry != null else null
+	if w_def == null or not w_def.is_ranged or w_def.mag_size <= 0 or w_def.ammo_type.is_empty():
+		return 0
+	var cur_mag: int = get_magazine_ammo(peer_id, weapon_id)
+	var needed: int = maxi(w_def.mag_size - cur_mag, 0)
+	if needed <= 0:
+		return 0
+	var avail_reserve: int = get_ammo(peer_id, w_def.ammo_type)
+	var loaded: int = mini(needed, avail_reserve)
+	if loaded <= 0:
+		return 0
+	consume_ammo(peer_id, w_def.ammo_type, loaded)
+	set_magazine_ammo(peer_id, weapon_id, cur_mag + loaded)
+	return loaded
+
+
+func get_weapon_ammo_pair(peer_id: int, weapon_id: String) -> Vector2i:
+	var w_def: WeaponDef = GameRegistry.get_weapon(weapon_id) if GameRegistry != null else null
+	if w_def == null or not w_def.is_ranged:
+		return Vector2i.ZERO
+	return Vector2i(get_magazine_ammo(peer_id, weapon_id), get_ammo(peer_id, w_def.ammo_type))
 
 
 # --- Hotbar Slots (5..10) & Shop Purchasing ---
@@ -452,6 +594,7 @@ func set_selected_hotbar_slot(peer_id: int, slot_index: int) -> void:
 	var clamped: int = clampi(slot_index, 0, get_max_hotbar_slots(peer_id) - 1)
 	prof["selected_hotbar_slot"] = clamped
 	hotbar_changed.emit(peer_id, get_hotbar_items(peer_id), clamped)
+	_sync_profile_mutation(peer_id)
 
 
 func get_selected_hotbar_item_id(peer_id: int = 1) -> String:
@@ -481,7 +624,7 @@ func add_hotbar_item(peer_id: int, item_id: String) -> int:
 			prof["hotbar_items"] = items_arr
 			hotbar_changed.emit(peer_id, items_arr.duplicate(), get_selected_hotbar_slot(peer_id))
 			profile_updated.emit(peer_id)
-			_broadcast_profile_if_host(peer_id)
+			_sync_profile_mutation(peer_id)
 			return idx
 	return -1
 
@@ -496,7 +639,7 @@ func remove_hotbar_item_at(peer_id: int, slot_index: int) -> String:
 	prof["hotbar_items"] = items_arr
 	hotbar_changed.emit(peer_id, items_arr.duplicate(), get_selected_hotbar_slot(peer_id))
 	profile_updated.emit(peer_id)
-	_broadcast_profile_if_host(peer_id)
+	_sync_profile_mutation(peer_id)
 	return removed
 
 
@@ -564,8 +707,12 @@ func purchase_shop_item(peer_id: int, item_id: String) -> bool:
 		add_hotbar_item(peer_id, item_id)
 		if not def.weapon_id.is_empty():
 			var w_def: WeaponDef = GameRegistry.get_weapon(def.weapon_id)
-			if w_def != null and w_def.is_ranged and not w_def.ammo_type.is_empty():
-				add_ammo(peer_id, w_def.ammo_type, w_def.mag_size)
+			if w_def != null and w_def.is_ranged and w_def.mag_size > 0:
+				# Buying a gun loads 1 starter magazine (into mag if empty, else into reserve).
+				if get_magazine_ammo(peer_id, w_def.id) <= 0:
+					set_magazine_ammo(peer_id, w_def.id, w_def.mag_size)
+				elif not w_def.ammo_type.is_empty():
+					add_ammo(peer_id, w_def.ammo_type, w_def.mag_size)
 	return true
 
 
@@ -579,6 +726,7 @@ func confiscate_all_player_gear(peer_id: int) -> Dictionary:
 	var saved_zipties: int = get_ziptie_count(peer_id)
 	var saved_cutter: bool = get_has_glass_cutter(peer_id)
 	var saved_ammo: Dictionary = (prof.get("ammo_reserve", {}) as Dictionary).duplicate(true)
+	var saved_mag: Dictionary = (prof.get("magazine_ammo", {}) as Dictionary).duplicate(true)
 	var saved_heavy: String = String(prof.get("carried_heavy_item_id", ""))
 
 	var pkg: Dictionary = {
@@ -589,6 +737,7 @@ func confiscate_all_player_gear(peer_id: int) -> Dictionary:
 		"ziptie_count": saved_zipties,
 		"has_glass_cutter": saved_cutter,
 		"ammo_reserve": saved_ammo,
+		"magazine_ammo": saved_mag,
 		"carried_heavy_item_id": saved_heavy,
 	}
 
@@ -605,11 +754,16 @@ func confiscate_all_player_gear(peer_id: int) -> Dictionary:
 		"ammo_rifle": 0,
 		"ammo_50bmg": 0,
 	}
+	prof["magazine_ammo"] = {
+		"silenced_pistol": 0,
+		"ak47": 0,
+		"barrett_50cal": 0,
+	}
 	prof["carried_heavy_item_id"] = ""
 
 	gear_confiscated.emit(peer_id, pkg.duplicate(true))
 	_emit_all_for_peer(peer_id)
-	_broadcast_profile_if_host(peer_id)
+	_sync_profile_mutation(peer_id)
 	return pkg
 
 
@@ -631,6 +785,15 @@ func restore_confiscated_gear(peer_id: int, pkg: Dictionary) -> void:
 		cur_ammo[a_name] = int(cur_ammo.get(a_name, 0)) + maxi(int(pkg_ammo[a_name]), 0)
 	prof["ammo_reserve"] = cur_ammo
 
+	var cur_mag: Dictionary = (prof.get("magazine_ammo", {}) as Dictionary).duplicate(true)
+	var pkg_mag: Dictionary = pkg.get("magazine_ammo", {}) as Dictionary
+	for m_key: Variant in pkg_mag.keys():
+		var gun_name: String = String(m_key)
+		var cap: int = _get_weapon_mag_capacity(gun_name)
+		var combined: int = int(cur_mag.get(gun_name, 0)) + maxi(int(pkg_mag[m_key]), 0)
+		cur_mag[gun_name] = mini(combined, cap) if cap > 0 else combined
+	prof["magazine_ammo"] = cur_mag
+
 	var cur_hotbar: Array[String] = get_hotbar_items(peer_id)
 	var pkg_hotbar: Array = pkg.get("hotbar_items", []) as Array
 	for entry: Variant in pkg_hotbar:
@@ -645,7 +808,7 @@ func restore_confiscated_gear(peer_id: int, pkg: Dictionary) -> void:
 
 	gear_restored.emit(peer_id)
 	_emit_all_for_peer(peer_id)
-	_broadcast_profile_if_host(peer_id)
+	_sync_profile_mutation(peer_id)
 
 
 # --- Snapshot Export / Restore (Normal Mode Cycle Checkpoint) ---
@@ -660,9 +823,10 @@ func restore_profile_snapshot(peer_id: int, snapshot: Dictionary) -> void:
 		reset_profile(peer_id)
 		return
 	profiles[peer_id] = snapshot.duplicate(true)
+	_ensure_profile_fields(peer_id, profiles[peer_id] as Dictionary)
 	_resize_hotbar_to_skill(peer_id)
 	_emit_all_for_peer(peer_id)
-	_broadcast_profile_if_host(peer_id)
+	_sync_profile_mutation(peer_id)
 
 
 func export_all_profiles_snapshot() -> Dictionary:
@@ -675,9 +839,10 @@ func restore_all_profiles_snapshot(snapshot: Dictionary) -> void:
 		profiles[1] = _create_default_profile(1)
 	for k: Variant in profiles.keys():
 		var pid: int = int(k)
+		_ensure_profile_fields(pid, profiles[pid] as Dictionary)
 		_resize_hotbar_to_skill(pid)
 		_emit_all_for_peer(pid)
-		_broadcast_profile_if_host(pid)
+		_sync_profile_mutation(pid)
 
 
 func _emit_all_for_peer(peer_id: int) -> void:
@@ -690,18 +855,88 @@ func _emit_all_for_peer(peer_id: int) -> void:
 		get_ziptie_count(peer_id),
 		get_has_glass_cutter(peer_id)
 	)
+	for gun_id: String in ["silenced_pistol", "ak47", "barrett_50cal"]:
+		var pair: Vector2i = get_weapon_ammo_pair(peer_id, gun_id)
+		ammo_changed.emit(peer_id, gun_id, pair.x, pair.y)
 	profile_updated.emit(peer_id)
 
 
-func _broadcast_profile_if_host(peer_id: int) -> void:
-	if NetworkManager == null or not is_inside_tree():
+# --- 2-Way Client <-> Host Profile Synchronization ---
+
+func _sync_profile_mutation(peer_id: int) -> void:
+	if _applying_remote_rpc:
 		return
-	if NetworkManager.is_online_multiplayer and NetworkManager.is_host() and multiplayer.multiplayer_peer != null:
+	if NetworkManager == null or not NetworkManager.is_online_multiplayer or not is_inside_tree():
+		return
+	if multiplayer == null or multiplayer.multiplayer_peer == null:
+		return
+	if NetworkManager.is_host():
 		_rpc_sync_peer_profile.rpc(peer_id, ensure_profile(peer_id))
+	elif peer_id == NetworkManager.get_local_peer_id():
+		_rpc_client_push_profile_to_host.rpc_id(1, peer_id, ensure_profile(peer_id))
+
+
+@rpc("any_peer", "call_local", "reliable")
+func sync_peer_profile_rpc(peer_id: int, prof_data: Dictionary) -> void:
+	var sender: int = multiplayer.get_remote_sender_id() if is_inside_tree() and multiplayer != null else 0
+	if sender != 0 and sender != 1 and sender != peer_id:
+		return
+	var prev_guard: bool = _applying_remote_rpc
+	_applying_remote_rpc = true
+	profiles[peer_id] = prof_data.duplicate(true)
+	_ensure_profile_fields(peer_id, profiles[peer_id] as Dictionary)
+	_resize_hotbar_to_skill(peer_id)
+	_emit_all_for_peer(peer_id)
+	_applying_remote_rpc = prev_guard
+	if (
+		sender != 0
+		and NetworkManager != null
+		and NetworkManager.is_online_multiplayer
+		and NetworkManager.is_host()
+		and is_inside_tree()
+		and multiplayer.multiplayer_peer != null
+	):
+		_rpc_sync_peer_profile.rpc(peer_id, profiles[peer_id] as Dictionary)
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _rpc_client_push_profile_to_host(peer_id: int, prof_data: Dictionary) -> void:
+	if NetworkManager == null or not NetworkManager.is_host():
+		return
+	var sender: int = multiplayer.get_remote_sender_id() if is_inside_tree() and multiplayer != null else 0
+	if sender != 0 and sender != peer_id:
+		return
+	var prev_guard: bool = _applying_remote_rpc
+	_applying_remote_rpc = true
+	profiles[peer_id] = prof_data.duplicate(true)
+	_ensure_profile_fields(peer_id, profiles[peer_id] as Dictionary)
+	_resize_hotbar_to_skill(peer_id)
+	_emit_all_for_peer(peer_id)
+	_applying_remote_rpc = prev_guard
+	if NetworkManager.is_online_multiplayer and is_inside_tree() and multiplayer != null and multiplayer.multiplayer_peer != null:
+		_rpc_sync_peer_profile.rpc(peer_id, profiles[peer_id] as Dictionary)
 
 
 @rpc("authority", "call_remote", "reliable")
 func _rpc_sync_peer_profile(peer_id: int, prof_data: Dictionary) -> void:
+	var prev_guard: bool = _applying_remote_rpc
+	_applying_remote_rpc = true
 	profiles[peer_id] = prof_data.duplicate(true)
+	_ensure_profile_fields(peer_id, profiles[peer_id] as Dictionary)
 	_resize_hotbar_to_skill(peer_id)
 	_emit_all_for_peer(peer_id)
+	_applying_remote_rpc = prev_guard
+
+
+@rpc("authority", "call_remote", "reliable")
+func _rpc_sync_all_profiles(all_profiles: Dictionary) -> void:
+	var prev_guard: bool = _applying_remote_rpc
+	_applying_remote_rpc = true
+	for k: Variant in all_profiles.keys():
+		var pid: int = int(k)
+		var p_dict: Dictionary = (all_profiles[k] as Dictionary).duplicate(true)
+		profiles[pid] = p_dict
+		_ensure_profile_fields(pid, profiles[pid] as Dictionary)
+		_resize_hotbar_to_skill(pid)
+		_emit_all_for_peer(pid)
+	_applying_remote_rpc = prev_guard

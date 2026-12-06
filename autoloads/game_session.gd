@@ -1,10 +1,11 @@
 extends Node
 
 # GameSession Autoload ("*res://autoloads/game_session.gd")
-# Orchestrates the 3-day Quota cycle, +25% co-op quota scaling, loot sale distribution
-# (100% to shared Quota + 20%..40% personal wallet cut), Normal Mode Cycle-Start Snapshot
-# vs Hardcore 100% wipe, 21:00->07:00 night clock (~660s), early retreat, team wipe,
-# map unlock contribution pool, special map clue tracking, and 0..3 Wanted Stars.
+# Orchestrates the 3-day Quota cycle (Cycle 1 base = $650), +25% co-op quota scaling,
+# loot sale distribution (100% to shared Quota + 20%..40% personal wallet cut),
+# Normal Mode Cycle-Start Snapshot vs Hardcore 100% wipe, 21:00->07:00 night clock (~660s),
+# early retreat, team wipe, map unlock contribution pool, special map clue tracking,
+# 0..3 Wanted Stars, and full Co-op session + van_cargo_manifest synchronization.
 
 signal quota_updated(current_progress: int, target_quota: int)
 signal loot_sold(sale_amount: int, payouts_by_peer: Dictionary)
@@ -29,17 +30,17 @@ enum GameMode {
 }
 
 const DAYS_PER_CYCLE: int = 3
-const BASE_CYCLE_QUOTAS: Array[int] = [500, 900, 1400, 2000, 2800]
+const BASE_CYCLE_QUOTAS: Array[int] = [650, 1050, 1550, 2200, 3000]
 const COOP_EXTRA_PLAYER_QUOTA_BONUS: float = 0.25
-const NIGHT_DURATION_REAL_SECONDS: float = 660.0 # 11 minutes real time = 21:00 -> 07:00 (10 hours)
+const NIGHT_DURATION_REAL_SECONDS: float = 660.0
 const MAX_WANTED_STARS: int = 3
 
 var game_mode: int = GameMode.NORMAL
 var current_cycle_index: int = 0
 var highest_quota_milestone_reached: int = 0
 var current_day_in_cycle: int = 1
-var base_quota_target: int = 500
-var current_quota_target: int = 500
+var base_quota_target: int = 650
+var current_quota_target: int = 650
 var current_quota_progress: int = 0
 
 var is_in_heist_night: bool = false
@@ -82,6 +83,7 @@ func _process(delta: float) -> void:
 
 func _on_peer_list_changed(_peers: Array[int]) -> void:
 	refresh_quota_target()
+	_sync_state_if_host()
 
 
 func _reset_unlocked_maps_default() -> void:
@@ -153,7 +155,6 @@ func get_base_quota_for_cycle(cycle_idx: int) -> int:
 
 
 func compute_target_quota(base_quota: int, player_count: int) -> int:
-	# +25% quota target for each extra player beyond the first.
 	var extra_players: int = maxi(player_count - 1, 0)
 	var multiplier: float = 1.0 + COOP_EXTRA_PLAYER_QUOTA_BONUS * float(extra_players)
 	return roundi(float(maxi(base_quota, 0)) * multiplier)
@@ -177,7 +178,8 @@ func process_loot_sale(amount: int) -> Dictionary:
 	if amount <= 0:
 		return {"sold_value": 0, "quota_progress": current_quota_progress, "payouts": {}}
 	if NetworkManager != null and not NetworkManager.is_host():
-		_rpc_request_loot_sale.rpc_id(1, amount)
+		if is_inside_tree() and multiplayer.multiplayer_peer != null:
+			_rpc_request_loot_sale.rpc_id(1, amount)
 		return {"sold_value": amount, "quota_progress": current_quota_progress, "payouts": {}}
 
 	current_quota_progress += amount
@@ -210,6 +212,16 @@ func process_loot_batch_sale(total_loot_value: int) -> Dictionary:
 
 
 func sell_stolen_item_ids(item_ids: Array[String]) -> int:
+	if NetworkManager != null and not NetworkManager.is_host():
+		var est_val: int = 0
+		for item_id: String in item_ids:
+			var d: ItemDef = GameRegistry.get_item(item_id)
+			if d != null and d.is_stolen_loot:
+				est_val += maxi(d.base_value, 0)
+		if is_inside_tree() and multiplayer.multiplayer_peer != null:
+			_rpc_request_sell_item_ids.rpc_id(1, item_ids)
+		return est_val
+
 	var total_val: int = 0
 	for item_id: String in item_ids:
 		var def: ItemDef = GameRegistry.get_item(item_id)
@@ -227,6 +239,16 @@ func sell_stolen_item_ids(item_ids: Array[String]) -> int:
 func _rpc_request_loot_sale(amount: int) -> void:
 	if NetworkManager != null and NetworkManager.is_host():
 		process_loot_sale(amount)
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _rpc_request_sell_item_ids(item_ids: Array) -> void:
+	if NetworkManager == null or not NetworkManager.is_host():
+		return
+	var typed_ids: Array[String] = []
+	for x: Variant in item_ids:
+		typed_ids.append(String(x))
+	sell_stolen_item_ids(typed_ids)
 
 
 # --- Normal Mode Cycle-Start Snapshot vs Hardcore 100% Full Wipe ---
@@ -321,7 +343,6 @@ func complete_day_and_evaluate_quota() -> String:
 		_sync_state_if_host()
 		return "next_day"
 
-	# End of Day 3 -> evaluate Quota!
 	if current_quota_progress >= current_quota_target:
 		highest_quota_milestone_reached = maxi(highest_quota_milestone_reached, current_cycle_index + 1)
 		current_cycle_index += 1
@@ -350,8 +371,11 @@ func start_heist_night(map_id: String = "suburb_01") -> bool:
 		return false
 	if not is_map_unlocked(map_id):
 		return false
+	if NetworkManager != null and not NetworkManager.is_host():
+		if is_inside_tree() and multiplayer.multiplayer_peer != null:
+			_rpc_request_start_heist_night.rpc_id(1, map_id)
+		return true
 
-	# Mark any gear currently stored in the van manifest before launch as brought_before_heist.
 	mark_all_van_cargo_pre_heist()
 
 	is_in_heist_night = true
@@ -367,6 +391,12 @@ func start_heist_night(map_id: String = "suburb_01") -> bool:
 	if NetworkManager != null and NetworkManager.is_host():
 		NetworkManager.request_change_map(map_id)
 	return true
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _rpc_request_start_heist_night(map_id: String) -> void:
+	if NetworkManager != null and NetworkManager.is_host():
+		start_heist_night(map_id)
 
 
 func advance_night_clock(delta_sec: float) -> void:
@@ -402,7 +432,8 @@ func get_night_progress_ratio() -> float:
 
 func trigger_early_retreat() -> void:
 	if NetworkManager != null and not NetworkManager.is_host():
-		_rpc_request_early_retreat.rpc_id(1)
+		if is_inside_tree() and multiplayer.multiplayer_peer != null:
+			_rpc_request_early_retreat.rpc_id(1)
 		return
 	_finish_heist_and_return_to_hideout("early_retreat", false)
 
@@ -416,13 +447,13 @@ func _rpc_request_early_retreat() -> void:
 func trigger_morning_auto_return() -> void:
 	if NetworkManager != null and not NetworkManager.is_host():
 		return
-	# Hitting 07:00 safely returns everyone to Hideout with NO team wipe penalty.
 	_finish_heist_and_return_to_hideout("morning_0700", false)
 
 
 func trigger_team_wipe() -> void:
 	if NetworkManager != null and not NetworkManager.is_host():
-		_rpc_request_team_wipe.rpc_id(1)
+		if is_inside_tree() and multiplayer.multiplayer_peer != null:
+			_rpc_request_team_wipe.rpc_id(1)
 		return
 	wipe_stolen_van_cargo_manifest()
 	if is_inside_tree():
@@ -446,7 +477,6 @@ func _finish_heist_and_return_to_hideout(reason: String, was_team_wipe: bool) ->
 	active_heist_map_id = "hideout"
 	set_wanted_stars(0)
 
-	# Notify PoliceStation & EvidenceTable so jailed players are released and unclaimed evidence is destroyed.
 	if is_inside_tree():
 		get_tree().call_group("police_station", "on_night_ended", reason)
 		get_tree().call_group("evidence_table", "on_night_ended", reason)
@@ -465,6 +495,7 @@ func set_van_cargo_manifest(entries: Array[Dictionary]) -> void:
 	for e: Dictionary in entries:
 		copy_arr.append(e.duplicate(true))
 	van_cargo_manifest = copy_arr
+	_sync_state_if_host()
 
 
 func add_van_cargo_entry(item_id: String, brought_before_heist: bool) -> void:
@@ -473,6 +504,7 @@ func add_van_cargo_entry(item_id: String, brought_before_heist: bool) -> void:
 		"brought_before_heist": brought_before_heist,
 		"is_stolen_loot": GameRegistry.is_stolen_loot(item_id),
 	})
+	_sync_state_if_host()
 
 
 func get_van_cargo_manifest() -> Array[Dictionary]:
@@ -537,6 +569,11 @@ func get_map_unlock_remaining(map_id: String) -> int:
 func contribute_map_unlock(peer_id: int, map_id: String, amount: int) -> int:
 	if amount <= 0 or not can_contribute_map_unlock(map_id):
 		return 0
+	if NetworkManager != null and not NetworkManager.is_host():
+		if is_inside_tree() and multiplayer.multiplayer_peer != null:
+			_rpc_request_contribute_map_unlock.rpc_id(1, peer_id, map_id, amount)
+		return mini(amount, get_map_unlock_remaining(map_id))
+
 	var map_def: MapDef = GameRegistry.get_map(map_id)
 	if map_def == null:
 		return 0
@@ -564,9 +601,23 @@ func contribute_map_unlock(peer_id: int, map_id: String, amount: int) -> int:
 	return actual
 
 
+@rpc("any_peer", "call_remote", "reliable")
+func _rpc_request_contribute_map_unlock(peer_id: int, map_id: String, amount: int) -> void:
+	if NetworkManager == null or not NetworkManager.is_host():
+		return
+	var sender: int = multiplayer.get_remote_sender_id() if is_inside_tree() and multiplayer != null else 0
+	var actual_peer: int = sender if sender > 0 else peer_id
+	contribute_map_unlock(actual_peer, map_id, amount)
+
+
 func register_collected_clue(clue_id: String) -> bool:
 	if clue_id.is_empty():
 		return false
+	if NetworkManager != null and not NetworkManager.is_host():
+		if is_inside_tree() and multiplayer.multiplayer_peer != null:
+			_rpc_request_register_clue.rpc_id(1, clue_id)
+		return not has_collected_clue(clue_id)
+
 	var was_new: bool = not bool(collected_clues.get(clue_id, false))
 	collected_clues[clue_id] = true
 	if was_new:
@@ -575,6 +626,12 @@ func register_collected_clue(clue_id: String) -> bool:
 	_evaluate_clue_based_map_unlocks()
 	_sync_state_if_host()
 	return was_new
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _rpc_request_register_clue(clue_id: String) -> void:
+	if NetworkManager != null and NetworkManager.is_host():
+		register_collected_clue(clue_id)
 
 
 func _evaluate_clue_based_map_unlocks() -> void:
@@ -635,9 +692,19 @@ func set_wanted_stars(stars: int) -> void:
 
 
 func add_wanted_stars(delta_stars: int, min_floor: int = 0) -> int:
+	if NetworkManager != null and not NetworkManager.is_host():
+		if is_inside_tree() and multiplayer.multiplayer_peer != null:
+			_rpc_request_add_wanted_stars.rpc_id(1, delta_stars, min_floor)
+		return clampi(maxi(wanted_stars + delta_stars, min_floor), 0, MAX_WANTED_STARS)
 	var target: int = maxi(wanted_stars + delta_stars, min_floor)
 	set_wanted_stars(target)
 	return wanted_stars
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _rpc_request_add_wanted_stars(delta_stars: int, min_floor: int) -> void:
+	if NetworkManager != null and NetworkManager.is_host():
+		add_wanted_stars(delta_stars, min_floor)
 
 
 func report_lethal_corpse_discovered() -> int:
@@ -669,6 +736,7 @@ func _sync_state_if_host() -> void:
 			"unlocked_maps": unlocked_maps,
 			"map_unlock_contributions": map_unlock_contributions,
 			"collected_clues": collected_clues,
+			"van_cargo_manifest": van_cargo_manifest,
 		})
 
 
@@ -690,6 +758,14 @@ func _rpc_sync_session_state(state: Dictionary) -> void:
 	unlocked_maps = (state.get("unlocked_maps", unlocked_maps) as Dictionary).duplicate(true)
 	map_unlock_contributions = (state.get("map_unlock_contributions", {}) as Dictionary).duplicate(true)
 	collected_clues = (state.get("collected_clues", {}) as Dictionary).duplicate(true)
+
+	if state.has("van_cargo_manifest") and state["van_cargo_manifest"] is Array:
+		var raw_van: Array = state["van_cargo_manifest"] as Array
+		var synced_van: Array[Dictionary] = []
+		for entry: Variant in raw_van:
+			if entry is Dictionary:
+				synced_van.append((entry as Dictionary).duplicate(true))
+		van_cargo_manifest = synced_van
 
 	quota_updated.emit(current_quota_progress, current_quota_target)
 	day_changed.emit(current_day_in_cycle, current_cycle_index)

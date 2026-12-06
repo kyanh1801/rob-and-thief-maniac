@@ -1,0 +1,344 @@
+extends Node
+
+# SfxManager Autoload ("*res://autoloads/sfx_manager.gd")
+# Pooled UI & 3D spatial sound effects player with automatic .wav loading,
+# raw RIFF PCM fallback (pre-import), synthesized AudioStreamWAV fallback,
+# optional Co-op 3D RPC broadcast, and clean WASAPI shutdown on exit.
+
+signal sfx_played(sfx_id: String, is_3d: bool, world_pos: Vector3)
+
+const BUS_SFX: String = "SFX"
+const SFX_DIR: String = "res://assets/audio/sfx/"
+const UI_POOL_SIZE: int = 8
+const SPATIAL_POOL_SIZE: int = 16
+const SYNTH_MIX_RATE: int = 22050
+
+var master_volume_linear: float = 1.0
+var sfx_volume_linear: float = 1.0
+var play_count: int = 0
+var last_played_sfx_id: String = ""
+
+var _stream_cache: Dictionary = {}
+var _ui_pool: Array[AudioStreamPlayer] = []
+var _spatial_pool: Array[AudioStreamPlayer3D] = []
+var _ui_cursor: int = 0
+var _spatial_cursor: int = 0
+var _rng: RandomNumberGenerator = RandomNumberGenerator.new()
+var _shutting_down: bool = false
+
+
+func _ready() -> void:
+	_rng.randomize()
+	_ensure_sfx_bus()
+	_build_pools()
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_WM_CLOSE_REQUEST or what == NOTIFICATION_PREDELETE:
+		safe_shutdown_sfx()
+
+
+func _exit_tree() -> void:
+	safe_shutdown_sfx()
+
+
+func _ensure_sfx_bus() -> int:
+	var idx: int = AudioServer.get_bus_index(BUS_SFX)
+	if idx == -1:
+		AudioServer.add_bus()
+		idx = AudioServer.bus_count - 1
+		AudioServer.set_bus_name(idx, BUS_SFX)
+		AudioServer.set_bus_send(idx, "Master")
+	return idx
+
+
+func _build_pools() -> void:
+	if not _ui_pool.is_empty():
+		return
+	for i: int in range(UI_POOL_SIZE):
+		var p: AudioStreamPlayer = AudioStreamPlayer.new()
+		p.name = "UISfxPlayer_%d" % i
+		p.bus = BUS_SFX
+		add_child(p)
+		_ui_pool.append(p)
+	for i: int in range(SPATIAL_POOL_SIZE):
+		var p3d: AudioStreamPlayer3D = AudioStreamPlayer3D.new()
+		p3d.name = "SpatialSfxPlayer3D_%d" % i
+		p3d.bus = BUS_SFX
+		p3d.max_distance = 38.0
+		p3d.unit_size = 5.5
+		p3d.attenuation_model = AudioStreamPlayer3D.ATTENUATION_INVERSE_DISTANCE
+		add_child(p3d)
+		_spatial_pool.append(p3d)
+
+
+func safe_shutdown_sfx() -> void:
+	if _shutting_down:
+		return
+	_shutting_down = true
+	for p: AudioStreamPlayer in _ui_pool:
+		if p != null and is_instance_valid(p):
+			p.stop()
+	for p3d: AudioStreamPlayer3D in _spatial_pool:
+		if p3d != null and is_instance_valid(p3d):
+			p3d.stop()
+	AudioServer.lock()
+	var sfx_idx: int = AudioServer.get_bus_index(BUS_SFX)
+	if sfx_idx >= 0:
+		AudioServer.set_bus_mute(sfx_idx, true)
+	AudioServer.unlock()
+
+
+func set_master_volume_linear(val: float) -> void:
+	master_volume_linear = clampf(val, 0.0, 1.5)
+	var master_idx: int = AudioServer.get_bus_index("Master")
+	if master_idx >= 0:
+		if master_volume_linear <= 0.001:
+			AudioServer.set_bus_mute(master_idx, true)
+		else:
+			AudioServer.set_bus_mute(master_idx, false)
+			AudioServer.set_bus_volume_db(master_idx, linear_to_db(master_volume_linear))
+
+
+func get_master_volume_linear() -> float:
+	return master_volume_linear
+
+
+func set_sfx_volume_linear(val: float) -> void:
+	sfx_volume_linear = clampf(val, 0.0, 1.5)
+	var sfx_idx: int = _ensure_sfx_bus()
+	if sfx_idx >= 0:
+		if sfx_volume_linear <= 0.001:
+			AudioServer.set_bus_mute(sfx_idx, true)
+		else:
+			AudioServer.set_bus_mute(sfx_idx, false)
+			AudioServer.set_bus_volume_db(sfx_idx, linear_to_db(sfx_volume_linear))
+
+
+func get_sfx_volume_linear() -> float:
+	return sfx_volume_linear
+
+
+func has_sfx(sfx_id: String) -> bool:
+	if sfx_id.is_empty():
+		return false
+	return get_stream(sfx_id) != null
+
+
+func get_stream(sfx_id: String) -> AudioStream:
+	if sfx_id.is_empty():
+		return null
+	var clean_id: String = sfx_id.trim_suffix(".wav")
+	if _stream_cache.has(clean_id):
+		return _stream_cache[clean_id] as AudioStream
+
+	var wav_path: String = SFX_DIR + clean_id + ".wav"
+	var stream: AudioStream = null
+
+	if ResourceLoader.exists(wav_path):
+		var loaded: Resource = load(wav_path)
+		if loaded is AudioStream:
+			stream = loaded as AudioStream
+
+	if stream == null and FileAccess.file_exists(wav_path):
+		stream = _load_raw_pcm_wav_file(wav_path)
+
+	if stream == null:
+		stream = _synthesize_fallback_stream(clean_id)
+
+	_stream_cache[clean_id] = stream
+	return stream
+
+
+func play_ui(sfx_id: String, vol_db: float = 0.0) -> void:
+	if _shutting_down or sfx_id.is_empty():
+		return
+	var stream: AudioStream = get_stream(sfx_id)
+	if stream == null:
+		return
+	play_count += 1
+	last_played_sfx_id = sfx_id.trim_suffix(".wav")
+	sfx_played.emit(last_played_sfx_id, false, Vector3.ZERO)
+
+	if DisplayServer.get_name() == "headless" or _ui_pool.is_empty():
+		return
+	var player: AudioStreamPlayer = _ui_pool[_ui_cursor % _ui_pool.size()]
+	_ui_cursor = (_ui_cursor + 1) % _ui_pool.size()
+	if player != null and is_instance_valid(player):
+		player.stop()
+		player.stream = stream
+		player.volume_db = vol_db
+		player.pitch_scale = 1.0
+		player.play()
+
+
+func play_3d(
+	sfx_id: String,
+	pos: Vector3,
+	vol_db: float = 0.0,
+	pitch_jitter: float = 0.06,
+	sync_rpc: bool = false
+) -> void:
+	if _shutting_down or sfx_id.is_empty():
+		return
+	_play_3d_local(sfx_id, pos, vol_db, pitch_jitter)
+	if (
+		sync_rpc
+		and NetworkManager != null
+		and NetworkManager.is_online_multiplayer
+		and is_inside_tree()
+		and multiplayer.multiplayer_peer != null
+	):
+		_rpc_play_3d_remote.rpc(sfx_id, pos, vol_db, pitch_jitter)
+
+
+@rpc("any_peer", "call_remote", "unreliable")
+func _rpc_play_3d_remote(
+	sfx_id: String,
+	pos: Vector3,
+	vol_db: float,
+	pitch_jitter: float
+) -> void:
+	_play_3d_local(sfx_id, pos, vol_db, pitch_jitter)
+
+
+func _play_3d_local(
+	sfx_id: String,
+	pos: Vector3,
+	vol_db: float,
+	pitch_jitter: float
+) -> void:
+	if _shutting_down or sfx_id.is_empty():
+		return
+	var stream: AudioStream = get_stream(sfx_id)
+	if stream == null:
+		return
+	play_count += 1
+	last_played_sfx_id = sfx_id.trim_suffix(".wav")
+	sfx_played.emit(last_played_sfx_id, true, pos)
+
+	if DisplayServer.get_name() == "headless" or _spatial_pool.is_empty():
+		return
+	var p3d: AudioStreamPlayer3D = _spatial_pool[_spatial_cursor % _spatial_pool.size()]
+	_spatial_cursor = (_spatial_cursor + 1) % _spatial_pool.size()
+	if p3d != null and is_instance_valid(p3d) and p3d.is_inside_tree():
+		p3d.stop()
+		p3d.global_position = pos
+		p3d.stream = stream
+		p3d.volume_db = vol_db
+		var jitter: float = clampf(pitch_jitter, 0.0, 0.35)
+		p3d.pitch_scale = 1.0 + _rng.randf_range(-jitter, jitter) if jitter > 0.0 else 1.0
+		p3d.play()
+
+
+func _load_raw_pcm_wav_file(path: String) -> AudioStreamWAV:
+	var bytes: PackedByteArray = FileAccess.get_file_as_bytes(path)
+	if bytes.size() < 44:
+		return null
+	if bytes.slice(0, 4).get_string_from_ascii() != "RIFF":
+		return null
+	var channels: int = bytes.decode_u16(22)
+	var sample_rate: int = int(bytes.decode_u32(24))
+	var bits_per_sample: int = bytes.decode_u16(34)
+
+	var cursor: int = 12
+	var pcm_data: PackedByteArray = PackedByteArray()
+	while cursor + 8 <= bytes.size():
+		var chunk_id: String = bytes.slice(cursor, cursor + 4).get_string_from_ascii()
+		var chunk_size: int = int(bytes.decode_u32(cursor + 4))
+		cursor += 8
+		if chunk_id == "data":
+			var end_idx: int = mini(cursor + chunk_size, bytes.size())
+			pcm_data = bytes.slice(cursor, end_idx)
+			break
+		cursor += chunk_size
+	if pcm_data.is_empty():
+		return null
+
+	var wav: AudioStreamWAV = AudioStreamWAV.new()
+	wav.format = AudioStreamWAV.FORMAT_16_BITS if bits_per_sample == 16 else AudioStreamWAV.FORMAT_8_BITS
+	wav.mix_rate = maxi(sample_rate, 8000)
+	wav.stereo = channels >= 2
+	wav.data = pcm_data
+	return wav
+
+
+func _synthesize_fallback_stream(sfx_id: String) -> AudioStreamWAV:
+	var duration: float = 0.14
+	var base_freq: float = 280.0
+	var end_freq: float = 140.0
+	var noise_mix: float = 0.25
+	var gain: float = 0.45
+
+	if sfx_id.begins_with("step_"):
+		duration = 0.09
+		base_freq = 135.0 if sfx_id == "step_sprint" else 95.0
+		end_freq = 48.0
+		noise_mix = 0.45
+		gain = 0.35
+	elif sfx_id == "shot_barrett":
+		duration = 0.38
+		base_freq = 160.0
+		end_freq = 36.0
+		noise_mix = 0.78
+		gain = 0.72
+	elif sfx_id == "shot_ak47":
+		duration = 0.18
+		base_freq = 240.0
+		end_freq = 65.0
+		noise_mix = 0.70
+		gain = 0.62
+	elif sfx_id == "shot_silenced":
+		duration = 0.11
+		base_freq = 520.0
+		end_freq = 150.0
+		noise_mix = 0.55
+		gain = 0.35
+	elif sfx_id == "police_siren":
+		duration = 0.42
+		base_freq = 660.0
+		end_freq = 920.0
+		noise_mix = 0.02
+		gain = 0.42
+	elif sfx_id == "cash_lever" or sfx_id == "item_pickup" or sfx_id == "ping_mark":
+		duration = 0.16
+		base_freq = 540.0
+		end_freq = 880.0
+		noise_mix = 0.05
+		gain = 0.40
+	elif sfx_id == "ui_click" or sfx_id == "lockpick_tick" or sfx_id == "reload_click":
+		duration = 0.06
+		base_freq = 920.0
+		end_freq = 620.0
+		noise_mix = 0.15
+		gain = 0.32
+	elif sfx_id.contains("glass") or sfx_id.contains("door") or sfx_id == "heavy_thud":
+		duration = 0.22
+		base_freq = 220.0
+		end_freq = 55.0
+		noise_mix = 0.68
+		gain = 0.55
+
+	var sample_count: int = maxi(int(duration * float(SYNTH_MIX_RATE)), 64)
+	var pcm: PackedByteArray = PackedByteArray()
+	pcm.resize(sample_count * 2)
+
+	var phase: float = 0.0
+	var seed_state: int = absi(sfx_id.hash()) + 1337
+	for i: int in range(sample_count):
+		var t: float = float(i) / float(sample_count)
+		var env: float = pow(1.0 - t, 1.65)
+		var freq: float = lerpf(base_freq, end_freq, t)
+		phase += TAU * freq / float(SYNTH_MIX_RATE)
+		seed_state = int((seed_state * 1103515245 + 12345) & 0x7fffffff)
+		var white: float = (float(seed_state % 65536) / 32768.0) - 1.0
+		var sample_val: float = (sin(phase) * (1.0 - noise_mix) + white * noise_mix) * env * gain
+		var s16: int = clampi(int(round(sample_val * 32767.0)), -32768, 32767)
+		pcm.encode_s16(i * 2, s16)
+
+	var wav: AudioStreamWAV = AudioStreamWAV.new()
+	wav.format = AudioStreamWAV.FORMAT_16_BITS
+	wav.mix_rate = SYNTH_MIX_RATE
+	wav.stereo = false
+	wav.data = pcm
+	return wav
