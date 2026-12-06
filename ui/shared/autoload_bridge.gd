@@ -1,0 +1,188 @@
+class_name AutoloadBridge
+extends RefCounted
+
+
+static func get_autoload(tree: SceneTree, node_name: String) -> Node:
+	if tree == null or tree.root == null:
+		return null
+	return tree.root.get_node_or_null(node_name)
+
+
+static func get_local_peer_id(tree: SceneTree) -> int:
+	var nm: Node = get_autoload(tree, "NetworkManager")
+	if nm != null and nm.has_method("get_local_peer_id"):
+		return int(nm.call("get_local_peer_id"))
+	if tree != null and tree.get_multiplayer() != null and tree.get_multiplayer().has_multiplayer_peer():
+		var uid: int = tree.get_multiplayer().get_unique_id()
+		if uid > 0:
+			return uid
+	return 1
+
+
+static func is_host_authority(tree: SceneTree) -> bool:
+	var nm: Node = get_autoload(tree, "NetworkManager")
+	if nm != null and nm.has_method("is_host"):
+		return bool(nm.call("is_host"))
+	if tree == null or tree.get_multiplayer() == null:
+		return true
+	if not tree.get_multiplayer().has_multiplayer_peer():
+		return true
+	return tree.get_multiplayer().is_server()
+
+
+static func set_hardcore_mode(tree: SceneTree, hardcore: bool) -> void:
+	var gs: Node = get_autoload(tree, "GameSession")
+	if gs == null:
+		return
+	var mode_int: int = 1 if hardcore else 0
+	if gs.has_method("set_game_mode"):
+		gs.call("set_game_mode", mode_int)
+	elif "game_mode" in gs:
+		gs.set("game_mode", mode_int)
+
+
+static func is_hardcore_mode(tree: SceneTree) -> bool:
+	var gs: Node = get_autoload(tree, "GameSession")
+	if gs == null:
+		return false
+	if gs.has_method("is_hardcore_mode"):
+		return bool(gs.call("is_hardcore_mode"))
+	if "game_mode" in gs:
+		return int(gs.get("game_mode")) == 1
+	return false
+
+
+static func set_local_player_customization(tree: SceneTree, player_name: String, mask_color: Color) -> void:
+	var peer_id: int = get_local_peer_id(tree)
+	var nm: Node = get_autoload(tree, "NetworkManager")
+	if nm != null:
+		if nm.has_method("set_player_name"):
+			nm.call("set_player_name", peer_id, player_name)
+		if nm.has_method("set_player_mask_color"):
+			nm.call("set_player_mask_color", peer_id, mask_color)
+
+
+static func start_solo_session(
+	tree: SceneTree,
+	hardcore: bool,
+	player_name: String = "Siêu Trộm",
+	mask_color: Color = Color(0.88, 0.20, 0.24, 1.0)
+) -> bool:
+	var mode_int: int = 1 if hardcore else 0
+	var nm: Node = get_autoload(tree, "NetworkManager")
+	if nm != null and nm.has_method("start_solo_game"):
+		nm.call("start_solo_game", player_name, mask_color)
+	var gs: Node = get_autoload(tree, "GameSession")
+	if gs != null and gs.has_method("start_new_campaign"):
+		gs.call("start_new_campaign", mode_int, true)
+		return true
+	return transition_to_map(tree, "hideout", "res://maps/hideout/hideout_map.tscn")
+
+
+static func host_coop_session(
+	tree: SceneTree,
+	port: int,
+	hardcore: bool,
+	player_name: String = "Chủ Phòng",
+	mask_color: Color = Color(0.88, 0.20, 0.24, 1.0)
+) -> bool:
+	var mode_int: int = 1 if hardcore else 0
+	var nm: Node = get_autoload(tree, "NetworkManager")
+	if nm != null and nm.has_method("host_game"):
+		var err: int = int(nm.call("host_game", port, 4, player_name, mask_color))
+		if err != OK:
+			return false
+	var gs: Node = get_autoload(tree, "GameSession")
+	if gs != null and gs.has_method("start_new_campaign"):
+		gs.call("start_new_campaign", mode_int, true)
+		return true
+	return transition_to_map(tree, "hideout", "res://maps/hideout/hideout_map.tscn")
+
+
+static func join_coop_session(
+	tree: SceneTree,
+	ip: String,
+	port: int,
+	player_name: String = "Đồng Đội",
+	mask_color: Color = Color(0.16, 0.78, 0.62, 1.0)
+) -> bool:
+	var nm: Node = get_autoload(tree, "NetworkManager")
+	if nm == null:
+		return false
+	if nm.has_method("join_game"):
+		var err: int = int(nm.call("join_game", ip, port, player_name, mask_color))
+		return err == OK
+	return false
+
+
+static func transition_to_map(tree: SceneTree, map_id: String, fallback_scene_path: String) -> bool:
+	if tree == null:
+		return false
+	var gs: Node = get_autoload(tree, "GameSession")
+	if map_id != "hideout" and gs != null and gs.has_method("start_heist_night"):
+		if bool(gs.call("start_heist_night", map_id)):
+			return true
+	var nm: Node = get_autoload(tree, "NetworkManager")
+	if nm != null and nm.has_method("request_change_map"):
+		if bool(nm.call("request_change_map", map_id)):
+			return true
+	if ResourceLoader.exists(fallback_scene_path):
+		return tree.change_scene_to_file(fallback_scene_path) == OK
+	return false
+
+
+static func get_wallet_cash(tree: SceneTree, peer_id: int) -> int:
+	var pps: Node = get_autoload(tree, "PlayerProfileStore")
+	if pps != null and pps.has_method("get_wallet_cash"):
+		return int(pps.call("get_wallet_cash", peer_id))
+	return 0
+
+
+static func get_cut_percent_display(tree: SceneTree, peer_id: int) -> int:
+	var pps: Node = get_autoload(tree, "PlayerProfileStore")
+	if pps != null and pps.has_method("get_cut_percent"):
+		var raw: float = float(pps.call("get_cut_percent", peer_id))
+		if raw <= 1.0:
+			return roundi(raw * 100.0)
+		return roundi(raw)
+	var lv: int = get_skill_level(tree, peer_id, "cut_bonus_lv")
+	return mini(20 + lv * 5, 40)
+
+
+static func get_skill_level(tree: SceneTree, peer_id: int, skill_key: String) -> int:
+	var pps: Node = get_autoload(tree, "PlayerProfileStore")
+	if pps != null and pps.has_method("get_skill_level"):
+		return int(pps.call("get_skill_level", peer_id, skill_key))
+	return 0
+
+
+static func get_armor_tier(tree: SceneTree, peer_id: int) -> int:
+	var pps: Node = get_autoload(tree, "PlayerProfileStore")
+	if pps != null and pps.has_method("get_armor_tier"):
+		return int(pps.call("get_armor_tier", peer_id))
+	return 0
+
+
+static func get_hotbar_max_slots(tree: SceneTree, peer_id: int) -> int:
+	var pps: Node = get_autoload(tree, "PlayerProfileStore")
+	if pps != null and pps.has_method("get_max_hotbar_slots"):
+		return clampi(int(pps.call("get_max_hotbar_slots", peer_id)), 5, 10)
+	return clampi(5 + get_skill_level(tree, peer_id, "hotbar_slots_lv"), 5, 10)
+
+
+static func get_utility_counts(tree: SceneTree, peer_id: int) -> Dictionary:
+	var out: Dictionary = {
+		"lockpick_count": 0,
+		"ziptie_count": 0,
+		"has_glass_cutter": false,
+	}
+	var pps: Node = get_autoload(tree, "PlayerProfileStore")
+	if pps == null:
+		return out
+	if pps.has_method("get_lockpick_count"):
+		out["lockpick_count"] = int(pps.call("get_lockpick_count", peer_id))
+	if pps.has_method("get_ziptie_count"):
+		out["ziptie_count"] = int(pps.call("get_ziptie_count", peer_id))
+	if pps.has_method("get_has_glass_cutter"):
+		out["has_glass_cutter"] = bool(pps.call("get_has_glass_cutter", peer_id))
+	return out

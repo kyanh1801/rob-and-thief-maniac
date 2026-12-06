@@ -1,0 +1,434 @@
+[gd_scene load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://ui/hud/hud.gd" id="1_hud"]
+
+[node name="HUD" type="CanvasLayer"]
+layer = 10
+script = ExtResource("1_hud")
+
+[node name="RootControl" type="Control" parent="."]
+layout_mode = 3
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+
+[node name="CarryObscureBanner" type="ColorRect" parent="RootControl"]
+visible = false
+layout_mode = 1
+anchors_preset = 8
+anchor_left = 0.5
+anchor_top = 0.5
+anchor_right = 0.5
+anchor_bottom = 0.5
+offset_left = -210.0
+offset_top = 20.0
+offset_right = 210.0
+offset_bottom = 220.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+color = Color(0.08, 0.08, 0.1, 0.55)
+
+[node name="TopCenterAnchor" type="CenterContainer" parent="RootControl"]
+layout_mode = 1
+anchors_preset = 5
+anchor_left = 0.5
+anchor_right = 0.5
+offset_left = -210.0
+offset_top = 12.0
+offset_right = 210.0
+offset_bottom = 82.0
+grow_horizontal = 2
+mouse_filter = 2
+
+[node name="WantedCard" type="PanelContainer" parent="RootControl/TopCenterAnchor"]
+custom_minimum_size = Vector2(360, 62)
+layout_mode = 2
+mouse_filter = 2
+
+[node name="VBox" type="VBoxContainer" parent="RootControl/TopCenterAnchor/WantedCard"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/separation = 2
+
+[node name="StarsLabel" type="Label" parent="RootControl/TopCenterAnchor/WantedCard/VBox"]
+layout_mode = 2
+theme_override_font_sizes/font_size = 22
+text = "☆ ☆ ☆"
+horizontal_alignment = 1
+
+[node name="WantedSubLabel" type="Label" parent="RootControl/TopCenterAnchor/WantedCard/VBox"]
+layout_mode = 2
+theme_override_font_sizes/font_size = 13
+text = "0 Sao: Khu phố bình thường"
+horizontal_alignment = 1
+
+[node name="TopRightCard" type="PanelContainer" parent="RootControl"]
+layout_mode = 1
+anchors_preset = 1
+anchor_left = 1.0
+anchor_right = 1.0
+offset_left = -356.0
+offset_top = 12.0
+offset_right = -14.0
+offset_bottom = 148.0
+grow_horizontal = 0
+mouse_filter = 2
+
+[node name="VBox" type="VBoxContainer" parent="RootControl/TopRightCard"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/separation = 5
+
+[node name="ClockRow" type="HBoxContainer" parent="RootControl/TopRightCard/VBox"]
+layout_mode = 2
+mouse_filter = 2
+
+[node name="ClockLabel" type="Label" parent="RootControl/TopRightCard/VBox/ClockRow"]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_colors/font_color = Color(1, 0.86, 0.3, 1)
+theme_override_font_sizes/font_size = 16
+text = "🕒 21:00 -> 07:00"
+
+[node name="DayModeLabel" type="Label" parent="RootControl/TopRightCard/VBox/ClockRow"]
+layout_mode = 2
+theme_override_font_sizes/font_size = 14
+text = "Ngày 1/3 [THƯỜNG]"
+
+[node name="QuotaLabel" type="Label" parent="RootControl/TopRightCard/VBox"]
+layout_mode = 2
+theme_override_font_sizes/font_size = 14
+text = "Quota Nhóm: $0 / $300"
+
+[node name="QuotaBar" type="ProgressBar" parent="RootControl/TopRightCard/VBox"]
+custom_minimum_size = Vector2(0, 14)
+layout_mode = 2
+mouse_filter = 2
+max_value = 300.0
+show_percentage = false
+
+[node name="WalletCutLabel" type="Label" parent="RootControl/TopRightCard/VBox"]
+layout_mode = 2
+theme_override_colors/font_color = Color(0.32, 0.94, 0.56, 1)
+theme_override_font_sizes/font_size = 14
+text = "Ví Riêng: $0  |  Hoa Hồng: 20%"
+
+[node name="BottomLeftCard" type="PanelContainer" parent="RootControl"]
+layout_mode = 1
+anchors_preset = 2
+anchor_top = 1.0
+anchor_bottom = 1.0
+offset_left = 14.0
+offset_top = -205.0
+offset_right = 352.0
+offset_bottom = -14.0
+grow_vertical = 0
+mouse_filter = 2
+
+[node name="VBox" type="VBoxContainer" parent="RootControl/BottomLeftCard"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/separation = 5
+
+[node name="StanceLabel" type="Label" parent="RootControl/BottomLeftCard/VBox"]
+layout_mode = 2
+theme_override_colors/font_color = Color(0.95, 0.97, 1, 1)
+theme_override_font_sizes/font_size = 14
+text = "Tư thế: Đứng đi bộ"
+
+[node name="HpRow" type="HBoxContainer" parent="RootControl/BottomLeftCard/VBox"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/separation = 8
+
+[node name="HpLabel" type="Label" parent="RootControl/BottomLeftCard/VBox/HpRow"]
+custom_minimum_size = Vector2(126, 0)
+layout_mode = 2
+theme_override_font_sizes/font_size = 12
+text = "Máu: 100 / 100"
+
+[node name="HpBar" type="ProgressBar" parent="RootControl/BottomLeftCard/VBox/HpRow"]
+custom_minimum_size = Vector2(0, 14)
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 4
+mouse_filter = 2
+value = 100.0
+show_percentage = false
+
+[node name="ArmorRow" type="HBoxContainer" parent="RootControl/BottomLeftCard/VBox"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/separation = 8
+
+[node name="ArmorLabel" type="Label" parent="RootControl/BottomLeftCard/VBox/ArmorRow"]
+custom_minimum_size = Vector2(126, 0)
+layout_mode = 2
+theme_override_font_sizes/font_size = 12
+text = "Giáp Cấp 0 (0%)"
+
+[node name="ArmorBar" type="ProgressBar" parent="RootControl/BottomLeftCard/VBox/ArmorRow"]
+custom_minimum_size = Vector2(0, 14)
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 4
+mouse_filter = 2
+max_value = 45.0
+show_percentage = false
+
+[node name="StaminaRow" type="HBoxContainer" parent="RootControl/BottomLeftCard/VBox"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/separation = 8
+
+[node name="StaminaLabel" type="Label" parent="RootControl/BottomLeftCard/VBox/StaminaRow"]
+custom_minimum_size = Vector2(126, 0)
+layout_mode = 2
+theme_override_font_sizes/font_size = 12
+text = "Thể lực: 100 / 100"
+
+[node name="StaminaBar" type="ProgressBar" parent="RootControl/BottomLeftCard/VBox/StaminaRow"]
+custom_minimum_size = Vector2(0, 14)
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 4
+mouse_filter = 2
+value = 100.0
+show_percentage = false
+
+[node name="MicRow" type="HBoxContainer" parent="RootControl/BottomLeftCard/VBox"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/separation = 8
+
+[node name="MicLabel" type="Label" parent="RootControl/BottomLeftCard/VBox/MicRow"]
+custom_minimum_size = Vector2(126, 0)
+layout_mode = 2
+theme_override_font_sizes/font_size = 12
+text = "🎙 Độ Ồn Mic: 0%"
+
+[node name="MicBar" type="ProgressBar" parent="RootControl/BottomLeftCard/VBox/MicRow"]
+custom_minimum_size = Vector2(0, 14)
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 4
+mouse_filter = 2
+show_percentage = false
+
+[node name="MicWarnLabel" type="Label" parent="RootControl/BottomLeftCard/VBox"]
+visible = false
+layout_mode = 2
+theme_override_colors/font_color = Color(1, 0.28, 0.28, 1)
+theme_override_font_sizes/font_size = 12
+text = "⚠ CẢNH BÁO: BẠN ĐANG NÓI QUÁ TO!"
+
+[node name="BottomCenterAnchor" type="CenterContainer" parent="RootControl"]
+layout_mode = 1
+anchors_preset = 7
+anchor_left = 0.5
+anchor_top = 1.0
+anchor_right = 0.5
+anchor_bottom = 1.0
+offset_left = -450.0
+offset_top = -92.0
+offset_right = 450.0
+offset_bottom = -12.0
+grow_horizontal = 2
+grow_vertical = 0
+mouse_filter = 2
+
+[node name="HotbarBarCard" type="PanelContainer" parent="RootControl/BottomCenterAnchor"]
+layout_mode = 2
+mouse_filter = 2
+
+[node name="HBox" type="HBoxContainer" parent="RootControl/BottomCenterAnchor/HotbarBarCard"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/separation = 10
+
+[node name="HotbarSlotsRow" type="HBoxContainer" parent="RootControl/BottomCenterAnchor/HotbarBarCard/HBox"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/separation = 6
+
+[node name="VSeparator" type="VSeparator" parent="RootControl/BottomCenterAnchor/HotbarBarCard/HBox"]
+layout_mode = 2
+mouse_filter = 2
+
+[node name="UtilityRow" type="HBoxContainer" parent="RootControl/BottomCenterAnchor/HotbarBarCard/HBox"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/separation = 6
+
+[node name="UtilLockpick" type="PanelContainer" parent="RootControl/BottomCenterAnchor/HotbarBarCard/HBox/UtilityRow"]
+custom_minimum_size = Vector2(88, 56)
+layout_mode = 2
+mouse_filter = 2
+
+[node name="Label" type="Label" parent="RootControl/BottomCenterAnchor/HotbarBarCard/HBox/UtilityRow/UtilLockpick"]
+layout_mode = 2
+theme_override_font_sizes/font_size = 11
+text = "🔑 Kẹp khóa
+x0"
+horizontal_alignment = 1
+vertical_alignment = 1
+
+[node name="UtilZiptie" type="PanelContainer" parent="RootControl/BottomCenterAnchor/HotbarBarCard/HBox/UtilityRow"]
+custom_minimum_size = Vector2(84, 56)
+layout_mode = 2
+mouse_filter = 2
+
+[node name="Label" type="Label" parent="RootControl/BottomCenterAnchor/HotbarBarCard/HBox/UtilityRow/UtilZiptie"]
+layout_mode = 2
+theme_override_font_sizes/font_size = 11
+text = "➰ Dây rút
+x0"
+horizontal_alignment = 1
+vertical_alignment = 1
+
+[node name="UtilGlassCutter" type="PanelContainer" parent="RootControl/BottomCenterAnchor/HotbarBarCard/HBox/UtilityRow"]
+custom_minimum_size = Vector2(98, 56)
+layout_mode = 2
+mouse_filter = 2
+
+[node name="Label" type="Label" parent="RootControl/BottomCenterAnchor/HotbarBarCard/HBox/UtilityRow/UtilGlassCutter"]
+layout_mode = 2
+theme_override_font_sizes/font_size = 11
+text = "💎 Dao cắt kính
+Chưa có"
+horizontal_alignment = 1
+vertical_alignment = 1
+
+[node name="CenterOverlay" type="Control" parent="RootControl"]
+layout_mode = 1
+anchors_preset = 8
+anchor_left = 0.5
+anchor_top = 0.5
+anchor_right = 0.5
+anchor_bottom = 0.5
+offset_left = -240.0
+offset_top = -120.0
+offset_right = 240.0
+offset_bottom = 140.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+
+[node name="CrosshairDot" type="ColorRect" parent="RootControl/CenterOverlay"]
+layout_mode = 1
+anchors_preset = 8
+anchor_left = 0.5
+anchor_top = 0.5
+anchor_right = 0.5
+anchor_bottom = 0.5
+offset_left = -3.0
+offset_top = -13.0
+offset_right = 3.0
+offset_bottom = -7.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+color = Color(1, 1, 1, 0.9)
+
+[node name="ToastCard" type="PanelContainer" parent="RootControl/CenterOverlay"]
+visible = false
+layout_mode = 1
+anchors_preset = 5
+anchor_left = 0.5
+anchor_right = 0.5
+offset_left = -220.0
+offset_top = 0.0
+offset_right = 220.0
+offset_bottom = 44.0
+grow_horizontal = 2
+mouse_filter = 2
+
+[node name="ToastLabel" type="Label" parent="RootControl/CenterOverlay/ToastCard"]
+layout_mode = 2
+theme_override_font_sizes/font_size = 15
+text = "Cần Skill Khuân Nặng Cấp 1"
+horizontal_alignment = 1
+
+[node name="PromptCard" type="PanelContainer" parent="RootControl/CenterOverlay"]
+visible = false
+layout_mode = 1
+anchors_preset = 7
+anchor_left = 0.5
+anchor_top = 1.0
+anchor_right = 0.5
+anchor_bottom = 1.0
+offset_left = -230.0
+offset_top = -84.0
+offset_right = 230.0
+offset_bottom = -12.0
+grow_horizontal = 2
+grow_vertical = 0
+mouse_filter = 2
+
+[node name="VBox" type="VBoxContainer" parent="RootControl/CenterOverlay/PromptCard"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/separation = 3
+
+[node name="PromptMainLabel" type="Label" parent="RootControl/CenterOverlay/PromptCard/VBox"]
+layout_mode = 2
+theme_override_colors/font_color = Color(1, 0.88, 0.3, 1)
+theme_override_font_sizes/font_size = 16
+text = "[E] Nhặt vật phẩm"
+horizontal_alignment = 1
+
+[node name="PromptHintsLabel" type="Label" parent="RootControl/CenterOverlay/PromptCard/VBox"]
+layout_mode = 2
+theme_override_colors/font_color = Color(0.75, 0.82, 0.92, 1)
+theme_override_font_sizes/font_size = 11
+text = "[E] Nhặt | [F] Cạy khóa / Trói dây rút | [Q] Ping đánh dấu"
+horizontal_alignment = 1
+
+[node name="BottomRightChatCard" type="PanelContainer" parent="RootControl"]
+layout_mode = 1
+anchors_preset = 3
+anchor_left = 1.0
+anchor_top = 1.0
+anchor_right = 1.0
+anchor_bottom = 1.0
+offset_left = -332.0
+offset_top = -205.0
+offset_right = -14.0
+offset_bottom = -14.0
+grow_horizontal = 0
+grow_vertical = 0
+
+[node name="VBox" type="VBoxContainer" parent="RootControl/BottomRightChatCard"]
+layout_mode = 2
+theme_override_constants/separation = 6
+
+[node name="ChatTitle" type="Label" parent="RootControl/BottomRightChatCard/VBox"]
+layout_mode = 2
+theme_override_colors/font_color = Color(0.78, 0.86, 0.96, 1)
+theme_override_font_sizes/font_size = 12
+text = "💬 CHAT NHÓM CO-OP ([Enter] Nhập)"
+
+[node name="ChatLog" type="RichTextLabel" parent="RootControl/BottomRightChatCard/VBox"]
+layout_mode = 2
+size_flags_vertical = 3
+bbcode_enabled = true
+scroll_following = true
+
+[node name="ChatInputRow" type="HBoxContainer" parent="RootControl/BottomRightChatCard/VBox"]
+layout_mode = 2
+theme_override_constants/separation = 6
+
+[node name="ChatInput" type="LineEdit" parent="RootControl/BottomRightChatCard/VBox/ChatInputRow"]
+layout_mode = 2
+size_flags_horizontal = 3
+placeholder_text = "Nhắn cho đồng đội..."
+max_length = 140
+
+[node name="BtnSendChat" type="Button" parent="RootControl/BottomRightChatCard/VBox/ChatInputRow"]
+custom_minimum_size = Vector2(56, 0)
+layout_mode = 2
+text = "Gửi"
