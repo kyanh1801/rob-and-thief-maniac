@@ -1,0 +1,260 @@
+[gd_scene load_steps=3 format=3]
+
+[ext_resource type="Script" path="res://ui/main_menu/main_menu.gd" id="1_menu"]
+[ext_resource type="Script" path="res://ui/shared/pill_mask_preview.gd" id="2_mask"]
+
+[node name="MainMenu" type="Control"]
+layout_mode = 3
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+script = ExtResource("1_menu")
+
+[node name="Backdrop" type="ColorRect" parent="."]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+color = Color(0.03, 0.05, 0.09, 1)
+
+[node name="TopAccentStripe" type="ColorRect" parent="."]
+layout_mode = 1
+anchors_preset = 10
+anchor_right = 1.0
+offset_bottom = 6.0
+grow_horizontal = 2
+color = Color(1, 0.82, 0.22, 1)
+
+[node name="CenterContainer" type="CenterContainer" parent="."]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+
+[node name="MainCard" type="PanelContainer" parent="CenterContainer"]
+custom_minimum_size = Vector2(980, 610)
+layout_mode = 2
+
+[node name="RootVBox" type="VBoxContainer" parent="CenterContainer/MainCard"]
+layout_mode = 2
+theme_override_constants/separation = 14
+
+[node name="HeaderVBox" type="VBoxContainer" parent="CenterContainer/MainCard/RootVBox"]
+layout_mode = 2
+theme_override_constants/separation = 4
+
+[node name="TitleLabel" type="Label" parent="CenterContainer/MainCard/RootVBox/HeaderVBox"]
+layout_mode = 2
+theme_override_colors/font_color = Color(1, 0.85, 0.25, 1)
+theme_override_font_sizes/font_size = 38
+text = "ROB AND THIEF"
+horizontal_alignment = 1
+
+[node name="SubtitleLabel" type="Label" parent="CenterContainer/MainCard/RootVBox/HeaderVBox"]
+layout_mode = 2
+theme_override_colors/font_color = Color(0.82, 0.88, 0.96, 1)
+theme_override_font_sizes/font_size = 15
+text = "PHI VỤ ĐẦU VIÊN THUỐC MẮT LỒI — CO-OP 1–4 NGƯỜI TRỘM CƯỚP HÀI HƯỚC"
+horizontal_alignment = 1
+
+[node name="BodyHBox" type="HBoxContainer" parent="CenterContainer/MainCard/RootVBox"]
+layout_mode = 2
+size_flags_vertical = 3
+theme_override_constants/separation = 16
+
+[node name="LeftColumn" type="VBoxContainer" parent="CenterContainer/MainCard/RootVBox/BodyHBox"]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_constants/separation = 12
+
+[node name="ProfileCard" type="PanelContainer" parent="CenterContainer/MainCard/RootVBox/BodyHBox/LeftColumn"]
+layout_mode = 2
+size_flags_vertical = 3
+
+[node name="VBox" type="VBoxContainer" parent="CenterContainer/MainCard/RootVBox/BodyHBox/LeftColumn/ProfileCard"]
+layout_mode = 2
+theme_override_constants/separation = 10
+
+[node name="SectionTitle" type="Label" parent="CenterContainer/MainCard/RootVBox/BodyHBox/LeftColumn/ProfileCard/VBox"]
+layout_mode = 2
+theme_override_colors/font_color = Color(1, 0.84, 0.25, 1)
+theme_override_font_sizes/font_size = 18
+text = "1. HỒ SƠ & CHỌN MÀU MẶT NẠ"
+
+[node name="NameRow" type="HBoxContainer" parent="CenterContainer/MainCard/RootVBox/BodyHBox/LeftColumn/ProfileCard/VBox"]
+layout_mode = 2
+theme_override_constants/separation = 10
+
+[node name="NameLabel" type="Label" parent="CenterContainer/MainCard/RootVBox/BodyHBox/LeftColumn/ProfileCard/VBox/NameRow"]
+layout_mode = 2
+text = "Biệt danh:"
+
+[node name="PlayerNameEdit" type="LineEdit" parent="CenterContainer/MainCard/RootVBox/BodyHBox/LeftColumn/ProfileCard/VBox/NameRow"]
+layout_mode = 2
+size_flags_horizontal = 3
+text = "Siêu Trộm"
+placeholder_text = "Nhập biệt danh..."
+max_length = 20
+
+[node name="MaskRow" type="HBoxContainer" parent="CenterContainer/MainCard/RootVBox/BodyHBox/LeftColumn/ProfileCard/VBox"]
+layout_mode = 2
+size_flags_vertical = 3
+theme_override_constants/separation = 18
+
+[node name="MaskPreview" type="Control" parent="CenterContainer/MainCard/RootVBox/BodyHBox/LeftColumn/ProfileCard/VBox/MaskRow"]
+custom_minimum_size = Vector2(132, 132)
+layout_mode = 2
+script = ExtResource("2_mask")
+
+[node name="SwatchGrid" type="GridContainer" parent="CenterContainer/MainCard/RootVBox/BodyHBox/LeftColumn/ProfileCard/VBox/MaskRow"]
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 4
+theme_override_constants/h_separation = 8
+theme_override_constants/v_separation = 8
+columns = 4
+
+[node name="MaskColorLabel" type="Label" parent="CenterContainer/MainCard/RootVBox/BodyHBox/LeftColumn/ProfileCard/VBox"]
+layout_mode = 2
+theme_override_colors/font_color = Color(0.85, 0.91, 1, 1)
+theme_override_font_sizes/font_size = 14
+text = "Màu mặt nạ đã chọn: Đỏ Siêu Trộm"
+
+[node name="ModeCard" type="PanelContainer" parent="CenterContainer/MainCard/RootVBox/BodyHBox/LeftColumn"]
+layout_mode = 2
+
+[node name="VBox" type="VBoxContainer" parent="CenterContainer/MainCard/RootVBox/BodyHBox/LeftColumn/ModeCard"]
+layout_mode = 2
+theme_override_constants/separation = 8
+
+[node name="ModeTitle" type="Label" parent="CenterContainer/MainCard/RootVBox/BodyHBox/LeftColumn/ModeCard/VBox"]
+layout_mode = 2
+theme_override_colors/font_color = Color(1, 0.84, 0.25, 1)
+theme_override_font_sizes/font_size = 18
+text = "2. CHỌN CHẾ ĐỘ CHƠI"
+
+[node name="ModeButtonsRow" type="HBoxContainer" parent="CenterContainer/MainCard/RootVBox/BodyHBox/LeftColumn/ModeCard/VBox"]
+layout_mode = 2
+theme_override_constants/separation = 10
+
+[node name="BtnNormalMode" type="Button" parent="CenterContainer/MainCard/RootVBox/BodyHBox/LeftColumn/ModeCard/VBox/ModeButtonsRow"]
+custom_minimum_size = Vector2(0, 42)
+layout_mode = 2
+size_flags_horizontal = 3
+text = "Chế độ Thường (Checkpoint)"
+
+[node name="BtnHardcoreMode" type="Button" parent="CenterContainer/MainCard/RootVBox/BodyHBox/LeftColumn/ModeCard/VBox/ModeButtonsRow"]
+custom_minimum_size = Vector2(0, 42)
+layout_mode = 2
+size_flags_horizontal = 3
+text = "Chế độ Hardcore (Xóa trắng)"
+
+[node name="ModeDescLabel" type="Label" parent="CenterContainer/MainCard/RootVBox/BodyHBox/LeftColumn/ModeCard/VBox"]
+custom_minimum_size = Vector2(420, 62)
+layout_mode = 2
+theme_override_font_sizes/font_size = 13
+text = "Chế độ Thường: Lưu Checkpoint đầu mỗi mốc Quota."
+autowrap_mode = 3
+
+[node name="RightColumn" type="VBoxContainer" parent="CenterContainer/MainCard/RootVBox/BodyHBox"]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_constants/separation = 12
+
+[node name="PlayCard" type="PanelContainer" parent="CenterContainer/MainCard/RootVBox/BodyHBox/RightColumn"]
+layout_mode = 2
+size_flags_vertical = 3
+
+[node name="VBox" type="VBoxContainer" parent="CenterContainer/MainCard/RootVBox/BodyHBox/RightColumn/PlayCard"]
+layout_mode = 2
+theme_override_constants/separation = 10
+
+[node name="PlayTitle" type="Label" parent="CenterContainer/MainCard/RootVBox/BodyHBox/RightColumn/PlayCard/VBox"]
+layout_mode = 2
+theme_override_colors/font_color = Color(1, 0.84, 0.25, 1)
+theme_override_font_sizes/font_size = 18
+text = "3. BẮT ĐẦU PHI VỤ / KẾT NỐI CO-OP"
+
+[node name="BtnSolo" type="Button" parent="CenterContainer/MainCard/RootVBox/BodyHBox/RightColumn/PlayCard/VBox"]
+custom_minimum_size = Vector2(0, 48)
+layout_mode = 2
+text = "▶ CHƠI ĐƠN (SOLO — VÀO CĂN CỨ)"
+
+[node name="BtnHostCoop" type="Button" parent="CenterContainer/MainCard/RootVBox/BodyHBox/RightColumn/PlayCard/VBox"]
+custom_minimum_size = Vector2(0, 48)
+layout_mode = 2
+text = "★ TẠO PHÒNG CO-OP (HOST 1–4 NGƯỜI)"
+
+[node name="HSeparator" type="HSeparator" parent="CenterContainer/MainCard/RootVBox/BodyHBox/RightColumn/PlayCard/VBox"]
+layout_mode = 2
+
+[node name="NetLabel" type="Label" parent="CenterContainer/MainCard/RootVBox/BodyHBox/RightColumn/PlayCard/VBox"]
+layout_mode = 2
+theme_override_colors/font_color = Color(0.75, 0.82, 0.92, 1)
+theme_override_font_sizes/font_size = 14
+text = "Địa chỉ IP & Cổng kết nối LAN / Co-op trên cùng máy:"
+
+[node name="NetRow" type="HBoxContainer" parent="CenterContainer/MainCard/RootVBox/BodyHBox/RightColumn/PlayCard/VBox"]
+layout_mode = 2
+theme_override_constants/separation = 8
+
+[node name="IpEdit" type="LineEdit" parent="CenterContainer/MainCard/RootVBox/BodyHBox/RightColumn/PlayCard/VBox/NetRow"]
+layout_mode = 2
+size_flags_horizontal = 3
+text = "127.0.0.1"
+placeholder_text = "IP Host (VD: 127.0.0.1)"
+
+[node name="PortEdit" type="LineEdit" parent="CenterContainer/MainCard/RootVBox/BodyHBox/RightColumn/PlayCard/VBox/NetRow"]
+custom_minimum_size = Vector2(105, 0)
+layout_mode = 2
+text = "24560"
+placeholder_text = "Port"
+
+[node name="BtnJoinCoop" type="Button" parent="CenterContainer/MainCard/RootVBox/BodyHBox/RightColumn/PlayCard/VBox"]
+custom_minimum_size = Vector2(0, 46)
+layout_mode = 2
+text = "➔ VÀO PHÒNG CO-OP (JOIN IP / PORT)"
+
+[node name="GuideCard" type="PanelContainer" parent="CenterContainer/MainCard/RootVBox/BodyHBox/RightColumn"]
+layout_mode = 2
+
+[node name="VBox" type="VBoxContainer" parent="CenterContainer/MainCard/RootVBox/BodyHBox/RightColumn/GuideCard"]
+layout_mode = 2
+theme_override_constants/separation = 4
+
+[node name="GuideTitle" type="Label" parent="CenterContainer/MainCard/RootVBox/BodyHBox/RightColumn/GuideCard/VBox"]
+layout_mode = 2
+theme_override_colors/font_color = Color(0.3, 0.82, 1, 1)
+theme_override_font_sizes/font_size = 15
+text = "CẨM NANG ĐI TRỘM NHANH:"
+
+[node name="GuideBody" type="Label" parent="CenterContainer/MainCard/RootVBox/BodyHBox/RightColumn/GuideCard/VBox"]
+layout_mode = 2
+theme_override_colors/font_color = Color(0.84, 0.89, 0.96, 1)
+theme_override_font_sizes/font_size = 13
+text = "• [WASD] Di chuyển | [Shift] Chạy | [Ctrl] Ngồi rón rén | [1..0] Chọn ô Hotbar
+• [E] Nhặt đồ / Gạt cần bán đồ / Rút lui sớm ở Xe Tải | [G] Thả / Ném đồ
+• [F] Cạy khóa / Trói dây rút / Cắt kính | [Q] Ping đánh dấu xuyên tường 5s
+• [T] Giữ nói Bộ đàm | [V] Đổi góc nhìn khi lái xe / bò lết | Thì thầm vào Mic kẻo lộ!"
+autowrap_mode = 3
+
+[node name="FooterRow" type="HBoxContainer" parent="CenterContainer/MainCard/RootVBox"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="StatusLabel" type="Label" parent="CenterContainer/MainCard/RootVBox/FooterRow"]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_font_sizes/font_size = 14
+text = "Sẵn sàng vào Căn cứ! Nói khẽ vào Microphone khi đột nhập ban đêm."
+
+[node name="BtnQuit" type="Button" parent="CenterContainer/MainCard/RootVBox/FooterRow"]
+custom_minimum_size = Vector2(140, 38)
+layout_mode = 2
+text = "Thoát Game"

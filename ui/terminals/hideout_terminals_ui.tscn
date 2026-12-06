@@ -1,0 +1,183 @@
+[gd_scene load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://ui/terminals/hideout_terminals_ui.gd" id="1_term"]
+
+[node name="HideoutTerminalsUI" type="CanvasLayer"]
+layer = 20
+script = ExtResource("1_term")
+
+[node name="RootControl" type="Control" parent="."]
+visible = false
+layout_mode = 3
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+
+[node name="Dimmer" type="ColorRect" parent="RootControl"]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+color = Color(0.01, 0.02, 0.04, 0.68)
+
+[node name="CenterContainer" type="CenterContainer" parent="RootControl"]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+
+[node name="WindowCard" type="PanelContainer" parent="RootControl/CenterContainer"]
+custom_minimum_size = Vector2(1020, 620)
+layout_mode = 2
+
+[node name="MainVBox" type="VBoxContainer" parent="RootControl/CenterContainer/WindowCard"]
+layout_mode = 2
+theme_override_constants/separation = 10
+
+[node name="HeaderRow" type="HBoxContainer" parent="RootControl/CenterContainer/WindowCard/MainVBox"]
+layout_mode = 2
+theme_override_constants/separation = 14
+
+[node name="TerminalTitle" type="Label" parent="RootControl/CenterContainer/WindowCard/MainVBox/HeaderRow"]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_colors/font_color = Color(1, 0.85, 0.25, 1)
+theme_override_font_sizes/font_size = 22
+text = "🖥 HỆ THỐNG ĐIỀU HÀNH CĂN CỨ (HIDEOUT TERMINAL)"
+
+[node name="WalletHeaderLabel" type="Label" parent="RootControl/CenterContainer/WindowCard/MainVBox/HeaderRow"]
+layout_mode = 2
+theme_override_colors/font_color = Color(0.32, 0.94, 0.56, 1)
+theme_override_font_sizes/font_size = 16
+text = "💰 Ví Riêng: $0  |  Hoa Hồng: 20%"
+
+[node name="BtnClose" type="Button" parent="RootControl/CenterContainer/WindowCard/MainVBox/HeaderRow"]
+custom_minimum_size = Vector2(115, 36)
+layout_mode = 2
+text = "[ESC] Đóng"
+
+[node name="TabButtonsRow" type="HBoxContainer" parent="RootControl/CenterContainer/WindowCard/MainVBox"]
+layout_mode = 2
+theme_override_constants/separation = 10
+
+[node name="BtnTabShop" type="Button" parent="RootControl/CenterContainer/WindowCard/MainVBox/TabButtonsRow"]
+custom_minimum_size = Vector2(0, 40)
+layout_mode = 2
+size_flags_horizontal = 3
+text = "1. CỬA HÀNG VŨ KHÍ & TRANG BỊ"
+
+[node name="BtnTabSkills" type="Button" parent="RootControl/CenterContainer/WindowCard/MainVBox/TabButtonsRow"]
+custom_minimum_size = Vector2(0, 40)
+layout_mode = 2
+size_flags_horizontal = 3
+text = "2. BẢNG 8 NHÁNH SKILL CÁ NHÂN"
+
+[node name="BtnTabMaps" type="Button" parent="RootControl/CenterContainer/WindowCard/MainVBox/TabButtonsRow"]
+custom_minimum_size = Vector2(0, 40)
+layout_mode = 2
+size_flags_horizontal = 3
+text = "3. BẢN ĐỒ PHI VỤ & HỒ SƠ MẬT"
+
+[node name="ContentStack" type="Control" parent="RootControl/CenterContainer/WindowCard/MainVBox"]
+layout_mode = 2
+size_flags_vertical = 3
+
+[node name="ShopView" type="VBoxContainer" parent="RootControl/CenterContainer/WindowCard/MainVBox/ContentStack"]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+theme_override_constants/separation = 8
+
+[node name="ShopTopBar" type="HBoxContainer" parent="RootControl/CenterContainer/WindowCard/MainVBox/ContentStack/ShopView"]
+layout_mode = 2
+theme_override_constants/separation = 14
+
+[node name="ShopNote" type="Label" parent="RootControl/CenterContainer/WindowCard/MainVBox/ContentStack/ShopView/ShopTopBar"]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_colors/font_color = Color(0.8, 0.86, 0.96, 1)
+theme_override_font_sizes/font_size = 13
+text = "Lưu ý: Mua trang bị chỉ trừ Ví Riêng (không giảm Quota chung). Vũ khí bền vĩnh viễn, không thể đem bán vào Khu Bán Đồ."
+
+[node name="ChkDeliverTray" type="CheckBox" parent="RootControl/CenterContainer/WindowCard/MainVBox/ContentStack/ShopView/ShopTopBar"]
+layout_mode = 2
+theme_override_font_sizes/font_size = 13
+text = "Xuất ra Bàn Nhận Đồ (để chất sẵn lên Xe Tải)"
+
+[node name="ShopScroll" type="ScrollContainer" parent="RootControl/CenterContainer/WindowCard/MainVBox/ContentStack/ShopView"]
+layout_mode = 2
+size_flags_vertical = 3
+
+[node name="ShopGrid" type="GridContainer" parent="RootControl/CenterContainer/WindowCard/MainVBox/ContentStack/ShopView/ShopScroll"]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_constants/h_separation = 10
+theme_override_constants/v_separation = 10
+columns = 2
+
+[node name="SkillsView" type="VBoxContainer" parent="RootControl/CenterContainer/WindowCard/MainVBox/ContentStack"]
+visible = false
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+theme_override_constants/separation = 8
+
+[node name="SkillsNote" type="Label" parent="RootControl/CenterContainer/WindowCard/MainVBox/ContentStack/SkillsView"]
+layout_mode = 2
+theme_override_colors/font_color = Color(0.8, 0.86, 0.96, 1)
+theme_override_font_sizes/font_size = 13
+text = "Mỗi người chơi sở hữu cây 8 nhánh Skill độc lập nâng bằng tiền trong Ví Riêng của mình:"
+
+[node name="SkillsScroll" type="ScrollContainer" parent="RootControl/CenterContainer/WindowCard/MainVBox/ContentStack/SkillsView"]
+layout_mode = 2
+size_flags_vertical = 3
+
+[node name="SkillsList" type="VBoxContainer" parent="RootControl/CenterContainer/WindowCard/MainVBox/ContentStack/SkillsView/SkillsScroll"]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_constants/separation = 8
+
+[node name="MapsView" type="VBoxContainer" parent="RootControl/CenterContainer/WindowCard/MainVBox/ContentStack"]
+visible = false
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+theme_override_constants/separation = 8
+
+[node name="ClueBanner" type="PanelContainer" parent="RootControl/CenterContainer/WindowCard/MainVBox/ContentStack/MapsView"]
+layout_mode = 2
+
+[node name="ClueSummaryLabel" type="Label" parent="RootControl/CenterContainer/WindowCard/MainVBox/ContentStack/MapsView/ClueBanner"]
+layout_mode = 2
+theme_override_colors/font_color = Color(0.86, 0.62, 1, 1)
+theme_override_font_sizes/font_size = 14
+text = "📂 TIẾN ĐỘ HỒ SƠ MẬT MỞ MAP ĐẶC BIỆT: 0 / 3"
+
+[node name="MapsScroll" type="ScrollContainer" parent="RootControl/CenterContainer/WindowCard/MainVBox/ContentStack/MapsView"]
+layout_mode = 2
+size_flags_vertical = 3
+
+[node name="MapsList" type="VBoxContainer" parent="RootControl/CenterContainer/WindowCard/MainVBox/ContentStack/MapsView/MapsScroll"]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_constants/separation = 10
+
+[node name="FeedbackLabel" type="Label" parent="RootControl/CenterContainer/WindowCard/MainVBox"]
+layout_mode = 2
+theme_override_font_sizes/font_size = 14
+text = "Chọn mục mua sắm, nâng Skill cá nhân hoặc chọn Bản đồ để bắt đầu phi vụ đêm!"

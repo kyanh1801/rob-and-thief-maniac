@@ -1,0 +1,213 @@
+[gd_scene load_steps=15 format=3]
+
+[ext_resource type="Script" path="res://maps/shared/heist_map_controller.gd" id="1_ctrl"]
+[ext_resource type="PackedScene" path="res://entities/vehicles/team_van_3d.tscn" id="2_van"]
+[ext_resource type="PackedScene" path="res://entities/vehicles/chop_shop_zone_3d.tscn" id="3_chop"]
+[ext_resource type="PackedScene" path="res://entities/vehicles/stealable_car_3d.tscn" id="4_car"]
+[ext_resource type="PackedScene" path="res://entities/interactables/breakable_door_3d.tscn" id="5_door"]
+[ext_resource type="PackedScene" path="res://entities/interactables/cuttable_glass_3d.tscn" id="6_glass"]
+[ext_resource type="PackedScene" path="res://entities/interactables/security_camera_3d.tscn" id="7_cam"]
+[ext_resource type="PackedScene" path="res://entities/items/world_item_3d.tscn" id="8_item"]
+[ext_resource type="PackedScene" path="res://entities/npc/npc_civilian.tscn" id="9_civ"]
+[ext_resource type="PackedScene" path="res://entities/npc/npc_guard.tscn" id="10_guard"]
+[ext_resource type="PackedScene" path="res://entities/npc/npc_police.tscn" id="11_police"]
+[ext_resource type="PackedScene" path="res://entities/npc/hiding_spot_3d.tscn" id="12_hide"]
+[ext_resource type="PackedScene" path="res://entities/police_station/police_station.tscn" id="13_station"]
+[ext_resource type="PackedScene" path="res://ui/hud/hud.tscn" id="14_hud"]
+
+[node name="Suburb01Map" type="Node3D"]
+script = ExtResource("1_ctrl")
+map_preset = "suburb_01"
+
+[node name="TeamVan3D" parent="." instance=ExtResource("2_van")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 45)
+is_in_hideout = false
+
+[node name="ChopShopZone3D" parent="." instance=ExtResource("3_chop")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -7.5, 0, 45)
+
+[node name="PoliceStation" parent="." instance=ExtResource("13_station")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -46)
+
+[node name="StreetPatrolOfficer" parent="." instance=ExtResource("11_police")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 16)
+npc_display_name_vi = "Cảnh Sát Tuần Phố"
+
+[node name="SuburbanHouse_01" type="Node3D" parent="."]
+
+[node name="FrontDoor" parent="SuburbanHouse_01" instance=ExtResource("5_door")]
+transform = Transform3D(0, 0, 1, 0, 1, 0, -1, 0, 0, -11, 0, 27)
+
+[node name="SideWindow" parent="SuburbanHouse_01" instance=ExtResource("6_glass")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -16, 1.16, 31.5)
+
+[node name="SleepingCivilian" parent="SuburbanHouse_01" instance=ExtResource("9_civ")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -17.5, 0, 26.5)
+
+[node name="InteriorCloset" parent="SuburbanHouse_01" instance=ExtResource("12_hide")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -19.5, 0, 24)
+spot_name_vi = "Tủ Gỗ Nhà Dân #1"
+is_closet = true
+
+[node name="YardBush" parent="SuburbanHouse_01" instance=ExtResource("12_hide")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -9.8, 0, 32.5)
+spot_name_vi = "Bụi Rậm Sân Nhà #1"
+
+[node name="LootRing" parent="SuburbanHouse_01" instance=ExtResource("8_item")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -15.5, 0.55, 25.5)
+item_id = "gold_ring"
+
+[node name="LootWatch" parent="SuburbanHouse_01" instance=ExtResource("8_item")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -14.5, 0.55, 28)
+item_id = "gold_watch"
+
+[node name="LootMicrowave" parent="SuburbanHouse_01" instance=ExtResource("8_item")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -18, 0.65, 28.5)
+item_id = "microwave"
+
+[node name="SuburbanHouse_02" type="Node3D" parent="."]
+
+[node name="FrontDoor" parent="SuburbanHouse_02" instance=ExtResource("5_door")]
+transform = Transform3D(0, 0, -1, 0, 1, 0, 1, 0, 0, 11, 0, 27)
+
+[node name="SideWindow" parent="SuburbanHouse_02" instance=ExtResource("6_glass")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 16, 1.16, 31.5)
+
+[node name="SleepingCivilian" parent="SuburbanHouse_02" instance=ExtResource("9_civ")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 17.5, 0, 26.5)
+
+[node name="InteriorCloset" parent="SuburbanHouse_02" instance=ExtResource("12_hide")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 19.5, 0, 24)
+spot_name_vi = "Tủ Gỗ Nhà Dân #2"
+is_closet = true
+
+[node name="YardBush" parent="SuburbanHouse_02" instance=ExtResource("12_hide")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 9.8, 0, 32.5)
+spot_name_vi = "Bụi Rậm Sân Nhà #2"
+
+[node name="LootRing" parent="SuburbanHouse_02" instance=ExtResource("8_item")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 15.5, 0.55, 25.5)
+item_id = "gold_ring"
+
+[node name="LootBankCard" parent="SuburbanHouse_02" instance=ExtResource("8_item")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 14.8, 0.55, 28)
+item_id = "bank_card"
+
+[node name="LootFlatTV" parent="SuburbanHouse_02" instance=ExtResource("8_item")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 18.2, 0.75, 28.5)
+item_id = "flat_tv"
+
+[node name="SuburbanHouse_03" type="Node3D" parent="."]
+
+[node name="FrontDoor" parent="SuburbanHouse_03" instance=ExtResource("5_door")]
+transform = Transform3D(0, 0, 1, 0, 1, 0, -1, 0, 0, -11, 0, 8)
+
+[node name="SideWindow" parent="SuburbanHouse_03" instance=ExtResource("6_glass")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -16, 1.16, 12.5)
+
+[node name="SleepingCivilian" parent="SuburbanHouse_03" instance=ExtResource("9_civ")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -17.5, 0, 8)
+
+[node name="InteriorCloset" parent="SuburbanHouse_03" instance=ExtResource("12_hide")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -19.5, 0, 5)
+spot_name_vi = "Tủ Gỗ Nhà Dân #3"
+is_closet = true
+
+[node name="LootWatch" parent="SuburbanHouse_03" instance=ExtResource("8_item")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -15.2, 0.55, 7)
+item_id = "gold_watch"
+
+[node name="LootBankCard" parent="SuburbanHouse_03" instance=ExtResource("8_item")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -14.5, 0.55, 9.5)
+item_id = "bank_card"
+
+[node name="LootMicrowave" parent="SuburbanHouse_03" instance=ExtResource("8_item")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -18, 0.65, 9.5)
+item_id = "microwave"
+
+[node name="RichHouse_01" type="Node3D" parent="."]
+
+[node name="VillaFrontDoor" parent="RichHouse_01" instance=ExtResource("5_door")]
+transform = Transform3D(0, 0, -1, 0, 1, 0, 1, 0, 0, 12.5, 0, 6)
+
+[node name="VillaGlassWindow" parent="RichHouse_01" instance=ExtResource("6_glass")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 19, 1.16, 11.5)
+
+[node name="SecurityCamera" parent="RichHouse_01" instance=ExtResource("7_cam")]
+transform = Transform3D(0, 0, 1, 0, 1, 0, -1, 0, 0, 13.4, 3.2, 6)
+
+[node name="RichGuardInterior" parent="RichHouse_01" instance=ExtResource("10_guard")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 16.5, 0, 6)
+npc_display_name_vi = "Bảo Vệ Nhà Giàu #1"
+
+[node name="RichGuardCourtyard" parent="RichHouse_01" instance=ExtResource("10_guard")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 11.2, 0, -1.5)
+npc_display_name_vi = "Bảo Vệ Gara #1"
+
+[node name="GarageStealableCar" parent="RichHouse_01" instance=ExtResource("4_car")]
+transform = Transform3D(0, 0, 1, 0, 1, 0, -1, 0, 0, 15.8, 0.1, -3.2)
+display_name_vi = "Sedan Hạng Sang Nhà Giàu #1"
+car_value = 500
+
+[node name="VillaCloset" parent="RichHouse_01" instance=ExtResource("12_hide")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 23.8, 0, 2)
+spot_name_vi = "Tủ Áo Biệt Thự #1"
+is_closet = true
+
+[node name="LootHeavySafe" parent="RichHouse_01" instance=ExtResource("8_item")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 22.5, 0.75, 4)
+item_id = "heavy_safe"
+
+[node name="LootGoldStatue" parent="RichHouse_01" instance=ExtResource("8_item")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 22.5, 0.75, 7.5)
+item_id = "gold_statue"
+
+[node name="LootFlatTV" parent="RichHouse_01" instance=ExtResource("8_item")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 17.5, 0.75, 9)
+item_id = "flat_tv"
+
+[node name="LootSecretDossier1" parent="RichHouse_01" instance=ExtResource("8_item")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 23, 0.65, 5.8)
+item_id = "secret_dossier_1"
+
+[node name="RichHouse_02" type="Node3D" parent="."]
+
+[node name="VillaFrontDoor" parent="RichHouse_02" instance=ExtResource("5_door")]
+transform = Transform3D(0, 0, 1, 0, 1, 0, -1, 0, 0, -12.5, 0, -14)
+
+[node name="VillaGlassWindow" parent="RichHouse_02" instance=ExtResource("6_glass")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -19, 1.16, -8.5)
+
+[node name="SecurityCamera" parent="RichHouse_02" instance=ExtResource("7_cam")]
+transform = Transform3D(0, 0, -1, 0, 1, 0, 1, 0, 0, -13.4, 3.2, -14)
+
+[node name="RichGuardInterior" parent="RichHouse_02" instance=ExtResource("10_guard")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -16.5, 0, -14)
+npc_display_name_vi = "Bảo Vệ Nhà Giàu #2"
+
+[node name="GarageStealableCar" parent="RichHouse_02" instance=ExtResource("4_car")]
+transform = Transform3D(0, 0, -1, 0, 1, 0, 1, 0, 0, -15.8, 0.1, -23.2)
+display_name_vi = "Coupe Thể Thao Nhà Giàu #2"
+car_value = 550
+
+[node name="VillaYardBush" parent="RichHouse_02" instance=ExtResource("12_hide")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -10.5, 0, -9.5)
+spot_name_vi = "Bụi Rậm Biệt Thự #2"
+
+[node name="LootHeavySafe" parent="RichHouse_02" instance=ExtResource("8_item")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -22.5, 0.75, -16)
+item_id = "heavy_safe"
+
+[node name="LootGoldStatue" parent="RichHouse_02" instance=ExtResource("8_item")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -22.5, 0.75, -12)
+item_id = "gold_statue"
+
+[node name="LootCryptoWallet" parent="RichHouse_02" instance=ExtResource("8_item")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -21, 0.6, -14)
+item_id = "crypto_wallet"
+
+[node name="LootFlatTV" parent="RichHouse_02" instance=ExtResource("8_item")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -17.5, 0.75, -11)
+item_id = "flat_tv"
+
+[node name="HUD" parent="." instance=ExtResource("14_hud")]
