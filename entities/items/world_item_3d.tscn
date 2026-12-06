@@ -1,0 +1,25 @@
+[gd_scene load_steps=4 format=3]
+
+[ext_resource type="Script" path="res://entities/items/world_item_3d.gd" id="1_item"]
+
+[sub_resource type="BoxShape3D" id="BoxShape3D_item"]
+size = Vector3(0.28, 0.22, 0.28)
+
+[sub_resource type="BoxMesh" id="BoxMesh_item"]
+size = Vector3(0.28, 0.22, 0.28)
+
+[node name="WorldItem3D" type="RigidBody3D"]
+collision_layer = 32
+collision_mask = 99
+mass = 1.2
+contact_monitor = true
+max_contacts_reported = 4
+script = ExtResource("1_item")
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="."]
+shape = SubResource("BoxShape3D_item")
+
+[node name="VisualRoot" type="Node3D" parent="."]
+
+[node name="FallbackMesh" type="MeshInstance3D" parent="VisualRoot"]
+mesh = SubResource("BoxMesh_item")
