@@ -3,7 +3,8 @@ extends Node3D
 
 ## Physical loot collection zone + interactive Lever in Hideout.
 ## Pulling the lever sells all WorldItem3D inside where is_stolen_loot == true at 100% value,
-## registers any secret_dossier_* clues, and strictly ignores shop gear (is_stolen_loot == false).
+## registers secret_dossier_* clues, ignores shop gear (is_stolen_loot == false),
+## syncs Host-authoritatively across Co-op peers, and plays cash_lever SFX.
 
 signal lever_pulled(sold_count: int, total_value: int, ignored_shop_count: int)
 
@@ -46,6 +47,10 @@ func get_interaction_prompt(_player: Node = null) -> String:
 
 func interact(player: Node = null) -> bool:
 	var peer_id: int = int(player.get("peer_id")) if (player != null and "peer_id" in player) else 1
+	if ModelLoaderHelper.is_online_multiplayer(self) and not ModelLoaderHelper.is_host_authority(self):
+		_rpc_request_pull_lever.rpc_id(1, peer_id)
+		return true
+
 	var summary: Dictionary = pull_lever(peer_id)
 	if player != null and player.has_method("notify_message"):
 		var sold_cnt: int = int(summary.get("sold_count", 0))
@@ -60,15 +65,20 @@ func interact(player: Node = null) -> bool:
 	return int(summary.get("sold_count", 0)) > 0
 
 
+@rpc("any_peer", "call_remote", "reliable")
+func _rpc_request_pull_lever(requester_peer_id: int) -> void:
+	if ModelLoaderHelper.is_host_authority(self):
+		var sender: int = multiplayer.get_remote_sender_id() if multiplayer != null else requester_peer_id
+		pull_lever(sender if sender > 0 else requester_peer_id)
+
+
 func register_item_in_zone(item: WorldItem3D) -> void:
 	if item != null and not _tracked_items.has(item):
 		_tracked_items.append(item)
 
 
-func pull_lever(_peer_id: int = 1) -> Dictionary:
-	_lever_anim_angle = deg_to_rad(55.0)
-	if lever_handle_pivot != null:
-		lever_handle_pivot.rotation.x = _lever_anim_angle
+func pull_lever(peer_id: int = 1) -> Dictionary:
+	_play_lever_anim_and_sfx(true)
 
 	var candidates: Array[WorldItem3D] = _gather_items_in_zone()
 	var sold_count: int = 0
@@ -98,12 +108,14 @@ func pull_lever(_peer_id: int = 1) -> Dictionary:
 			ModelLoaderHelper.register_special_clue(self, clue_tag)
 			clues_registered.append(clue_tag)
 
-		item.is_sold_or_consumed = true
 		_tracked_items.erase(item)
-		item.queue_free()
+		item.consume_and_despawn_authoritative(peer_id, false)
 
 	if total_value > 0:
 		ModelLoaderHelper.process_loot_sale(self, total_value)
+
+	if ModelLoaderHelper.is_online_multiplayer(self) and ModelLoaderHelper.is_host_authority(self):
+		_rpc_sync_lever_pulled.rpc(sold_count, total_value, ignored_shop_count)
 
 	lever_pulled.emit(sold_count, total_value, ignored_shop_count)
 	return {
@@ -112,6 +124,26 @@ func pull_lever(_peer_id: int = 1) -> Dictionary:
 		"ignored_shop_count": ignored_shop_count,
 		"clues_registered": clues_registered,
 	}
+
+
+@rpc("authority", "call_remote", "reliable")
+func _rpc_sync_lever_pulled(sold_count: int, total_value: int, ignored_shop_count: int) -> void:
+	_play_lever_anim_and_sfx(sold_count > 0)
+	lever_pulled.emit(sold_count, total_value, ignored_shop_count)
+
+
+func _play_lever_anim_and_sfx(play_cash_sfx: bool) -> void:
+	_lever_anim_angle = deg_to_rad(55.0)
+	if lever_handle_pivot != null:
+		lever_handle_pivot.rotation.x = _lever_anim_angle
+	ModelLoaderHelper.play_sfx_3d(
+		self,
+		"cash_lever" if play_cash_sfx else "ui_click",
+		lever_body.global_position if lever_body != null else global_position,
+		0.0,
+		0.04,
+		false
+	)
 
 
 func _gather_items_in_zone() -> Array[WorldItem3D]:
@@ -127,7 +159,6 @@ func _gather_items_in_zone() -> Array[WorldItem3D]:
 			if body is WorldItem3D and not found.has(body):
 				found.append(body as WorldItem3D)
 
-	# Spatial AABB scan so synchronous same-frame headless tests work before physics tick
 	if is_inside_tree() and get_tree() != null:
 		for node in get_tree().get_nodes_in_group("world_item"):
 			if node is WorldItem3D:
@@ -144,7 +175,7 @@ func _is_point_inside_zone(world_pos: Vector3) -> bool:
 	var half: Vector3 = zone_extents * 0.5 + Vector3(0.25, 0.5, 0.25)
 	return (
 		absf(local_pos.x) <= half.x
-		and local_pos.y >= -0.6
+		and local_pos.y >= -1.6
 		and local_pos.y <= zone_extents.y + 0.6
 		and absf(local_pos.z) <= half.z
 	)
@@ -181,17 +212,19 @@ func _ensure_nodes() -> void:
 		cs.shape = box
 		collection_area.add_child(cs)
 
-	if get_node_or_null("ZoneFloorPad") == null:
-		var pad := MeshInstance3D.new()
-		pad.name = "ZoneFloorPad"
+	# Fix P2.1: Matte warm industrial amber pad with ZERO emission so daylight + ACES bloom never blows out white!
+	var existing_pad: MeshInstance3D = get_node_or_null("ZoneFloorPad") as MeshInstance3D
+	if existing_pad == null:
+		existing_pad = MeshInstance3D.new()
+		existing_pad.name = "ZoneFloorPad"
 		var pm := BoxMesh.new()
-		pm.size = Vector3(zone_extents.x, 0.06, zone_extents.z)
-		pad.mesh = pm
-		pad.position = Vector3(0.0, 0.03, 0.0)
-		pad.material_override = ModelLoaderHelper.make_flat_material(
-			Color(0.95, 0.78, 0.16), 0.2, 0.7, Color(0.35, 0.26, 0.04)
-		)
-		add_child(pad)
+		pm.size = Vector3(zone_extents.x, 0.05, zone_extents.z)
+		existing_pad.mesh = pm
+		existing_pad.position = Vector3(0.0, 0.025, 0.0)
+		add_child(existing_pad)
+	existing_pad.material_override = ModelLoaderHelper.make_flat_material(
+		Color(0.55, 0.41, 0.10), 0.12, 0.88
+	)
 
 	if lever_body == null:
 		lever_body = StaticBody3D.new()
@@ -223,28 +256,28 @@ func _ensure_nodes() -> void:
 		if pedestal is Node3D:
 			(pedestal as Node3D).visible = false
 	else:
-		if lever_body.get_node_or_null("PedestalMesh") == null:
-			var ped := MeshInstance3D.new()
+		var ped: MeshInstance3D = lever_body.get_node_or_null("PedestalMesh") as MeshInstance3D
+		if ped == null:
+			ped = MeshInstance3D.new()
 			ped.name = "PedestalMesh"
 			var bm := BoxMesh.new()
 			bm.size = Vector3(0.36, 0.95, 0.36)
 			ped.mesh = bm
 			ped.position = Vector3(0.0, 0.475, 0.0)
-			ped.material_override = ModelLoaderHelper.make_flat_material(Color(0.26, 0.29, 0.33), 0.6, 0.4)
 			lever_body.add_child(ped)
+		ped.material_override = ModelLoaderHelper.make_flat_material(Color(0.26, 0.29, 0.33), 0.6, 0.4)
 
 	if lever_handle_pivot == null:
 		lever_handle_pivot = Node3D.new()
 		lever_handle_pivot.name = "HandlePivot"
 		lever_handle_pivot.position = Vector3(0.0, 0.95, 0.0)
 		lever_body.add_child(lever_handle_pivot)
+	if lever_handle_pivot.get_node_or_null("HandleMesh") == null:
 		var stick := MeshInstance3D.new()
 		stick.name = "HandleMesh"
 		var cm := BoxMesh.new()
 		cm.size = Vector3(0.08, 0.45, 0.08)
 		stick.mesh = cm
 		stick.position = Vector3(0.0, 0.22, 0.0)
-		stick.material_override = ModelLoaderHelper.make_flat_material(
-			Color(0.92, 0.22, 0.18), 0.3, 0.4, Color(0.5, 0.08, 0.05)
-		)
+		stick.material_override = ModelLoaderHelper.make_flat_material(Color(0.86, 0.20, 0.16), 0.3, 0.45)
 		lever_handle_pivot.add_child(stick)

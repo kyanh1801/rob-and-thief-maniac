@@ -3,7 +3,7 @@ extends StaticBody3D
 
 ## Team getaway & cargo van with Rear Cargo Area3D tracking pre-heist vs night stolen items,
 ## wipe protection (on_team_wipe deletes ONLY stolen night loot where not brought_before_heist),
-## and interactive Early Retreat Special Button calling GameSession.trigger_early_retreat().
+## interactive Early Retreat Special Button, Co-op RPC sync, and SFX.
 
 signal early_retreat_pressed(peer_id: int)
 signal team_wipe_cargo_processed(deleted_stolen_count: int, preserved_count: int)
@@ -63,14 +63,28 @@ func interact_retreat_button(player: Node = null) -> bool:
 func press_early_retreat(player: Node = null) -> bool:
 	if is_in_hideout:
 		return false
-	if player != null and "current_state" in player:
-		# Jailed players cannot press the van button; standing and DOWNED_CRAWLING players CAN!
-		if int(player.get("current_state")) == 4:
+	if player != null and "state" in player:
+		if int(player.get("state")) == 4:
 			return false
 	var peer_id: int = int(player.get("peer_id")) if (player != null and "peer_id" in player) else 1
+
+	if ModelLoaderHelper.is_online_multiplayer(self) and not ModelLoaderHelper.is_host_authority(self):
+		_rpc_request_early_retreat.rpc_id(1, peer_id)
+		return true
+
+	ModelLoaderHelper.play_sfx_3d(self, "ui_click", global_position, 0.0, 0.04, true)
+	ModelLoaderHelper.play_sfx_3d(self, "car_engine", global_position, -1.5, 0.05, true)
 	early_retreat_pressed.emit(peer_id)
 	ModelLoaderHelper.trigger_early_retreat(self)
 	return true
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _rpc_request_early_retreat(requester_peer_id: int) -> void:
+	if ModelLoaderHelper.is_host_authority(self):
+		var sender: int = multiplayer.get_remote_sender_id() if multiplayer != null else requester_peer_id
+		var ply: Node3D = ModelLoaderHelper.find_player_by_peer_id(self, sender if sender > 0 else requester_peer_id)
+		press_early_retreat(ply)
 
 
 func register_cargo_item(item: WorldItem3D) -> void:
@@ -103,7 +117,6 @@ func get_cargo_items() -> Array[WorldItem3D]:
 				if not wi.is_sold_or_consumed and not found.has(wi):
 					found.append(wi)
 
-	# Spatial AABB scan so synchronous headless unit tests work on frame 0 without physics delay
 	if is_inside_tree() and get_tree() != null:
 		for node in get_tree().get_nodes_in_group("world_item"):
 			if node is WorldItem3D:
@@ -124,12 +137,10 @@ func on_team_wipe() -> Dictionary:
 			continue
 
 		if item.is_stolen_loot and not item.brought_before_heist:
-			item.is_sold_or_consumed = true
 			_tracked_cargo_items.erase(item)
-			item.queue_free()
+			item.consume_and_despawn_authoritative(1, false)
 			deleted_stolen_count += 1
 		else:
-			# Preserve all legal shop gear AND any item brought_before_heist!
 			preserved_count += 1
 
 	team_wipe_cargo_processed.emit(deleted_stolen_count, preserved_count)
@@ -165,6 +176,7 @@ func spawn_cargo_from_manifest(manifest: Array) -> Array[WorldItem3D]:
 		var wi: WorldItem3D = item_scene.instantiate() as WorldItem3D
 		if wi == null:
 			continue
+		wi.name = "VanCargoItem_%d" % idx
 		parent_target.add_child(wi)
 		var col: int = idx % 3
 		var row: int = idx / 3
@@ -302,6 +314,6 @@ func _ensure_nodes() -> void:
 		bbm.size = Vector3(0.18, 0.32, 0.32)
 		bmesh.mesh = bbm
 		bmesh.material_override = ModelLoaderHelper.make_flat_material(
-			Color(0.18, 0.95, 0.42), 0.2, 0.4, Color(0.25, 1.4, 0.45)
+			Color(0.18, 0.86, 0.40), 0.2, 0.5, Color(0.12, 0.55, 0.22)
 		)
 		retreat_button_body.add_child(bmesh)

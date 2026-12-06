@@ -2,7 +2,8 @@ class_name StealableCar3D
 extends CharacterBody3D
 
 ## Civilian / Rich-house garage car requiring car_theft_lv >= 1 to hotwire & drive.
-## Supports 3D arcade driving physics + V 3rd-person camera toggle via PlayerController3D.
+## Cabin-height DriverSeatMarker (FPCamera at ~1.12m < 1.38m roof), 360° 3rd-person [V] camera,
+## Co-op RPC sync, and car_engine SFX.
 
 signal car_hotwired(peer_id: int)
 signal driver_entered(peer_id: int)
@@ -24,9 +25,11 @@ const LAYER_VEHICLE_BODY: int = 1 << 6
 var is_hotwired: bool = false
 var is_sold: bool = false
 var driver: Node3D = null
+var driver_peer_id: int = 0
 var current_speed: float = 0.0
 
 var _engine_noise_timer: float = 0.0
+var _pose_sync_timer: float = 0.0
 var _gravity: float = 20.0
 
 @onready var driver_seat_marker: Marker3D = get_node_or_null("DriverSeatMarker") as Marker3D
@@ -49,14 +52,29 @@ func _physics_process(delta: float) -> void:
 
 	var throttle_input: float = 0.0
 	var steer_input: float = 0.0
+	var is_local_driver: bool = _is_driver_local_authority()
 
 	if driver != null and is_instance_valid(driver):
-		if _is_driver_local_authority():
+		if is_local_driver:
 			throttle_input = Input.get_action_strength("move_forward") - Input.get_action_strength("move_back")
 			steer_input = Input.get_action_strength("move_left") - Input.get_action_strength("move_right")
 		_sync_driver_transform()
 
-	drive_step(throttle_input, steer_input, delta)
+	if driver == null or is_local_driver:
+		drive_step(throttle_input, steer_input, delta)
+		if is_local_driver and ModelLoaderHelper.is_online_multiplayer(self):
+			_pose_sync_timer -= delta
+			if _pose_sync_timer <= 0.0:
+				_pose_sync_timer = 0.05
+				_rpc_sync_car_pose.rpc(global_position, rotation.y, current_speed)
+
+
+@rpc("any_peer", "call_remote", "unreliable_ordered")
+func _rpc_sync_car_pose(pos: Vector3, yaw: float, spd: float) -> void:
+	global_position = global_position.lerp(pos, 0.55)
+	rotation.y = lerp_angle(rotation.y, yaw, 0.55)
+	current_speed = spd
+	_sync_driver_transform()
 
 
 func get_interaction_prompt(player: Node = null) -> String:
@@ -91,6 +109,7 @@ func try_hotwire(peer_id: int = 1) -> bool:
 	if not is_hotwired:
 		is_hotwired = true
 		ModelLoaderHelper.emit_world_noise(self, global_position, 18.0, "car_hotwire", peer_id)
+		ModelLoaderHelper.play_sfx_3d(self, "car_engine", global_position, 0.0, 0.05, false)
 		car_hotwired.emit(peer_id)
 	return true
 
@@ -111,36 +130,118 @@ func try_enter_car(player: Node) -> bool:
 			player.call("notify_message", "Cần Skill Trộm Xe Cấp 1")
 		return false
 
-	if not is_hotwired:
-		is_hotwired = true
+	if ModelLoaderHelper.is_online_multiplayer(self) and not ModelLoaderHelper.is_host_authority(self):
+		_rpc_request_enter_car.rpc_id(1, peer_id)
+		return true
+
+	return _authoritative_enter_car(peer_id, player as Node3D)
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _rpc_request_enter_car(requester_peer_id: int) -> void:
+	if ModelLoaderHelper.is_host_authority(self):
+		var sender: int = multiplayer.get_remote_sender_id() if multiplayer != null else requester_peer_id
+		var pid: int = sender if sender > 0 else requester_peer_id
+		var ply: Node3D = ModelLoaderHelper.find_player_by_peer_id(self, pid)
+		_authoritative_enter_car(pid, ply)
+
+
+func _authoritative_enter_car(peer_id: int, player_node: Node3D) -> bool:
+	if is_sold or driver != null or player_node == null:
+		return false
+	if not can_player_steal(peer_id):
+		return false
+
+	var just_hotwired: bool = not is_hotwired
+	is_hotwired = true
+	if just_hotwired:
 		ModelLoaderHelper.emit_world_noise(self, global_position, 18.0, "car_hotwire", peer_id)
 		car_hotwired.emit(peer_id)
 
-	driver = player as Node3D
-	if player.has_method("on_entered_vehicle"):
-		player.call("on_entered_vehicle", self)
-	_sync_driver_transform()
-	driver_entered.emit(peer_id)
+	_apply_driver_state(peer_id, player_node)
+	if ModelLoaderHelper.is_online_multiplayer(self) and ModelLoaderHelper.is_host_authority(self):
+		_rpc_sync_car_driver.rpc(peer_id, true, Vector3.ZERO)
 	return true
 
 
 func exit_car() -> Node3D:
 	if driver == null or not is_instance_valid(driver):
 		driver = null
+		driver_peer_id = 0
 		return null
+
+	if ModelLoaderHelper.is_online_multiplayer(self) and not ModelLoaderHelper.is_host_authority(self):
+		_rpc_request_exit_car.rpc_id(1, driver_peer_id)
+		return driver
+
 	var prev_driver: Node3D = driver
-	var peer_id: int = int(prev_driver.get("peer_id")) if "peer_id" in prev_driver else 1
-	driver = null
-	current_speed = 0.0
-
-	var exit_pos: Vector3 = exit_marker.global_position if exit_marker != null else (global_position + global_transform.basis.x * -1.8 + Vector3(0.0, 0.5, 0.0))
-	if prev_driver.has_method("on_exited_vehicle"):
-		prev_driver.call("on_exited_vehicle", exit_pos)
-	else:
-		prev_driver.global_position = exit_pos
-
-	driver_exited.emit(peer_id)
+	var exit_pos: Vector3 = exit_marker.global_position if exit_marker != null else (global_position + global_transform.basis.x * -1.8 + Vector3(0.0, 0.35, 0.0))
+	var prev_pid: int = driver_peer_id
+	_clear_driver_state(exit_pos)
+	if ModelLoaderHelper.is_online_multiplayer(self) and ModelLoaderHelper.is_host_authority(self):
+		_rpc_sync_car_driver.rpc(prev_pid, false, exit_pos)
 	return prev_driver
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _rpc_request_exit_car(requester_peer_id: int) -> void:
+	if ModelLoaderHelper.is_host_authority(self) and driver != null:
+		var sender: int = multiplayer.get_remote_sender_id() if multiplayer != null else requester_peer_id
+		if sender == driver_peer_id or requester_peer_id == driver_peer_id:
+			exit_car()
+
+
+@rpc("authority", "call_remote", "reliable")
+func _rpc_sync_car_driver(peer_id: int, entering: bool, exit_pos: Vector3) -> void:
+	if entering:
+		is_hotwired = true
+		var ply: Node3D = ModelLoaderHelper.find_player_by_peer_id(self, peer_id)
+		if ply != null:
+			_apply_driver_state(peer_id, ply)
+	else:
+		_clear_driver_state(exit_pos)
+
+
+func _apply_driver_state(peer_id: int, player_node: Node3D) -> void:
+	driver = player_node
+	driver_peer_id = peer_id
+	ModelLoaderHelper.play_sfx_3d(self, "car_engine", global_position, -1.0, 0.05, false)
+	if player_node.has_method("on_entered_vehicle"):
+		player_node.call("on_entered_vehicle", self)
+	_sync_driver_transform()
+	driver_entered.emit(peer_id)
+
+
+func _clear_driver_state(exit_pos: Vector3) -> void:
+	var prev_driver: Node3D = driver
+	var prev_pid: int = driver_peer_id
+	driver = null
+	driver_peer_id = 0
+	current_speed = 0.0
+	if prev_driver != null and is_instance_valid(prev_driver):
+		if prev_driver.has_method("on_exited_vehicle"):
+			prev_driver.call("on_exited_vehicle", exit_pos)
+		else:
+			prev_driver.global_position = exit_pos
+	if prev_pid > 0:
+		driver_exited.emit(prev_pid)
+
+
+func despawn_sold_everywhere() -> void:
+	is_sold = true
+	if ModelLoaderHelper.is_online_multiplayer(self) and ModelLoaderHelper.is_host_authority(self):
+		_rpc_despawn_sold.rpc()
+	else:
+		queue_free()
+
+
+@rpc("authority", "call_local", "reliable")
+func _rpc_despawn_sold() -> void:
+	is_sold = true
+	if driver != null:
+		var exit_pos: Vector3 = exit_marker.global_position if exit_marker != null else (global_position + Vector3(-1.8, 0.35, 0.0))
+		_clear_driver_state(exit_pos)
+	queue_free()
 
 
 func drive_step(throttle: float, steer: float, delta: float) -> void:
@@ -170,15 +271,15 @@ func drive_step(throttle: float, steer: float, delta: float) -> void:
 		if absf(current_speed) > 2.0:
 			_engine_noise_timer -= delta
 			if _engine_noise_timer <= 0.0:
-				_engine_noise_timer = 0.65
-				var peer_id: int = int(driver.get("peer_id")) if "peer_id" in driver else 1
-				ModelLoaderHelper.emit_world_noise(self, global_position, 20.0, "car_engine", peer_id)
+				_engine_noise_timer = 0.70
+				ModelLoaderHelper.emit_world_noise(self, global_position, 18.0, "car_engine", driver_peer_id)
+				ModelLoaderHelper.play_sfx_3d(self, "car_engine", global_position, -4.0, 0.08, false)
 
 
 func _sync_driver_transform() -> void:
 	if driver == null or not is_instance_valid(driver):
 		return
-	var seat_pos: Vector3 = driver_seat_marker.global_position if driver_seat_marker != null else (global_position + Vector3(0.0, 0.6, 0.0))
+	var seat_pos: Vector3 = driver_seat_marker.global_position if driver_seat_marker != null else (global_position + Vector3(-0.40, 0.24, -0.05))
 	driver.global_position = seat_pos
 	driver.rotation.y = rotation.y
 
@@ -204,8 +305,9 @@ func _ensure_nodes() -> void:
 	if driver_seat_marker == null:
 		driver_seat_marker = Marker3D.new()
 		driver_seat_marker.name = "DriverSeatMarker"
-		driver_seat_marker.position = Vector3(-0.42, 0.55, -0.15)
 		add_child(driver_seat_marker)
+	# Fix P1.2: DriverSeatMarker y=0.24 + Player HeadPivot y=0.88 -> FPCamera y=1.12m (strictly inside 1.38m roof!)
+	driver_seat_marker.position = Vector3(-0.40, 0.24, -0.05)
 
 	if exit_marker == null:
 		exit_marker = Marker3D.new()

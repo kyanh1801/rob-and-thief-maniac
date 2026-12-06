@@ -1,8 +1,8 @@
 class_name BreakableDoor3D
 extends StaticBody3D
 
-## Lockable wooden door supporting Lockpick (scaled by lockpick_lv),
-## Crowbar noisy pry, and weapon breaching (Hammer/Axe 1 hit, Katana 2 hits).
+## Lockable wooden door supporting Lockpick (Lv0=4.8m, Lv1=+50% speed & 2.5m, Lv2=0.0m silent),
+## Crowbar noisy pry, weapon breaching (Hammer/Axe 1 hit, Katana 2 hits), Co-op RPC sync, and SFX.
 
 signal door_unlocked(peer_id: int, method: String)
 signal door_broken(peer_id: int, weapon_id: String)
@@ -24,7 +24,7 @@ const WEAPON_DOOR_HITS: Dictionary = {
 @export var is_open: bool = false
 @export var is_broken: bool = false
 @export var base_lockpick_duration: float = 3.0
-@export var base_lockpick_noise_radius: float = 8.5
+@export var base_lockpick_noise_radius: float = 4.8
 @export var max_door_hp: float = 100.0
 
 var door_hp: float = 100.0
@@ -61,7 +61,7 @@ func get_lockpick_noise_radius(lockpick_lv: int) -> float:
 	if lockpick_lv >= 2:
 		return 0.0
 	if lockpick_lv == 1:
-		return base_lockpick_noise_radius * 0.65
+		return 2.5
 	return base_lockpick_noise_radius
 
 
@@ -116,6 +116,13 @@ func use_utility(player: Node) -> bool:
 func try_lockpick(peer_id: int = 1) -> Dictionary:
 	if is_broken or not is_locked:
 		return {"ok": false, "reason": "Cửa đã mở khóa"}
+
+	if ModelLoaderHelper.is_online_multiplayer(self) and not ModelLoaderHelper.is_host_authority(self):
+		if ModelLoaderHelper.get_lockpick_count(self, peer_id) <= 0:
+			return {"ok": false, "reason": "Hết Kẹp cạy khóa!"}
+		_rpc_request_lockpick.rpc_id(1, peer_id)
+		return {"ok": true, "duration": get_effective_lockpick_duration(peer_id), "noise_radius": get_effective_lockpick_noise(peer_id)}
+
 	if not ModelLoaderHelper.consume_lockpick(self, peer_id):
 		return {"ok": false, "reason": "Hết Kẹp cạy khóa!"}
 
@@ -127,10 +134,13 @@ func try_lockpick(peer_id: int = 1) -> Dictionary:
 
 	if noise > 0.0:
 		ModelLoaderHelper.emit_world_noise(self, global_position, noise, "lockpick", peer_id)
+	ModelLoaderHelper.play_sfx_3d(self, "lockpick_tick", global_position, -2.0, 0.06, false)
+	ModelLoaderHelper.play_sfx_3d(self, "door_open", global_position, -1.0, 0.05, false)
 
 	is_locked = false
 	is_open = true
 	_sync_door_state_visuals()
+	_broadcast_door_state("lockpick", peer_id, "")
 	door_unlocked.emit(peer_id, "lockpick")
 	door_toggled.emit(is_open)
 	return {
@@ -141,24 +151,55 @@ func try_lockpick(peer_id: int = 1) -> Dictionary:
 	}
 
 
+@rpc("any_peer", "call_remote", "reliable")
+func _rpc_request_lockpick(requester_peer_id: int) -> void:
+	if ModelLoaderHelper.is_host_authority(self):
+		var sender: int = multiplayer.get_remote_sender_id() if multiplayer != null else requester_peer_id
+		try_lockpick(sender if sender > 0 else requester_peer_id)
+
+
 func try_pry_with_crowbar(peer_id: int = 1) -> bool:
 	if is_broken:
 		return false
+	if ModelLoaderHelper.is_online_multiplayer(self) and not ModelLoaderHelper.is_host_authority(self):
+		_rpc_request_pry.rpc_id(1, peer_id)
+		return true
+
 	is_locked = false
 	is_open = true
 	ModelLoaderHelper.emit_world_noise(self, global_position, 20.0, "crowbar_pry", peer_id)
+	ModelLoaderHelper.play_sfx_3d(self, "door_smash", global_position, 0.0, 0.06, false)
 	_sync_door_state_visuals()
+	_broadcast_door_state("crowbar", peer_id, "crowbar")
 	door_unlocked.emit(peer_id, "crowbar")
 	door_toggled.emit(is_open)
 	return true
 
 
+@rpc("any_peer", "call_remote", "reliable")
+func _rpc_request_pry(requester_peer_id: int) -> void:
+	if ModelLoaderHelper.is_host_authority(self):
+		var sender: int = multiplayer.get_remote_sender_id() if multiplayer != null else requester_peer_id
+		try_pry_with_crowbar(sender if sender > 0 else requester_peer_id)
+
+
 func toggle_open() -> void:
 	if is_broken or is_locked:
 		return
+	if ModelLoaderHelper.is_online_multiplayer(self) and not ModelLoaderHelper.is_host_authority(self):
+		_rpc_request_toggle.rpc_id(1)
+		return
 	is_open = not is_open
+	ModelLoaderHelper.play_sfx_3d(self, "door_open", global_position, -2.0, 0.06, false)
 	_sync_door_state_visuals()
+	_broadcast_door_state("toggle", 1, "")
 	door_toggled.emit(is_open)
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _rpc_request_toggle() -> void:
+	if ModelLoaderHelper.is_host_authority(self):
+		toggle_open()
 
 
 func take_weapon_hit(hit_info: Dictionary) -> bool:
@@ -173,6 +214,23 @@ func take_weapon_hit(hit_info: Dictionary) -> bool:
 		return false
 
 	var peer_id: int = int(hit_info.get("attacker_peer_id", 1))
+	if ModelLoaderHelper.is_online_multiplayer(self) and not ModelLoaderHelper.is_host_authority(self):
+		_rpc_request_weapon_hit.rpc_id(1, weapon_id, hits_needed, peer_id)
+		return true
+
+	_apply_authoritative_door_hit(weapon_id, hits_needed, peer_id)
+	return true
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _rpc_request_weapon_hit(weapon_id: String, hits_needed: int, peer_id: int) -> void:
+	if ModelLoaderHelper.is_host_authority(self):
+		_apply_authoritative_door_hit(weapon_id, hits_needed, peer_id)
+
+
+func _apply_authoritative_door_hit(weapon_id: String, hits_needed: int, peer_id: int) -> void:
+	if is_broken or hits_needed <= 0:
+		return
 	var dmg: float = max_door_hp / float(hits_needed)
 	door_hp = maxf(0.0, door_hp - dmg - 0.01)
 
@@ -180,7 +238,8 @@ func take_weapon_hit(hit_info: Dictionary) -> bool:
 		_break_door(peer_id, weapon_id)
 	else:
 		ModelLoaderHelper.emit_world_noise(self, global_position, 14.0, "door_hit", peer_id)
-	return true
+		ModelLoaderHelper.play_sfx_3d(self, "hit_ko_thud", global_position, 0.0, 0.08, false)
+		_broadcast_door_state("hit", peer_id, weapon_id)
 
 
 func _break_door(peer_id: int, weapon_id: String) -> void:
@@ -189,8 +248,38 @@ func _break_door(peer_id: int, weapon_id: String) -> void:
 	is_open = true
 	door_hp = 0.0
 	ModelLoaderHelper.emit_world_noise(self, global_position, 22.0, "door_break", peer_id)
+	ModelLoaderHelper.play_sfx_3d(self, "door_smash", global_position, 1.5, 0.05, false)
 	_sync_door_state_visuals()
+	_broadcast_door_state("broken", peer_id, weapon_id)
 	door_broken.emit(peer_id, weapon_id)
+
+
+func _broadcast_door_state(event_kind: String, peer_id: int, weapon_id: String) -> void:
+	if ModelLoaderHelper.is_online_multiplayer(self) and ModelLoaderHelper.is_host_authority(self):
+		_rpc_sync_door_state.rpc(is_locked, is_open, is_broken, door_hp, event_kind, peer_id, weapon_id)
+
+
+@rpc("authority", "call_remote", "reliable")
+func _rpc_sync_door_state(
+	locked_now: bool,
+	open_now: bool,
+	broken_now: bool,
+	hp_now: float,
+	event_kind: String,
+	peer_id: int,
+	weapon_id: String
+) -> void:
+	is_locked = locked_now
+	is_open = open_now
+	is_broken = broken_now
+	door_hp = hp_now
+	_sync_door_state_visuals()
+	if event_kind == "broken":
+		ModelLoaderHelper.play_sfx_3d(self, "door_smash", global_position, 1.5, 0.05, false)
+		door_broken.emit(peer_id, weapon_id)
+	elif event_kind in ["lockpick", "crowbar", "toggle"]:
+		ModelLoaderHelper.play_sfx_3d(self, "door_open", global_position, -2.0, 0.06, false)
+		door_toggled.emit(is_open)
 
 
 func _ensure_visual_nodes() -> void:

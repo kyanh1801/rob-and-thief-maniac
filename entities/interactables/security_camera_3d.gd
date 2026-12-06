@@ -2,7 +2,8 @@ class_name SecurityCamera3D
 extends StaticBody3D
 
 ## Sweeping security camera that spots intruding players and unreported bodies,
-## can be disabled at Hacker Lv1, and can emit a Fake Alarm distraction at Hacker Lv2.
+## can be disabled at Hacker Lv1, emits a Fake Alarm distraction at Hacker Lv2,
+## and syncs state & SFX across Co-op peers.
 
 signal camera_disabled(peer_id: int)
 signal camera_alarm_triggered(reason: String, world_pos: Vector3)
@@ -67,7 +68,7 @@ func _physics_process(delta: float) -> void:
 	if swivel_head != null:
 		swivel_head.rotation.y = yaw_offset
 
-	if _alarm_cooldown <= 0.0:
+	if _alarm_cooldown <= 0.0 and ModelLoaderHelper.is_host_authority(self):
 		scan_for_intruders_or_bodies()
 
 
@@ -93,11 +94,66 @@ func disable_camera(peer_id: int = 1) -> bool:
 
 
 func disable_by_hacker(peer_id: int = 1) -> bool:
+	if ModelLoaderHelper.is_online_multiplayer(self) and not ModelLoaderHelper.is_host_authority(self):
+		_rpc_request_disable.rpc_id(1, peer_id)
+		return true
+
 	is_disabled = true
 	fake_alarm_active = false
 	_update_lens_color()
+	ModelLoaderHelper.play_sfx_3d(self, "ui_click", global_position, -1.0, 0.05, false)
+	if ModelLoaderHelper.is_online_multiplayer(self) and ModelLoaderHelper.is_host_authority(self):
+		_rpc_sync_camera_state.rpc(true, false, peer_id)
 	camera_disabled.emit(peer_id)
 	return true
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _rpc_request_disable(requester_peer_id: int) -> void:
+	if ModelLoaderHelper.is_host_authority(self):
+		var sender: int = multiplayer.get_remote_sender_id() if multiplayer != null else requester_peer_id
+		hack_disable(sender if sender > 0 else requester_peer_id)
+
+
+func trigger_fake_alarm(peer_id: int = 1) -> bool:
+	var lv: int = ModelLoaderHelper.get_skill_level(self, peer_id, "hacker_lv")
+	if lv < 2:
+		return false
+
+	if ModelLoaderHelper.is_online_multiplayer(self) and not ModelLoaderHelper.is_host_authority(self):
+		_rpc_request_fake_alarm.rpc_id(1, peer_id)
+		return true
+
+	fake_alarm_active = true
+	fake_alarm_timer = 8.0
+	_update_lens_color()
+	ModelLoaderHelper.emit_world_noise(self, global_position, fake_alarm_noise_radius, "fake_camera_alarm", peer_id)
+	ModelLoaderHelper.play_sfx_3d(self, "police_siren", global_position, -2.0, 0.08, false)
+	if ModelLoaderHelper.is_online_multiplayer(self) and ModelLoaderHelper.is_host_authority(self):
+		_rpc_sync_camera_state.rpc(is_disabled, true, peer_id)
+	fake_alarm_triggered.emit(peer_id, global_position)
+	return true
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _rpc_request_fake_alarm(requester_peer_id: int) -> void:
+	if ModelLoaderHelper.is_host_authority(self):
+		var sender: int = multiplayer.get_remote_sender_id() if multiplayer != null else requester_peer_id
+		trigger_fake_alarm(sender if sender > 0 else requester_peer_id)
+
+
+@rpc("authority", "call_remote", "reliable")
+func _rpc_sync_camera_state(disabled_now: bool, fake_alarm_now: bool, peer_id: int) -> void:
+	is_disabled = disabled_now
+	fake_alarm_active = fake_alarm_now
+	if fake_alarm_now:
+		fake_alarm_timer = 8.0
+		ModelLoaderHelper.play_sfx_3d(self, "police_siren", global_position, -2.0, 0.08, false)
+		fake_alarm_triggered.emit(peer_id, global_position)
+	elif disabled_now:
+		ModelLoaderHelper.play_sfx_3d(self, "ui_click", global_position, -1.0, 0.05, false)
+		camera_disabled.emit(peer_id)
+	_update_lens_color()
 
 
 func apply_ping_highlight(duration: float = 5.0) -> void:
@@ -129,26 +185,16 @@ func _set_overlay_recursive(node: Node, mat: Material) -> void:
 		_set_overlay_recursive(child, mat)
 
 
-func trigger_fake_alarm(peer_id: int = 1) -> bool:
-	var lv: int = ModelLoaderHelper.get_skill_level(self, peer_id, "hacker_lv")
-	if lv < 2:
-		return false
-	fake_alarm_active = true
-	fake_alarm_timer = 8.0
-	_update_lens_color()
-	ModelLoaderHelper.emit_world_noise(self, global_position, fake_alarm_noise_radius, "fake_camera_alarm", peer_id)
-	fake_alarm_triggered.emit(peer_id, global_position)
-	return true
-
-
 func take_weapon_hit(hit_info: Dictionary) -> bool:
-	# Shooting a camera breaks/disables it loudly!
 	var weapon_id: String = str(hit_info.get("weapon_id", ""))
 	if weapon_id in ["silenced_pistol", "ak47", "barrett_50cal", "katana", "hammer", "axe"]:
 		var peer_id: int = int(hit_info.get("attacker_peer_id", 1))
 		is_disabled = true
 		_update_lens_color()
 		ModelLoaderHelper.emit_world_noise(self, global_position, 14.0, "camera_destroyed", peer_id)
+		ModelLoaderHelper.play_sfx_3d(self, "glass_break", global_position, -1.0, 0.08, false)
+		if ModelLoaderHelper.is_online_multiplayer(self) and ModelLoaderHelper.is_host_authority(self):
+			_rpc_sync_camera_state.rpc(true, false, peer_id)
 		camera_disabled.emit(peer_id)
 		return true
 	return false
@@ -161,19 +207,17 @@ func scan_for_intruders_or_bodies() -> bool:
 	if tree == null:
 		return false
 
-	# 1. Check active players
 	for p_node in tree.get_nodes_in_group("player"):
 		if not (p_node is Node3D):
 			continue
 		var p3d: Node3D = p_node as Node3D
-		if "current_state" in p3d and int(p3d.get("current_state")) == 4: # CUFFED_JAILED
+		if "state" in p3d and int(p3d.get("state")) == 4:
 			continue
 		var target_pos: Vector3 = p3d.global_position + Vector3(0.0, 1.0, 0.0)
 		if _is_point_visible_in_fov(target_pos, p3d):
 			_raise_camera_alarm("intruder_player", p3d.global_position, false)
 			return true
 
-	# 2. Check unreported KO or Eliminated NPC bodies
 	for npc_node in tree.get_nodes_in_group("npc"):
 		if not (npc_node is Node3D):
 			continue
@@ -188,19 +232,6 @@ func scan_for_intruders_or_bodies() -> bool:
 			is_corpse = true
 		elif npc.has_method("is_knocked_out") and bool(npc.call("is_knocked_out")):
 			is_ko = true
-		elif "state" in npc:
-			var st: int = int(npc.get("state"))
-			# Support standard NPCBrain3D enum: KNOCKED_OUT=3, ZIP_TIED=4, ELIMINATED=5 (or string/method)
-			if "State" in npc:
-				var st_dict: Variant = npc.get("State")
-				if st_dict is Dictionary:
-					var sd: Dictionary = st_dict as Dictionary
-					if sd.has("ELIMINATED") and st == int(sd["ELIMINATED"]):
-						is_corpse = true
-					elif sd.has("KNOCKED_OUT") and st == int(sd["KNOCKED_OUT"]):
-						is_ko = true
-					elif sd.has("ZIP_TIED") and st == int(sd["ZIP_TIED"]):
-						is_ko = true
 		if not is_corpse and not is_ko:
 			continue
 
@@ -245,6 +276,7 @@ func _raise_camera_alarm(reason: String, target_pos: Vector3, is_lethal_swat: bo
 	else:
 		ModelLoaderHelper.add_wanted_stars(self, 1, false)
 	ModelLoaderHelper.emit_world_noise(self, target_pos, 25.0, "camera_alarm", 0)
+	ModelLoaderHelper.play_sfx_3d(self, "police_siren", global_position, -1.0, 0.05, true)
 	camera_alarm_triggered.emit(reason, target_pos)
 
 
@@ -302,9 +334,9 @@ func _update_lens_color() -> void:
 		)
 	elif fake_alarm_active:
 		lens_mesh.material_override = ModelLoaderHelper.make_flat_material(
-			Color(1.0, 0.55, 0.1), 0.1, 0.3, Color(2.2, 0.9, 0.1)
+			Color(1.0, 0.55, 0.1), 0.1, 0.3, Color(1.4, 0.55, 0.08)
 		)
 	else:
 		lens_mesh.material_override = ModelLoaderHelper.make_flat_material(
-			Color(1.0, 0.15, 0.15), 0.1, 0.3, Color(2.0, 0.15, 0.1)
+			Color(1.0, 0.15, 0.15), 0.1, 0.3, Color(1.2, 0.12, 0.08)
 		)
