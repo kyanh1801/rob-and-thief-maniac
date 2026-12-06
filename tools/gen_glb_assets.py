@@ -295,10 +295,35 @@ MATERIAL_PALETTE: Dict[str, Dict[str, object]] = {
         "metallic": 0.0,
         "roughness": 0.80,
     },
+    "wood_walnut": {
+        "baseColor": [0.30, 0.17, 0.09, 1.0],
+        "metallic": 0.0,
+        "roughness": 0.84,
+    },
     "wood_light": {
         "baseColor": [0.70, 0.52, 0.31, 1.0],
         "metallic": 0.0,
         "roughness": 0.78,
+    },
+    "foliage_dark": {
+        "baseColor": [0.10, 0.28, 0.13, 1.0],
+        "metallic": 0.0,
+        "roughness": 0.90,
+    },
+    "foliage_mid": {
+        "baseColor": [0.16, 0.40, 0.18, 1.0],
+        "metallic": 0.0,
+        "roughness": 0.88,
+    },
+    "foliage_bright": {
+        "baseColor": [0.24, 0.50, 0.22, 1.0],
+        "metallic": 0.0,
+        "roughness": 0.86,
+    },
+    "safe_steel": {
+        "baseColor": [0.34, 0.38, 0.44, 1.0],
+        "metallic": 0.82,
+        "roughness": 0.28,
     },
     "folder_manila": {
         "baseColor": [0.85, 0.72, 0.43, 1.0],
@@ -1011,11 +1036,11 @@ def _add_five_finger_hand(
     )
 
     if fp_pose:
-        # Rotate hanging hand (-Y) so fingers extend forward (-Z) with action-ready angle
+        # Grip-ready FP hand: palm/grip pocket centered around (0, 0, 0), fingers curled naturally forward (-Z)
         pose = mat4_trs(
-            pos=palm_origin,
-            rot_deg=(76.0, -10.0 * float(side), -18.0 * float(side)),
-            scale=(1.22, 1.22, 1.22),
+            pos=(palm_origin[0] - 0.012 * float(side), palm_origin[1] + 0.018, palm_origin[2] + 0.055),
+            rot_deg=(62.0, -14.0 * float(side), -26.0 * float(side)),
+            scale=(1.12, 1.12, 1.12),
         )
     else:
         pose = mat4_trs(pos=palm_origin, rot_deg=(8.0, 0.0, 0.0))
@@ -1277,23 +1302,24 @@ def gen_burglar_player(out_path: Path) -> int:
 def gen_fp_hands(out_path: Path) -> int:
     """
     characters/fp_hands.glb
-    Nodes: LeftHand, RightHand (first-person low-poly 5-fingered viewmodel hands).
+    Nodes: LeftHand (-0.16, -0.04, 0.0), RightHand (+0.16, -0.04, 0.0).
+    Clean local origins with grip pocket right at (0, 0, 0) (no double-offsetting!).
     """
     scene = GLTFSceneBuilder("FirstPersonHands")
     for side, node_name in ((-1, "LeftHand"), (+1, "RightHand")):
         mb = MeshBuilder(f"{node_name}Mesh")
-        # Forearm cuff extending back toward camera (+Z)
-        cuff_xf = mat4_trs(pos=(0.0, -0.05, 0.14), rot_deg=(72.0, -8.0 * side, 0.0))
+        # Forearm sleeve cuff extending back/down toward camera (+Z / -Y) from wrist
+        cuff_xf = mat4_trs(pos=(0.015 * side, -0.045, 0.145), rot_deg=(68.0, -10.0 * side, 0.0))
         mb.add_tapered_box(
-            bot_size=(0.105, 0.095),
-            top_size=(0.125, 0.115),
-            height=0.22,
+            bot_size=(0.098, 0.090),
+            top_size=(0.118, 0.108),
+            height=0.20,
             mat="cloth_dark",
-            base_center=(0.0, -0.11, 0.0),
+            base_center=(0.0, -0.10, 0.0),
             xform=cuff_xf,
         )
         _add_five_finger_hand(mb, skin_mat="skin_pill", side=side, palm_origin=(0.0, 0.0, 0.0), fp_pose=True)
-        scene.add_node(node_name, mesh=mb, translation=(0.22 * side, -0.18, -0.35))
+        scene.add_node(node_name, mesh=mb, translation=(0.16 * side, -0.04, 0.0))
     return scene.save(out_path)
 
 
@@ -1415,130 +1441,138 @@ def _gen_npc_variant(out_path: Path, variant: str) -> int:
 
 # =============================================================================
 # 5. Arsenal Weapons (10 Models) & Utility/Tech Tools (6 Models)
+#    All 10 weapons have Right-Hand Grip centered at (0, 0, 0) and point along -Z!
 # =============================================================================
+
+# Forward-angled melee stance: grip stays at (0, 0, 0), shaft/blade extends forward (-Z)
+# and slightly up (+Y) (~32 deg above horizontal, rolled 16 deg to show broad blade facet).
+MELEE_FP_POSE: Mat4 = mat4_trs(pos=(0.0, 0.0, 0.0), rot_deg=(-58.0, 7.0, 16.0))
+
 
 def gen_weapon_bat(out_path: Path) -> int:
     scene = GLTFSceneBuilder("WeaponBat")
+    raw = MeshBuilder("BatRaw")
+    # Grip centered at y=0.0 (-0.09..+0.11), tapered ash barrel forward, gold collar & knob
+    raw.add_cylinder(0.028, 0.024, 0.025, "gold_shiny", segments=10, base_center=(0.0, -0.115, 0.0))
+    raw.add_cylinder(0.018, 0.020, 0.20, "rubber_black", segments=10, base_center=(0.0, -0.09, 0.0))
+    raw.add_cylinder(0.022, 0.024, 0.028, "gold_shiny", segments=10, base_center=(0.0, 0.11, 0.0))
+    raw.add_cylinder(0.022, 0.044, 0.44, "wood_light", segments=10, base_center=(0.0, 0.138, 0.0))
+    raw.add_cylinder(0.044, 0.028, 0.036, "gunmetal", segments=10, base_center=(0.0, 0.578, 0.0))
     mb = MeshBuilder("BatMesh")
-    # Pommel knob + black grip tape + tapered ash barrel + gold/gunmetal slugger collar
-    mb.add_cylinder(0.028, 0.024, 0.025, "gold_shiny", segments=10, base_center=(0.0, -0.11, 0.0))
-    mb.add_cylinder(0.018, 0.020, 0.22, "rubber_black", segments=10, base_center=(0.0, -0.085, 0.0))
-    mb.add_cylinder(0.022, 0.024, 0.03, "gold_shiny", segments=10, base_center=(0.0, 0.135, 0.0))
-    mb.add_cylinder(0.022, 0.044, 0.48, "wood_light", segments=10, base_center=(0.0, 0.165, 0.0))
-    mb.add_cylinder(0.044, 0.028, 0.04, "gunmetal", segments=10, base_center=(0.0, 0.645, 0.0))
+    mb.merge(raw, MELEE_FP_POSE)
     scene.add_node("BatMesh", mesh=mb)
     return scene.save(out_path)
 
 
 def gen_weapon_pan(out_path: Path) -> int:
     scene = GLTFSceneBuilder("WeaponPan")
+    raw = MeshBuilder("PanRaw")
+    # Rubberized handle centered at y=0.0 (-0.09..+0.10), heavy octagonal skillet ahead
+    raw.add_tapered_box((0.034, 0.022), (0.028, 0.020), 0.19, "rubber_black", base_center=(0.0, -0.09, 0.0))
+    raw.add_box((0.048, 0.045, 0.026), "gold_shiny", center=(0.0, 0.12, -0.004))
+    pan_xf = mat4_trs(pos=(0.0, 0.275, -0.018), rot_deg=(90.0, 0.0, 0.0))
+    raw.add_cylinder(0.135, 0.162, 0.048, "cast_iron", segments=10, base_center=(0.0, -0.024, 0.0), xform=pan_xf)
+    raw.add_cylinder(0.126, 0.126, 0.010, "gunmetal", segments=10, base_center=(0.0, 0.020, 0.0), xform=pan_xf)
     mb = MeshBuilder("PanMesh")
-    # Handle near origin extending up +Y to heavy octagonal cast-iron skillet facing -Z
-    mb.add_tapered_box((0.032, 0.020), (0.026, 0.018), 0.20, "rubber_black", base_center=(0.0, -0.08, 0.0))
-    mb.add_box((0.044, 0.045, 0.024), "gold_shiny", center=(0.0, 0.135, -0.005))
-    pan_xf = mat4_trs(pos=(0.0, 0.29, -0.02), rot_deg=(90.0, 0.0, 0.0))
-    # Outer flared skillet wall + dark cooking face
-    mb.add_cylinder(0.135, 0.160, 0.048, "cast_iron", segments=10, base_center=(0.0, -0.024, 0.0), xform=pan_xf)
-    mb.add_cylinder(0.125, 0.125, 0.010, "gunmetal", segments=10, base_center=(0.0, 0.020, 0.0), xform=pan_xf)
+    mb.merge(raw, mat4_trs(pos=(0.0, 0.0, 0.0), rot_deg=(-54.0, 10.0, 24.0)))
     scene.add_node("PanMesh", mesh=mb)
     return scene.save(out_path)
 
 
 def gen_weapon_crowbar(out_path: Path) -> int:
     scene = GLTFSceneBuilder("WeaponCrowbar")
-    mb = MeshBuilder("CrowbarMesh")
-    # Hexagonal crimson forged bar
-    mb.add_cylinder(0.016, 0.016, 0.56, "crowbar_red", segments=6, base_center=(0.0, -0.18, 0.0))
-    mb.add_cylinder(0.018, 0.018, 0.16, "rubber_black", segments=6, base_center=(0.0, -0.06, 0.0))
-    # Bottom beveled chisel tip
-    mb.add_tapered_box((0.028, 0.006), (0.024, 0.024), 0.07, "steel_bright", base_center=(0.0, -0.25, 0.0))
-    # Curved gooseneck + twin split nail-pry claws curving toward -Z
-    neck_xf = mat4_trs(pos=(0.0, 0.38, -0.02), rot_deg=(42.0, 0.0, 0.0))
-    mb.add_cylinder(0.016, 0.015, 0.10, "crowbar_red", segments=6, base_center=(0.0, 0.0, 0.0), xform=neck_xf)
+    raw = MeshBuilder("CrowbarRaw")
+    # Grip wrap centered right at y=0.0 (-0.08..+0.08), crimson hex bar + gooseneck pry claw
+    raw.add_cylinder(0.017, 0.017, 0.52, "crowbar_red", segments=6, base_center=(0.0, -0.14, 0.0))
+    raw.add_cylinder(0.020, 0.020, 0.16, "rubber_black", segments=6, base_center=(0.0, -0.08, 0.0))
+    raw.add_tapered_box((0.030, 0.006), (0.024, 0.024), 0.065, "steel_bright", base_center=(0.0, -0.205, 0.0))
+    neck_xf = mat4_trs(pos=(0.0, 0.38, -0.018), rot_deg=(42.0, 0.0, 0.0))
+    raw.add_cylinder(0.017, 0.016, 0.10, "crowbar_red", segments=6, base_center=(0.0, 0.0, 0.0), xform=neck_xf)
     claw_xf = mat4_trs(pos=(0.0, 0.44, -0.085), rot_deg=(112.0, 0.0, 0.0))
     for sx in (-1, +1):
-        mb.add_tapered_box(
-            (0.013, 0.018),
+        raw.add_tapered_box(
+            (0.014, 0.019),
             (0.010, 0.005),
             0.09,
             "steel_bright",
-            base_center=(0.010 * sx, 0.0, 0.0),
+            base_center=(0.011 * sx, 0.0, 0.0),
             xform=claw_xf,
         )
+    mb = MeshBuilder("CrowbarMesh")
+    mb.merge(raw, MELEE_FP_POSE)
     scene.add_node("CrowbarMesh", mesh=mb)
     return scene.save(out_path)
 
 
 def gen_weapon_hammer(out_path: Path) -> int:
     scene = GLTFSceneBuilder("WeaponHammer")
-    mb = MeshBuilder("HammerMesh")
-    # Hickory handle + rubber grip + gold collar + heavy demolition hammer head & rear claw
-    mb.add_cylinder(0.021, 0.018, 0.16, "rubber_black", segments=8, base_center=(0.0, -0.12, 0.0))
-    mb.add_cylinder(0.018, 0.016, 0.28, "wood_warm", segments=8, base_center=(0.0, 0.04, 0.0))
-    mb.add_cylinder(0.022, 0.024, 0.035, "gold_shiny", segments=8, base_center=(0.0, 0.31, 0.0))
-    # Central steel block
-    mb.add_box((0.062, 0.068, 0.11), "gunmetal", center=(0.0, 0.365, -0.01))
-    # Heavy forward striking bell (-Z)
-    face_xf = mat4_trs(pos=(0.0, 0.365, -0.065), rot_deg=(-90.0, 0.0, 0.0))
-    mb.add_cylinder(0.032, 0.042, 0.055, "steel_bright", segments=8, base_center=(0.0, 0.0, 0.0), xform=face_xf)
-    # Curved rear twin claws (+Z)
-    claw_xf = mat4_trs(pos=(0.0, 0.365, 0.045), rot_deg=(68.0, 0.0, 0.0))
+    raw = MeshBuilder("HammerRaw")
+    # Rubber grip centered at y=0.0 (-0.09..+0.08), hickory shaft, gold collar, heavy steel head
+    raw.add_cylinder(0.022, 0.019, 0.17, "rubber_black", segments=8, base_center=(0.0, -0.09, 0.0))
+    raw.add_cylinder(0.019, 0.017, 0.23, "wood_warm", segments=8, base_center=(0.0, 0.08, 0.0))
+    raw.add_cylinder(0.023, 0.025, 0.035, "gold_shiny", segments=8, base_center=(0.0, 0.31, 0.0))
+    raw.add_box((0.064, 0.070, 0.115), "gunmetal", center=(0.0, 0.368, -0.01))
+    face_xf = mat4_trs(pos=(0.0, 0.368, -0.068), rot_deg=(-90.0, 0.0, 0.0))
+    raw.add_cylinder(0.034, 0.044, 0.056, "steel_bright", segments=8, base_center=(0.0, 0.0, 0.0), xform=face_xf)
+    claw_xf = mat4_trs(pos=(0.0, 0.368, 0.048), rot_deg=(68.0, 0.0, 0.0))
     for sx in (-1, +1):
-        mb.add_tapered_box((0.022, 0.026), (0.016, 0.006), 0.085, "steel_bright", base_center=(0.015 * sx, 0.0, 0.0), xform=claw_xf)
+        raw.add_tapered_box((0.022, 0.026), (0.016, 0.006), 0.085, "steel_bright", base_center=(0.015 * sx, 0.0, 0.0), xform=claw_xf)
+    mb = MeshBuilder("HammerMesh")
+    mb.merge(raw, MELEE_FP_POSE)
     scene.add_node("HammerMesh", mesh=mb)
     return scene.save(out_path)
 
 
 def gen_weapon_knife(out_path: Path) -> int:
     scene = GLTFSceneBuilder("WeaponKnife")
+    raw = MeshBuilder("KnifeRaw")
+    # Tactical grip centered at y=0.0 (-0.065..+0.055), gold crossguard, wide combat blade
+    raw.add_box((0.030, 0.018, 0.038), "gold_shiny", center=(0.0, -0.074, 0.0))
+    raw.add_tapered_box((0.026, 0.034), (0.028, 0.038), 0.12, "rubber_black", base_center=(0.0, -0.065, 0.0))
+    raw.add_box((0.036, 0.016, 0.090), "gold_shiny", center=(0.0, 0.062, -0.004))
+    raw.add_tapered_box((0.014, 0.046), (0.010, 0.038), 0.16, "steel_bright", base_center=(0.0, 0.070, -0.006))
+    raw.add_tapered_box((0.010, 0.038), (0.002, 0.004), 0.075, "steel_bright", base_center=(0.0, 0.230, -0.006), top_offset=(0.0, -0.010))
     mb = MeshBuilder("KnifeMesh")
-    # Pommel + ribbed grip + gold crossguard + diamond-beveled steel blade (-Z sharp edge)
-    mb.add_box((0.028, 0.018, 0.036), "gold_shiny", center=(0.0, -0.105, 0.0))
-    mb.add_tapered_box((0.024, 0.032), (0.026, 0.035), 0.12, "rubber_black", base_center=(0.0, -0.095, 0.0))
-    mb.add_box((0.032, 0.014, 0.082), "gold_shiny", center=(0.0, 0.032, -0.004))
-    # Faceted blade body + sharp needle tip
-    mb.add_tapered_box((0.012, 0.040), (0.008, 0.032), 0.15, "steel_bright", base_center=(0.0, 0.039, -0.006))
-    mb.add_tapered_box((0.008, 0.032), (0.002, 0.003), 0.065, "steel_bright", base_center=(0.0, 0.189, -0.006), top_offset=(0.0, -0.008))
+    mb.merge(raw, mat4_trs(pos=(0.0, 0.0, 0.0), rot_deg=(-64.0, 8.0, 22.0)))
     scene.add_node("KnifeMesh", mesh=mb)
     return scene.save(out_path)
 
 
 def gen_weapon_axe(out_path: Path) -> int:
     scene = GLTFSceneBuilder("WeaponAxe")
+    raw = MeshBuilder("AxeRaw")
+    # Grip centered at y=0.0 (-0.11..+0.11), hickory shaft, crimson fire-axe head & bright blade
+    raw.add_tapered_box((0.030, 0.044), (0.026, 0.038), 0.22, "rubber_black", base_center=(0.0, -0.11, 0.0))
+    raw.add_tapered_box((0.026, 0.038), (0.024, 0.036), 0.38, "wood_warm", base_center=(0.0, 0.11, 0.0))
+    raw.add_box((0.036, 0.032, 0.050), "gold_shiny", center=(0.0, 0.44, 0.0))
+    raw.add_box((0.038, 0.115, 0.115), "cloth_crimson", center=(0.0, 0.505, -0.03))
+    bit_xf = mat4_trs(pos=(0.0, 0.505, -0.088), rot_deg=(-90.0, 0.0, 0.0))
+    raw.add_tapered_box((0.034, 0.115), (0.005, 0.195), 0.090, "steel_bright", base_center=(0.0, 0.0, 0.0), xform=bit_xf)
+    spike_xf = mat4_trs(pos=(0.0, 0.515, 0.028), rot_deg=(90.0, 0.0, 0.0))
+    raw.add_tapered_box((0.028, 0.048), (0.004, 0.008), 0.088, "steel_bright", base_center=(0.0, 0.0, 0.0), xform=spike_xf)
     mb = MeshBuilder("AxeMesh")
-    # Long wooden handle + rubber grip + crimson fire-axe cheek + bright steel crescent edge & spike
-    mb.add_tapered_box((0.030, 0.044), (0.026, 0.038), 0.22, "rubber_black", base_center=(0.0, -0.16, 0.0))
-    mb.add_tapered_box((0.026, 0.038), (0.024, 0.036), 0.56, "wood_warm", base_center=(0.0, 0.06, 0.0))
-    mb.add_box((0.034, 0.032, 0.048), "gold_shiny", center=(0.0, 0.49, 0.0))
-    # Crimson axe body + flared silver cutting edge (-Z) + rear breach spike (+Z)
-    mb.add_box((0.036, 0.11, 0.11), "cloth_crimson", center=(0.0, 0.555, -0.03))
-    bit_xf = mat4_trs(pos=(0.0, 0.555, -0.085), rot_deg=(-90.0, 0.0, 0.0))
-    mb.add_tapered_box((0.032, 0.11), (0.004, 0.185), 0.085, "steel_bright", base_center=(0.0, 0.0, 0.0), xform=bit_xf)
-    spike_xf = mat4_trs(pos=(0.0, 0.565, 0.025), rot_deg=(90.0, 0.0, 0.0))
-    mb.add_tapered_box((0.026, 0.045), (0.004, 0.008), 0.085, "steel_bright", base_center=(0.0, 0.0, 0.0), xform=spike_xf)
+    mb.merge(raw, MELEE_FP_POSE)
     scene.add_node("AxeMesh", mesh=mb)
     return scene.save(out_path)
 
 
 def gen_weapon_katana(out_path: Path) -> int:
     scene = GLTFSceneBuilder("WeaponKatana")
-    mb = MeshBuilder("KatanaMesh")
-    # Kashira pommel + tsuka handle with crimson diamond accents + gold tsuba + curved steel blade
-    mb.add_cylinder(0.018, 0.018, 0.020, "gold_shiny", segments=8, base_center=(0.0, -0.24, 0.0), scale_xz=(0.75, 1.15))
-    mb.add_cylinder(0.017, 0.018, 0.25, "rubber_black", segments=8, base_center=(0.0, -0.22, 0.0), scale_xz=(0.72, 1.12))
-    for ky in (-0.17, -0.10, -0.03):
-        mb.add_box((0.028, 0.026, 0.032), "cloth_crimson", center=(0.0, ky, 0.0))
-    # Ornate octagonal gold tsuba handguard + habaki collar
-    mb.add_cylinder(0.048, 0.048, 0.012, "gold_shiny", segments=8, base_center=(0.0, 0.03, 0.0))
-    mb.add_box((0.018, 0.028, 0.032), "gold_shiny", center=(0.0, 0.056, -0.002))
-    # Slightly curved 3-segment katana blade (gentle sori curve)
+    raw = MeshBuilder("KatanaRaw")
+    # Tsuka grip centered right at y=0.0 (-0.14..+0.08), ornate gold tsuba, curved gleaming blade
+    raw.add_cylinder(0.019, 0.019, 0.022, "gold_shiny", segments=8, base_center=(0.0, -0.16, 0.0), scale_xz=(0.78, 1.18))
+    raw.add_cylinder(0.018, 0.019, 0.22, "rubber_black", segments=8, base_center=(0.0, -0.14, 0.0), scale_xz=(0.75, 1.15))
+    for ky in (-0.10, -0.03, +0.04):
+        raw.add_box((0.030, 0.024, 0.035), "cloth_crimson", center=(0.0, ky, 0.0))
+    raw.add_cylinder(0.052, 0.052, 0.014, "gold_shiny", segments=8, base_center=(0.0, 0.08, 0.0))
+    raw.add_box((0.020, 0.028, 0.036), "gold_shiny", center=(0.0, 0.106, -0.002))
     segs = [
-        ((0.0, 0.07, -0.002), (0.0, 0.30, -0.008), (0.010, 0.030), (0.009, 0.028)),
-        ((0.0, 0.30, -0.008), (0.0, 0.56, -0.022), (0.009, 0.028), (0.007, 0.024)),
-        ((0.0, 0.56, -0.022), (0.0, 0.76, -0.040), (0.007, 0.024), (0.002, 0.004)),
+        ((0.0, 0.12, -0.002), (0.0, 0.32, -0.010), (0.013, 0.038), (0.011, 0.035)),
+        ((0.0, 0.32, -0.010), (0.0, 0.52, -0.024), (0.011, 0.035), (0.009, 0.030)),
+        ((0.0, 0.52, -0.024), (0.0, 0.68, -0.042), (0.009, 0.030), (0.003, 0.006)),
     ]
     for b0, b1, s0, s1 in segs:
-        mb.add_tapered_box(
+        raw.add_tapered_box(
             s0,
             s1,
             b1[1] - b0[1],
@@ -1546,6 +1580,9 @@ def gen_weapon_katana(out_path: Path) -> int:
             base_center=b0,
             top_offset=(0.0, b1[2] - b0[2]),
         )
+    mb = MeshBuilder("KatanaMesh")
+    # Forward-angled diagonal samurai stance (-Z/+Y, rolled 24 deg so broad silver flat catches light!)
+    mb.merge(raw, mat4_trs(pos=(0.0, 0.0, 0.0), rot_deg=(-56.0, 10.0, 24.0)))
     scene.add_node("KatanaMesh", mesh=mb)
     return scene.save(out_path)
 
@@ -1553,22 +1590,21 @@ def gen_weapon_katana(out_path: Path) -> int:
 def gen_weapon_silenced_pistol(out_path: Path) -> int:
     scene = GLTFSceneBuilder("WeaponSilencedPistol")
     body = MeshBuilder("PistolBodyMesh")
-    # Ergonomic angled grip + trigger guard + gunmetal slide + gold barrel hood + glowing sights
-    grip_xf = mat4_trs(pos=(0.0, -0.055, 0.032), rot_deg=(-16.0, 0.0, 0.0))
+    # Grip palm centered right at (0, 0, 0); slide & suppressor point straight forward along -Z
+    grip_xf = mat4_trs(pos=(0.0, 0.0, 0.0), rot_deg=(-16.0, 0.0, 0.0))
     body.add_box((0.032, 0.115, 0.048), "rubber_black", center=(0.0, 0.0, 0.0), xform=grip_xf)
     body.add_box((0.034, 0.014, 0.052), "gold_shiny", center=(0.0, -0.062, 0.0), xform=grip_xf)
-    body.add_box((0.034, 0.032, 0.19), "gunmetal", center=(0.0, 0.018, -0.035))
-    body.add_box((0.038, 0.036, 0.20), "gunmetal", center=(0.0, 0.044, -0.035))
-    body.add_box((0.026, 0.016, 0.045), "gold_shiny", center=(0.007, 0.050, -0.010))  # Gold ejection chamber
-    body.add_box((0.008, 0.024, 0.050), "gunmetal", center=(0.0, -0.008, -0.025))  # Trigger guard
-    body.add_box((0.006, 0.018, 0.010), "gold_shiny", center=(0.0, -0.004, -0.018))  # Gold trigger
-    # Tritium glowing green iron sights
-    body.add_box((0.014, 0.010, 0.012), "emissive_green", center=(0.0, 0.065, 0.052))
-    body.add_box((0.007, 0.010, 0.010), "emissive_green", center=(0.0, 0.065, -0.125))
+    body.add_box((0.034, 0.032, 0.19), "gunmetal", center=(0.0, 0.072, -0.065))
+    body.add_box((0.038, 0.036, 0.20), "gunmetal", center=(0.0, 0.098, -0.065))
+    body.add_box((0.026, 0.016, 0.045), "gold_shiny", center=(0.007, 0.104, -0.040))
+    body.add_box((0.008, 0.024, 0.050), "gunmetal", center=(0.0, 0.046, -0.055))
+    body.add_box((0.006, 0.018, 0.010), "gold_shiny", center=(0.0, 0.050, -0.048))
+    body.add_box((0.014, 0.010, 0.012), "emissive_green", center=(0.0, 0.119, 0.022))
+    body.add_box((0.007, 0.010, 0.010), "emissive_green", center=(0.0, 0.119, -0.155))
     pistol_idx = scene.add_node("PistolBody", mesh=body)
 
     sup = MeshBuilder("SuppressorMesh")
-    sup_xf = mat4_trs(pos=(0.0, 0.042, -0.135), rot_deg=(-90.0, 0.0, 0.0))
+    sup_xf = mat4_trs(pos=(0.0, 0.096, -0.165), rot_deg=(-90.0, 0.0, 0.0))
     sup.add_cylinder(0.019, 0.019, 0.165, "cast_iron", segments=10, base_center=(0.0, 0.0, 0.0), xform=sup_xf)
     sup.add_cylinder(0.020, 0.020, 0.016, "gold_shiny", segments=10, base_center=(0.0, 0.010, 0.0), xform=sup_xf)
     scene.add_node("Suppressor", mesh=sup, parent=pistol_idx)
@@ -1578,32 +1614,27 @@ def gen_weapon_silenced_pistol(out_path: Path) -> int:
 def gen_weapon_ak47(out_path: Path) -> int:
     scene = GLTFSceneBuilder("WeaponAK47")
     body = MeshBuilder("AK47BodyMesh")
-    # Warm lacquered wood stock (+Z)
-    stock_xf = mat4_trs(pos=(0.0, 0.005, 0.21), rot_deg=(10.0, 0.0, 0.0))
+    # Pistol grip centered right at (0, 0, 0); receiver & barrel point straight forward along -Z
+    grip_xf = mat4_trs(pos=(0.0, 0.0, 0.0), rot_deg=(-18.0, 0.0, 0.0))
+    body.add_box((0.032, 0.115, 0.044), "wood_warm", center=(0.0, 0.0, 0.0), xform=grip_xf)
+    stock_xf = mat4_trs(pos=(0.0, 0.070, 0.165), rot_deg=(10.0, 0.0, 0.0))
     body.add_tapered_box((0.036, 0.095), (0.032, 0.055), 0.24, "wood_warm", base_center=(0.0, -0.12, 0.0),
                          xform=mat4_mul(stock_xf, mat4_rot_x(math.radians(-90.0))))
-    # Pistol grip
-    grip_xf = mat4_trs(pos=(0.0, -0.065, 0.045), rot_deg=(-18.0, 0.0, 0.0))
-    body.add_box((0.032, 0.115, 0.044), "wood_warm", center=(0.0, 0.0, 0.0), xform=grip_xf)
-    # Stamped gunmetal receiver + gold bolt carrier
-    body.add_box((0.042, 0.068, 0.24), "gunmetal", center=(0.0, 0.028, -0.035))
-    body.add_box((0.018, 0.022, 0.075), "gold_shiny", center=(0.022, 0.042, -0.045))
-    # Wooden handguard + upper gas tube cover
-    body.add_box((0.044, 0.044, 0.19), "wood_warm", center=(0.0, 0.018, -0.25))
-    body.add_box((0.036, 0.026, 0.17), "wood_warm", center=(0.0, 0.054, -0.24))
-    # Barrel + gas tube + front triangle sight aiming -Z
-    brl_xf = mat4_trs(pos=(0.0, 0.024, -0.345), rot_deg=(-90.0, 0.0, 0.0))
+    body.add_box((0.042, 0.068, 0.24), "gunmetal", center=(0.0, 0.092, -0.080))
+    body.add_box((0.018, 0.022, 0.075), "gold_shiny", center=(0.022, 0.106, -0.090))
+    body.add_box((0.044, 0.044, 0.19), "wood_warm", center=(0.0, 0.082, -0.295))
+    body.add_box((0.036, 0.026, 0.17), "wood_warm", center=(0.0, 0.118, -0.285))
+    brl_xf = mat4_trs(pos=(0.0, 0.088, -0.390), rot_deg=(-90.0, 0.0, 0.0))
     body.add_cylinder(0.011, 0.011, 0.23, "gunmetal", segments=8, base_center=(0.0, 0.0, 0.0), xform=brl_xf)
     body.add_cylinder(0.009, 0.009, 0.12, "gunmetal", segments=8, base_center=(0.0, 0.0, -0.030), xform=brl_xf)
-    body.add_tapered_box((0.014, 0.034), (0.010, 0.014), 0.058, "gunmetal", base_center=(0.0, 0.030, -0.52))
+    body.add_tapered_box((0.014, 0.034), (0.010, 0.014), 0.058, "gunmetal", base_center=(0.0, 0.094, -0.565))
     body.add_cylinder(0.014, 0.014, 0.035, "gold_shiny", segments=8, base_center=(0.0, 0.22, 0.0), xform=brl_xf)
     ak_idx = scene.add_node("RifleBody", mesh=body)
 
-    # Iconic curved banana magazine
     mag = MeshBuilder("AKMagazineMesh")
-    mag_xf1 = mat4_trs(pos=(0.0, -0.055, -0.095), rot_deg=(16.0, 0.0, 0.0))
+    mag_xf1 = mat4_trs(pos=(0.0, 0.010, -0.140), rot_deg=(16.0, 0.0, 0.0))
     mag.add_box((0.030, 0.11, 0.062), "cast_iron", center=(0.0, 0.0, 0.0), xform=mag_xf1)
-    mag_xf2 = mat4_trs(pos=(0.0, -0.145, -0.130), rot_deg=(34.0, 0.0, 0.0))
+    mag_xf2 = mat4_trs(pos=(0.0, -0.080, -0.175), rot_deg=(34.0, 0.0, 0.0))
     mag.add_box((0.030, 0.11, 0.060), "cast_iron", center=(0.0, 0.0, 0.0), xform=mag_xf2)
     scene.add_node("Magazine", mesh=mag, parent=ak_idx)
     return scene.save(out_path)
@@ -1612,30 +1643,25 @@ def gen_weapon_ak47(out_path: Path) -> int:
 def gen_weapon_barrett_50cal(out_path: Path) -> int:
     scene = GLTFSceneBuilder("WeaponBarrett50Cal")
     body = MeshBuilder("BarrettBodyMesh")
-    # Heavy anti-materiel buttstock (+Z) + rubber recoil pad
-    body.add_tapered_box((0.044, 0.125), (0.040, 0.085), 0.30, "gunmetal", base_center=(0.0, -0.15, 0.0),
-                         xform=mat4_trs(pos=(0.0, 0.02, 0.24), rot_deg=(-90.0, 0.0, 0.0)))
-    body.add_box((0.048, 0.135, 0.028), "rubber_black", center=(0.0, 0.02, 0.40))
-    # Pistol grip + gold trigger
-    grip_xf = mat4_trs(pos=(0.0, -0.070, 0.035), rot_deg=(-16.0, 0.0, 0.0))
+    # Pistol grip centered right at (0, 0, 0); anti-materiel barrel & muzzle brake aim along -Z
+    grip_xf = mat4_trs(pos=(0.0, 0.0, 0.0), rot_deg=(-16.0, 0.0, 0.0))
     body.add_box((0.034, 0.12, 0.048), "rubber_black", center=(0.0, 0.0, 0.0), xform=grip_xf)
-    body.add_box((0.008, 0.022, 0.012), "gold_shiny", center=(0.0, -0.02, -0.005))
-    # Massive upper/lower receiver + gold .50 BMG bolt + angled heavy box magazine
-    body.add_box((0.056, 0.088, 0.34), "gunmetal", center=(0.0, 0.038, -0.08))
-    body.add_box((0.020, 0.026, 0.095), "gold_shiny", center=(0.026, 0.048, -0.06))
-    mag_xf = mat4_trs(pos=(0.0, -0.065, -0.14), rot_deg=(10.0, 0.0, 0.0))
+    body.add_box((0.008, 0.022, 0.012), "gold_shiny", center=(0.0, 0.050, -0.040))
+    body.add_tapered_box((0.044, 0.125), (0.040, 0.085), 0.28, "gunmetal", base_center=(0.0, -0.14, 0.0),
+                         xform=mat4_trs(pos=(0.0, 0.090, 0.195), rot_deg=(-90.0, 0.0, 0.0)))
+    body.add_box((0.048, 0.135, 0.028), "rubber_black", center=(0.0, 0.090, 0.345))
+    body.add_box((0.056, 0.088, 0.34), "gunmetal", center=(0.0, 0.108, -0.115))
+    body.add_box((0.020, 0.026, 0.095), "gold_shiny", center=(0.026, 0.118, -0.095))
+    mag_xf = mat4_trs(pos=(0.0, 0.005, -0.175), rot_deg=(10.0, 0.0, 0.0))
     body.add_box((0.038, 0.135, 0.115), "cast_iron", center=(0.0, 0.0, 0.0), xform=mag_xf)
-    # Slotted rectangular barrel shroud (-Z) + bipod legs
-    body.add_box((0.054, 0.072, 0.36), "gunmetal", center=(0.0, 0.040, -0.43))
+    body.add_box((0.054, 0.072, 0.36), "gunmetal", center=(0.0, 0.110, -0.465))
     for sx in (-1, +1):
-        bipod_xf = mat4_trs(pos=(0.032 * sx, -0.03, -0.56), rot_deg=(65.0, 0.0, -18.0 * sx))
+        bipod_xf = mat4_trs(pos=(0.032 * sx, 0.040, -0.595), rot_deg=(65.0, 0.0, -18.0 * sx))
         body.add_cylinder(0.008, 0.008, 0.22, "cast_iron", segments=6, base_center=(0.0, -0.22, 0.0), xform=bipod_xf)
-    # Heavy fluted .50 BMG barrel (-Z)
-    brl_xf = mat4_trs(pos=(0.0, 0.042, -0.61), rot_deg=(-90.0, 0.0, 0.0))
-    body.add_cylinder(0.017, 0.015, 0.34, "steel_bright", segments=8, base_center=(0.0, 0.0, 0.0), xform=brl_xf)
+    brl_xf = mat4_trs(pos=(0.0, 0.112, -0.645), rot_deg=(-90.0, 0.0, 0.0))
+    body.add_cylinder(0.017, 0.015, 0.32, "steel_bright", segments=8, base_center=(0.0, 0.0, 0.0), xform=brl_xf)
     b_idx = scene.add_node("BarrettBody", mesh=body)
 
-    # Iconic Barrett arrowhead tank muzzle brake
     brake = MeshBuilder("MuzzleBrakeMesh")
     brake.add_tapered_box(
         (0.078, 0.042),
@@ -1643,15 +1669,14 @@ def gen_weapon_barrett_50cal(out_path: Path) -> int:
         0.105,
         "gold_shiny",
         base_center=(0.0, 0.0, 0.0),
-        xform=mat4_trs(pos=(0.0, 0.042, -0.95), rot_deg=(-90.0, 0.0, 0.0)),
+        xform=mat4_trs(pos=(0.0, 0.112, -0.965), rot_deg=(-90.0, 0.0, 0.0)),
     )
     scene.add_node("MuzzleBrake", mesh=brake, parent=b_idx)
 
-    # High-power sniper scope with glowing red tactical optic
     scope = MeshBuilder("ScopeMesh")
-    scope.add_box((0.026, 0.030, 0.032), "gunmetal", center=(0.0, 0.095, -0.04))
-    scope.add_box((0.026, 0.030, 0.032), "gunmetal", center=(0.0, 0.095, -0.18))
-    sc_xf = mat4_trs(pos=(0.0, 0.122, 0.04), rot_deg=(-90.0, 0.0, 0.0))
+    scope.add_box((0.026, 0.030, 0.032), "gunmetal", center=(0.0, 0.165, -0.075))
+    scope.add_box((0.026, 0.030, 0.032), "gunmetal", center=(0.0, 0.165, -0.215))
+    sc_xf = mat4_trs(pos=(0.0, 0.192, 0.005), rot_deg=(-90.0, 0.0, 0.0))
     scope.add_cylinder(0.022, 0.018, 0.08, "gunmetal", segments=10, base_center=(0.0, 0.0, 0.0), xform=sc_xf)
     scope.add_cylinder(0.018, 0.018, 0.14, "gunmetal", segments=10, base_center=(0.0, 0.08, 0.0), xform=sc_xf)
     scope.add_cylinder(0.018, 0.030, 0.09, "gunmetal", segments=10, base_center=(0.0, 0.22, 0.0), xform=sc_xf)
@@ -1663,15 +1688,12 @@ def gen_weapon_barrett_50cal(out_path: Path) -> int:
 def gen_tool_lockpick(out_path: Path) -> int:
     scene = GLTFSceneBuilder("ToolLockpick")
     mb = MeshBuilder("LockpickSetMesh")
-    # Leather pouch + gold L-tension wrench + 2 spring-steel hook/rake picks
-    mb.add_box((0.095, 0.020, 0.13), "cloth_dark", center=(0.0, 0.010, 0.03))
-    # Hook pick
-    mb.add_box((0.016, 0.006, 0.09), "rubber_black", center=(-0.022, 0.023, 0.04))
-    mb.add_box((0.005, 0.004, 0.11), "steel_bright", center=(-0.022, 0.023, -0.055))
-    mb.add_box((0.005, 0.014, 0.012), "steel_bright", center=(-0.022, 0.028, -0.108))
-    # L-shaped tension wrench in shiny gold
-    mb.add_box((0.008, 0.005, 0.16), "gold_shiny", center=(+0.022, 0.023, -0.015))
-    mb.add_box((0.038, 0.005, 0.008), "gold_shiny", center=(+0.038, 0.023, 0.062))
+    mb.add_box((0.095, 0.020, 0.13), "cloth_dark", center=(0.0, -0.006, 0.03))
+    mb.add_box((0.016, 0.006, 0.09), "rubber_black", center=(-0.022, 0.007, 0.04))
+    mb.add_box((0.005, 0.004, 0.11), "steel_bright", center=(-0.022, 0.007, -0.055))
+    mb.add_box((0.005, 0.014, 0.012), "steel_bright", center=(-0.022, 0.012, -0.108))
+    mb.add_box((0.008, 0.005, 0.16), "gold_shiny", center=(+0.022, 0.007, -0.015))
+    mb.add_box((0.038, 0.005, 0.008), "gold_shiny", center=(+0.038, 0.007, 0.062))
     scene.add_node("LockpickSet", mesh=mb)
     return scene.save(out_path)
 
@@ -1679,11 +1701,10 @@ def gen_tool_lockpick(out_path: Path) -> int:
 def gen_tool_ziptie(out_path: Path) -> int:
     scene = GLTFSceneBuilder("ToolZiptie")
     mb = MeshBuilder("ZiptieMesh")
-    # Twin tactical yellow restraint loops + central black ratchet block + long strap tail
-    mb.add_torus(0.062, 0.009, "ziptie_yellow", center=(-0.062, 0.012, 0.0), major_segs=12, minor_segs=6)
-    mb.add_torus(0.062, 0.009, "ziptie_yellow", center=(+0.062, 0.012, 0.0), major_segs=12, minor_segs=6)
-    mb.add_box((0.036, 0.026, 0.032), "rubber_black", center=(0.0, 0.014, 0.0))
-    mb.add_box((0.014, 0.006, 0.18), "ziptie_yellow", center=(0.0, 0.012, 0.10))
+    mb.add_torus(0.062, 0.009, "ziptie_yellow", center=(-0.062, 0.0, 0.0), major_segs=12, minor_segs=6)
+    mb.add_torus(0.062, 0.009, "ziptie_yellow", center=(+0.062, 0.0, 0.0), major_segs=12, minor_segs=6)
+    mb.add_box((0.036, 0.026, 0.032), "rubber_black", center=(0.0, 0.0, 0.0))
+    mb.add_box((0.014, 0.006, 0.18), "ziptie_yellow", center=(0.0, 0.0, 0.10))
     scene.add_node("ZiptieMesh", mesh=mb)
     return scene.save(out_path)
 
@@ -1691,15 +1712,12 @@ def gen_tool_ziptie(out_path: Path) -> int:
 def gen_tool_glass_cutter(out_path: Path) -> int:
     scene = GLTFSceneBuilder("ToolGlassCutter")
     mb = MeshBuilder("GlassCutterMesh")
-    # Suction cup pad + gold turret arm + crimson ergonomic handle + carbide cutting wheel
-    mb.add_cylinder(0.048, 0.036, 0.020, "rubber_black", segments=12, base_center=(0.0, 0.0, 0.0))
-    mb.add_cylinder(0.018, 0.018, 0.045, "gold_shiny", segments=8, base_center=(0.0, 0.020, 0.0))
-    # Radial turret bar + cutting wheel carriage
-    mb.add_box((0.018, 0.014, 0.13), "steel_bright", center=(0.0, 0.048, -0.045))
+    mb.add_cylinder(0.048, 0.036, 0.020, "rubber_black", segments=12, base_center=(0.0, -0.075, 0.0))
+    mb.add_cylinder(0.018, 0.018, 0.045, "gold_shiny", segments=8, base_center=(0.0, -0.055, 0.0))
+    mb.add_box((0.018, 0.014, 0.13), "steel_bright", center=(0.0, -0.027, -0.045))
     mb.add_cylinder(0.014, 0.014, 0.008, "emissive_cyan", segments=10,
-                    xform=mat4_trs(pos=(0.0, 0.026, -0.105), rot_deg=(0.0, 0.0, 90.0)))
-    # Crimson vertical handle knob
-    mb.add_pill_capsule(0.020, 0.08, "cloth_crimson", segments=10, cap_rings=3, base_center=(0.0, 0.055, 0.0))
+                    xform=mat4_trs(pos=(0.0, -0.049, -0.105), rot_deg=(0.0, 0.0, 90.0)))
+    mb.add_pill_capsule(0.020, 0.08, "cloth_crimson", segments=10, cap_rings=3, base_center=(0.0, -0.020, 0.0))
     scene.add_node("GlassCutterMesh", mesh=mb)
     return scene.save(out_path)
 
@@ -1707,21 +1725,20 @@ def gen_tool_glass_cutter(out_path: Path) -> int:
 def gen_tool_medkit(out_path: Path) -> int:
     scene = GLTFSceneBuilder("ToolMedkit")
     box = MeshBuilder("MedkitBoxMesh")
-    # Chunky white/crimson hardcase resting cleanly at Y=0
-    box.add_box((0.34, 0.22, 0.14), "paper_white", center=(0.0, 0.11, 0.0))
-    box.add_box((0.35, 0.035, 0.15), "cloth_crimson", center=(0.0, 0.11, 0.0))  # Crimson perimeter band
-    # Twin gold latches + top black carry handle
+    # Centered around (0, 0, 0) for flush WorldItem3D & hand framing
+    box.add_box((0.34, 0.22, 0.14), "paper_white", center=(0.0, -0.01, 0.0))
+    box.add_box((0.35, 0.035, 0.15), "cloth_crimson", center=(0.0, -0.01, 0.0))
     for lx in (-0.09, +0.09):
-        box.add_box((0.032, 0.045, 0.018), "gold_shiny", center=(lx, 0.19, -0.074))
-    box.add_box((0.022, 0.040, 0.024), "rubber_black", center=(-0.06, 0.24, 0.0))
-    box.add_box((0.022, 0.040, 0.024), "rubber_black", center=(+0.06, 0.24, 0.0))
-    box.add_box((0.145, 0.020, 0.026), "rubber_black", center=(0.0, 0.26, 0.0))
+        box.add_box((0.032, 0.045, 0.018), "gold_shiny", center=(lx, 0.07, -0.074))
+    box.add_box((0.022, 0.040, 0.024), "rubber_black", center=(-0.06, 0.12, 0.0))
+    box.add_box((0.022, 0.040, 0.024), "rubber_black", center=(+0.06, 0.12, 0.0))
+    box.add_box((0.145, 0.020, 0.026), "rubber_black", center=(0.0, 0.14, 0.0))
     mk_idx = scene.add_node("MedkitBox", mesh=box)
 
     cross = MeshBuilder("CrossEmblemMesh")
     for sz in (-0.074, +0.074):
-        cross.add_box((0.11, 0.036, 0.012), "cloth_crimson", center=(0.0, 0.11, sz))
-        cross.add_box((0.036, 0.11, 0.012), "cloth_crimson", center=(0.0, 0.11, sz))
+        cross.add_box((0.11, 0.036, 0.012), "cloth_crimson", center=(0.0, -0.01, sz))
+        cross.add_box((0.036, 0.11, 0.012), "cloth_crimson", center=(0.0, -0.01, sz))
     scene.add_node("CrossEmblem", mesh=cross, parent=mk_idx)
     return scene.save(out_path)
 
@@ -1729,18 +1746,18 @@ def gen_tool_medkit(out_path: Path) -> int:
 def gen_tool_walkie_talkie(out_path: Path) -> int:
     scene = GLTFSceneBuilder("ToolWalkieTalkie")
     body = MeshBuilder("RadioBodyMesh")
-    body.add_box((0.092, 0.19, 0.048), "rubber_black", center=(0.0, 0.095, 0.0))
-    body.add_box((0.074, 0.068, 0.008), "gunmetal", center=(0.0, 0.055, -0.026))  # Speaker grille
-    body.add_cylinder(0.012, 0.012, 0.026, "gold_shiny", segments=8, base_center=(+0.022, 0.19, 0.0))  # Volume knob
-    body.add_box((0.012, 0.046, 0.022), "cloth_crimson", center=(-0.050, 0.13, 0.0))  # Red PTT button
+    body.add_box((0.092, 0.19, 0.048), "rubber_black", center=(0.0, -0.025, 0.0))
+    body.add_box((0.074, 0.068, 0.008), "gunmetal", center=(0.0, -0.065, -0.026))
+    body.add_cylinder(0.012, 0.012, 0.026, "gold_shiny", segments=8, base_center=(+0.022, 0.070, 0.0))
+    body.add_box((0.012, 0.046, 0.022), "cloth_crimson", center=(-0.050, 0.010, 0.0))
     r_idx = scene.add_node("RadioBody", mesh=body)
 
     ant = MeshBuilder("AntennaMesh")
-    ant.add_cylinder(0.009, 0.005, 0.17, "rubber_black", segments=8, base_center=(-0.026, 0.19, 0.0))
+    ant.add_cylinder(0.009, 0.005, 0.16, "rubber_black", segments=8, base_center=(-0.026, 0.070, 0.0))
     scene.add_node("Antenna", mesh=ant, parent=r_idx)
 
     scr = MeshBuilder("ScreenMesh")
-    scr.add_box((0.066, 0.042, 0.006), "emissive_green", center=(0.0, 0.142, -0.025))
+    scr.add_box((0.066, 0.042, 0.006), "emissive_green", center=(0.0, 0.022, -0.025))
     scene.add_node("Screen", mesh=scr, parent=r_idx)
     return scene.save(out_path)
 
@@ -1748,47 +1765,44 @@ def gen_tool_walkie_talkie(out_path: Path) -> int:
 def gen_tool_hacker_deck(out_path: Path) -> int:
     scene = GLTFSceneBuilder("ToolHackerDeck")
     base = MeshBuilder("DeckBaseMesh")
-    # Ruggedized cyberdeck lower chassis + card skimmer slot + backlit keys
-    base.add_box((0.32, 0.032, 0.22), "gunmetal", center=(0.0, 0.016, 0.0))
-    base.add_box((0.26, 0.008, 0.12), "rubber_black", center=(0.0, 0.034, 0.02))  # Keyboard recess
-    base.add_box((0.09, 0.012, 0.018), "gold_shiny", center=(0.09, 0.036, -0.085))  # Bank-card skimmer slot
+    base.add_box((0.30, 0.032, 0.21), "gunmetal", center=(0.0, -0.065, 0.0))
+    base.add_box((0.25, 0.008, 0.115), "rubber_black", center=(0.0, -0.047, 0.02))
+    base.add_box((0.085, 0.012, 0.018), "gold_shiny", center=(0.085, -0.045, -0.082))
     for kx in (-0.09, -0.03, +0.03, +0.09):
-        base.add_box((0.042, 0.006, 0.024), "emissive_green", center=(kx, 0.039, 0.01))
+        base.add_box((0.040, 0.006, 0.022), "emissive_green", center=(kx, -0.042, 0.01))
     d_idx = scene.add_node("DeckBase", mesh=base)
 
-    # Angled clamshell lid with glowing cyan holographic hacking screen
-    lid_xf = mat4_trs(pos=(0.0, 0.032, -0.105), rot_deg=(-22.0, 0.0, 0.0))
+    lid_xf = mat4_trs(pos=(0.0, -0.049, -0.10), rot_deg=(-22.0, 0.0, 0.0))
     scr = MeshBuilder("DeckScreenMesh")
-    scr.add_box((0.32, 0.20, 0.020), "gunmetal", center=(0.0, 0.10, 0.0), xform=lid_xf)
-    scr.add_box((0.275, 0.155, 0.006), "emissive_cyan", center=(0.0, 0.102, 0.011), xform=lid_xf)
+    scr.add_box((0.30, 0.18, 0.020), "gunmetal", center=(0.0, 0.09, 0.0), xform=lid_xf)
+    scr.add_box((0.26, 0.14, 0.006), "emissive_cyan", center=(0.0, 0.092, 0.011), xform=lid_xf)
     scene.add_node("DeckScreen", mesh=scr, parent=d_idx)
 
     for side, aname in ((-1, "AntennaLeft"), (+1, "AntennaRight")):
         ant = MeshBuilder(f"{aname}Mesh")
-        axf = mat4_trs(pos=(0.168 * side, 0.03, -0.08), rot_deg=(0.0, 0.0, -14.0 * side))
-        ant.add_cylinder(0.008, 0.005, 0.18, "rubber_black", segments=6, base_center=(0.0, 0.0, 0.0), xform=axf)
-        ant.add_uv_sphere(0.011, "emissive_amber", center=(0.0, 0.185, 0.0), segments=6, rings_count=4, xform=axf)
+        axf = mat4_trs(pos=(0.158 * side, -0.05, -0.075), rot_deg=(0.0, 0.0, -14.0 * side))
+        ant.add_cylinder(0.008, 0.005, 0.16, "rubber_black", segments=6, base_center=(0.0, 0.0, 0.0), xform=axf)
+        ant.add_uv_sphere(0.011, "emissive_amber", center=(0.0, 0.165, 0.0), segments=6, rings_count=4, xform=axf)
         scene.add_node(aname, mesh=ant, parent=d_idx)
     return scene.save(out_path)
 
 
 # =============================================================================
-# 6. Stolen Loot (9 Models) & World Props / Vehicles (5 Models)
+# 6. Stolen Loot (9 Models, Centered Around Origin) & Props / Vehicles (9 Models)
 # =============================================================================
 
 def gen_loot_gold_ring(out_path: Path) -> int:
     scene = GLTFSceneBuilder("LootGoldRing")
     band = MeshBuilder("GoldBandMesh")
-    # Upright shiny 24k gold ring band resting at Y=0 + 4 crown prongs
-    ring_xf = mat4_trs(pos=(0.0, 0.052, 0.0), rot_deg=(90.0, 0.0, 0.0))
+    ring_xf = mat4_trs(pos=(0.0, -0.012, 0.0), rot_deg=(90.0, 0.0, 0.0))
     band.add_torus(0.042, 0.010, "gold_shiny", center=(0.0, 0.0, 0.0), major_segs=14, minor_segs=8, xform=ring_xf)
-    band.add_cylinder(0.012, 0.020, 0.018, "gold_shiny", segments=8, base_center=(0.0, 0.090, 0.0))
+    band.add_cylinder(0.012, 0.020, 0.018, "gold_shiny", segments=8, base_center=(0.0, 0.026, 0.0))
     b_idx = scene.add_node("GoldBand", mesh=band)
 
     gem = MeshBuilder("DiamondGemMesh")
-    gem.add_cylinder(0.022, 0.012, 0.016, "emissive_cyan", segments=8, base_center=(0.0, 0.106, 0.0))
-    gem.add_cylinder(0.022, 0.002, 0.014, "emissive_cyan", segments=8, base_center=(0.0, 0.106, 0.0),
-                     xform=mat4_trs(pos=(0.0, 0.212, 0.0), rot_deg=(180.0, 0.0, 0.0)))
+    gem.add_cylinder(0.022, 0.012, 0.016, "emissive_cyan", segments=8, base_center=(0.0, 0.042, 0.0))
+    gem.add_cylinder(0.022, 0.002, 0.014, "emissive_cyan", segments=8, base_center=(0.0, 0.042, 0.0),
+                     xform=mat4_trs(pos=(0.0, 0.084, 0.0), rot_deg=(180.0, 0.0, 0.0)))
     scene.add_node("DiamondGem", mesh=gem, parent=b_idx)
     return scene.save(out_path)
 
@@ -1796,15 +1810,14 @@ def gen_loot_gold_ring(out_path: Path) -> int:
 def gen_loot_gold_watch(out_path: Path) -> int:
     scene = GLTFSceneBuilder("LootGoldWatch")
     strap = MeshBuilder("WatchStrapMesh")
-    # Gold link bracelet loop lying on side/angled cushion
-    strap.add_torus(0.048, 0.012, "gold_shiny", center=(0.0, 0.020, 0.0), major_segs=14, minor_segs=6,
+    strap.add_torus(0.048, 0.012, "gold_shiny", center=(0.0, -0.004, 0.0), major_segs=14, minor_segs=6,
                     xform=mat4_scale(0.88, 1.0, 1.15))
     s_idx = scene.add_node("WatchStrap", mesh=strap)
 
     case = MeshBuilder("WatchCaseMesh")
-    case.add_cylinder(0.036, 0.036, 0.016, "gold_shiny", segments=10, base_center=(0.0, 0.024, -0.048),
-                      xform=mat4_trs(pos=(0.0, 0.028, -0.048), rot_deg=(-72.0, 0.0, 0.0)))
-    dial_xf = mat4_trs(pos=(0.0, 0.033, -0.062), rot_deg=(-72.0, 0.0, 0.0))
+    case.add_cylinder(0.036, 0.036, 0.016, "gold_shiny", segments=10, base_center=(0.0, 0.0, -0.048),
+                      xform=mat4_trs(pos=(0.0, 0.004, -0.048), rot_deg=(-72.0, 0.0, 0.0)))
+    dial_xf = mat4_trs(pos=(0.0, 0.009, -0.062), rot_deg=(-72.0, 0.0, 0.0))
     case.add_cylinder(0.028, 0.028, 0.005, "glass_dark", segments=10, base_center=(0.0, 0.0, 0.0), xform=dial_xf)
     case.add_box((0.004, 0.004, 0.020), "gold_shiny", center=(0.0, 0.004, -0.006), xform=dial_xf)
     case.add_box((0.016, 0.004, 0.004), "gold_shiny", center=(0.006, 0.004, 0.0), xform=dial_xf)
@@ -1815,13 +1828,13 @@ def gen_loot_gold_watch(out_path: Path) -> int:
 def gen_loot_bank_card(out_path: Path) -> int:
     scene = GLTFSceneBuilder("LootBankCard")
     card = MeshBuilder("CardBodyMesh")
-    card.add_box((0.15, 0.008, 0.095), "card_vip_blue", center=(0.0, 0.004, 0.0))
-    card.add_box((0.15, 0.002, 0.018), "rubber_black", center=(0.0, 0.0085, -0.026))  # Magnetic stripe
-    card.add_box((0.09, 0.002, 0.010), "paper_white", center=(-0.015, 0.0085, +0.024))
+    card.add_box((0.15, 0.008, 0.095), "card_vip_blue", center=(0.0, 0.0, 0.0))
+    card.add_box((0.15, 0.002, 0.018), "rubber_black", center=(0.0, 0.0045, -0.026))
+    card.add_box((0.09, 0.002, 0.010), "paper_white", center=(-0.015, 0.0045, +0.024))
     c_idx = scene.add_node("CardBody", mesh=card)
 
     chip = MeshBuilder("GoldChipMesh")
-    chip.add_box((0.026, 0.003, 0.022), "gold_shiny", center=(-0.044, 0.0088, -0.002))
+    chip.add_box((0.026, 0.003, 0.022), "gold_shiny", center=(-0.044, 0.0048, -0.002))
     scene.add_node("GoldChip", mesh=chip, parent=c_idx)
     return scene.save(out_path)
 
@@ -1829,15 +1842,14 @@ def gen_loot_bank_card(out_path: Path) -> int:
 def gen_loot_crypto_wallet(out_path: Path) -> int:
     scene = GLTFSceneBuilder("LootCryptoWallet")
     body = MeshBuilder("WalletCasingMesh")
-    body.add_box((0.056, 0.022, 0.145), "gunmetal", center=(0.0, 0.011, 0.0))
-    body.add_box((0.032, 0.012, 0.028), "gold_shiny", center=(0.0, 0.011, -0.085))  # Gold USB-C plug
-    # Protective swivel bracket
-    body.add_box((0.064, 0.026, 0.068), "steel_bright", center=(0.0, 0.013, +0.038))
+    body.add_box((0.056, 0.022, 0.145), "gunmetal", center=(0.0, 0.0, 0.0))
+    body.add_box((0.032, 0.012, 0.028), "gold_shiny", center=(0.0, 0.0, -0.085))
+    body.add_box((0.064, 0.026, 0.068), "steel_bright", center=(0.0, 0.002, +0.038))
     w_idx = scene.add_node("WalletCasing", mesh=body)
 
     scr = MeshBuilder("CryptoScreenMesh")
-    scr.add_box((0.040, 0.004, 0.052), "emissive_cyan", center=(0.0, 0.0225, -0.026))
-    scr.add_box((0.012, 0.005, 0.012), "emissive_amber", center=(0.0, 0.0225, -0.060))
+    scr.add_box((0.040, 0.004, 0.052), "emissive_cyan", center=(0.0, 0.0115, -0.026))
+    scr.add_box((0.012, 0.005, 0.012), "emissive_amber", center=(0.0, 0.0115, -0.060))
     scene.add_node("CryptoScreen", mesh=scr, parent=w_idx)
     return scene.save(out_path)
 
@@ -1845,122 +1857,122 @@ def gen_loot_crypto_wallet(out_path: Path) -> int:
 def gen_loot_secret_dossier(out_path: Path) -> int:
     scene = GLTFSceneBuilder("LootSecretDossier")
     folder = MeshBuilder("FolderCoverMesh")
-    folder.add_box((0.30, 0.026, 0.22), "folder_manila", center=(0.0, 0.013, 0.0))
-    folder.add_box((0.09, 0.008, 0.026), "folder_manila", center=(-0.09, 0.022, -0.118))  # Index tab
+    folder.add_box((0.30, 0.026, 0.22), "folder_manila", center=(0.0, 0.0, 0.0))
+    folder.add_box((0.09, 0.008, 0.026), "folder_manila", center=(-0.09, 0.009, -0.118))
     f_idx = scene.add_node("FolderCover", mesh=folder)
 
     papers = MeshBuilder("PaperStackMesh")
-    papers.add_box((0.285, 0.016, 0.205), "paper_white", center=(0.008, 0.014, -0.006))
+    papers.add_box((0.285, 0.016, 0.205), "paper_white", center=(0.008, 0.001, -0.006))
     scene.add_node("PaperStack", mesh=papers, parent=f_idx)
 
     stamp = MeshBuilder("RedStampMesh")
-    stamp.add_box((0.305, 0.030, 0.022), "cloth_crimson", center=(0.0, 0.014, 0.0))  # Security ribbon
-    stamp.add_box((0.12, 0.004, 0.042), "cloth_crimson", center=(0.02, 0.028, -0.045))  # TOP SECRET stamp
-    stamp.add_cylinder(0.022, 0.022, 0.006, "gold_shiny", segments=10, base_center=(-0.08, 0.026, 0.0))
+    stamp.add_box((0.305, 0.030, 0.022), "cloth_crimson", center=(0.0, 0.001, 0.0))
+    stamp.add_box((0.12, 0.004, 0.042), "cloth_crimson", center=(0.02, 0.015, -0.045))
+    stamp.add_cylinder(0.022, 0.022, 0.006, "gold_shiny", segments=10, base_center=(-0.08, 0.013, 0.0))
     scene.add_node("RedStamp", mesh=stamp, parent=f_idx)
     return scene.save(out_path)
 
 
 def gen_loot_flat_tv(out_path: Path) -> int:
+    """Compact ~0.48m tall widescreen TV centered around (0,0,0) so 2-hand carry never blinds view."""
     scene = GLTFSceneBuilder("LootFlatTV")
     stand = MeshBuilder("TVStandMesh")
-    # V-shaped gunmetal base legs + central neck pillar (resting at Y=0)
     for sx in (-1, +1):
-        leg_xf = mat4_trs(pos=(0.24 * sx, 0.015, 0.0), rot_deg=(0.0, 28.0 * sx, 0.0))
-        stand.add_box((0.34, 0.026, 0.045), "gunmetal", center=(0.0, 0.0, 0.0), xform=leg_xf)
-    stand.add_box((0.12, 0.14, 0.05), "gunmetal", center=(0.0, 0.07, 0.02))
+        leg_xf = mat4_trs(pos=(0.20 * sx, -0.225, 0.0), rot_deg=(0.0, 28.0 * sx, 0.0))
+        stand.add_box((0.26, 0.024, 0.040), "gunmetal", center=(0.0, 0.0, 0.0), xform=leg_xf)
+    stand.add_box((0.10, 0.10, 0.045), "gunmetal", center=(0.0, -0.185, 0.018))
     st_idx = scene.add_node("TVStand", mesh=stand)
 
     frame = MeshBuilder("TVFrameMesh")
-    frame.add_box((1.16, 0.66, 0.048), "rubber_black", center=(0.0, 0.44, 0.0))
-    frame.add_box((0.46, 0.28, 0.036), "gunmetal", center=(0.0, 0.40, 0.038))  # Rear electronics bump
-    frame.add_box((0.020, 0.012, 0.010), "emissive_red", center=(0.52, 0.12, -0.025))  # Standby LED
+    frame.add_box((0.88, 0.42, 0.042), "rubber_black", center=(0.0, 0.03, 0.0))
+    frame.add_box((0.38, 0.20, 0.030), "gunmetal", center=(0.0, 0.01, 0.032))
+    frame.add_box((0.018, 0.010, 0.008), "emissive_red", center=(0.39, -0.165, -0.022))
     fr_idx = scene.add_node("TVFrame", mesh=frame, parent=st_idx)
 
     scr = MeshBuilder("TVScreenMesh")
-    scr.add_box((1.10, 0.60, 0.008), "glass_dark", center=(0.0, 0.44, -0.024))
+    scr.add_box((0.83, 0.37, 0.008), "glass_dark", center=(0.0, 0.03, -0.021))
     scene.add_node("TVScreen", mesh=scr, parent=fr_idx)
     return scene.save(out_path)
 
 
 def gen_loot_microwave(out_path: Path) -> int:
+    """Compact ~0.30m tall microwave centered around (0,0,0)."""
     scene = GLTFSceneBuilder("LootMicrowave")
     body = MeshBuilder("MicrowaveBodyMesh")
-    body.add_box((0.56, 0.33, 0.39), "appliance_white", center=(0.0, 0.175, 0.0))
-    for fx in (-0.22, +0.22):
-        for fz in (-0.14, +0.14):
-            body.add_cylinder(0.022, 0.022, 0.015, "rubber_black", segments=8, base_center=(fx, 0.0, fz))
+    body.add_box((0.50, 0.28, 0.35), "appliance_white", center=(0.0, 0.005, 0.0))
+    for fx in (-0.20, +0.20):
+        for fz in (-0.13, +0.13):
+            body.add_cylinder(0.020, 0.020, 0.014, "rubber_black", segments=8, base_center=(fx, -0.148, fz))
     m_idx = scene.add_node("MicrowaveBody", mesh=body)
 
     door = MeshBuilder("DoorGlassMesh")
-    door.add_box((0.39, 0.27, 0.022), "rubber_black", center=(-0.065, 0.175, -0.198))
-    door.add_box((0.31, 0.20, 0.010), "glass_dark", center=(-0.075, 0.175, -0.208))
-    door.add_box((0.022, 0.22, 0.032), "steel_bright", center=(+0.105, 0.175, -0.220))  # Door pull handle
+    door.add_box((0.35, 0.23, 0.020), "rubber_black", center=(-0.06, 0.005, -0.178))
+    door.add_box((0.27, 0.17, 0.010), "glass_dark", center=(-0.07, 0.005, -0.186))
+    door.add_box((0.020, 0.19, 0.028), "steel_bright", center=(+0.092, 0.005, -0.198))
     scene.add_node("DoorGlass", mesh=door, parent=m_idx)
 
     panel = MeshBuilder("ControlPanelMesh")
-    panel.add_box((0.11, 0.27, 0.016), "gunmetal", center=(+0.205, 0.175, -0.196))
-    panel.add_box((0.082, 0.042, 0.008), "emissive_green", center=(+0.205, 0.265, -0.204))  # Digital timer
-    panel.add_cylinder(0.022, 0.022, 0.016, "gold_shiny", segments=10,
-                       xform=mat4_trs(pos=(+0.205, 0.095, -0.202), rot_deg=(-90.0, 0.0, 0.0)))
+    panel.add_box((0.10, 0.23, 0.015), "gunmetal", center=(+0.182, 0.005, -0.176))
+    panel.add_box((0.074, 0.036, 0.008), "emissive_green", center=(+0.182, 0.082, -0.184))
+    panel.add_cylinder(0.020, 0.020, 0.014, "gold_shiny", segments=10,
+                       xform=mat4_trs(pos=(+0.182, -0.065, -0.182), rot_deg=(-90.0, 0.0, 0.0)))
     scene.add_node("ControlPanel", mesh=panel, parent=m_idx)
     return scene.save(out_path)
 
 
 def gen_loot_heavy_safe(out_path: Path) -> int:
+    """
+    Compact ~0.50m height (y = -0.25 .. +0.25) centered heavy safe with brushed steel_safe
+    finish, bright trim bezel, shiny 4-spoke gold vault wheel & glowing amber keypad!
+    """
     scene = GLTFSceneBuilder("LootHeavySafe")
     body = MeshBuilder("SafeBodyMesh")
-    # Heavy armored vault box (0.68 x 0.76 x 0.62m) resting on 4 cast-iron feet at Y=0
-    for fx in (-0.26, +0.26):
-        for fz in (-0.23, +0.23):
-            body.add_box((0.09, 0.04, 0.09), "cast_iron", center=(fx, 0.02, fz))
-    body.add_box((0.68, 0.72, 0.60), "gunmetal", center=(0.0, 0.40, 0.0))
-    body.add_box((0.70, 0.04, 0.62), "steel_bright", center=(0.0, 0.74, 0.0))  # Top trim bezel
+    for fx in (-0.19, +0.19):
+        for fz in (-0.17, +0.17):
+            body.add_box((0.075, 0.030, 0.075), "cast_iron", center=(fx, -0.235, fz))
+    body.add_box((0.50, 0.45, 0.44), "safe_steel", center=(0.0, 0.0, 0.0))
+    body.add_box((0.52, 0.032, 0.46), "steel_bright", center=(0.0, 0.234, 0.0))
+    body.add_box((0.52, 0.028, 0.46), "steel_bright", center=(0.0, -0.215, 0.0))
     s_idx = scene.add_node("SafeBody", mesh=body)
 
     door = MeshBuilder("SafeDoorMesh")
-    door.add_box((0.56, 0.60, 0.045), "cast_iron", center=(0.0, 0.40, -0.31))
-    # Heavy external hinges on right (+X)
-    for hy in (0.22, 0.58):
-        door.add_cylinder(0.024, 0.024, 0.09, "steel_bright", segments=8, base_center=(+0.285, hy - 0.045, -0.315))
-    # Electronic keypad + amber status light
-    door.add_box((0.11, 0.14, 0.022), "rubber_black", center=(+0.14, 0.46, -0.338))
-    door.add_box((0.075, 0.024, 0.008), "emissive_amber", center=(+0.14, 0.505, -0.350))
+    door.add_box((0.40, 0.36, 0.036), "gunmetal", center=(0.0, 0.005, -0.225))
+    for hy in (-0.11, +0.12):
+        door.add_cylinder(0.020, 0.020, 0.068, "steel_bright", segments=8, base_center=(+0.205, hy - 0.034, -0.228))
+    door.add_box((0.095, 0.115, 0.020), "rubber_black", center=(+0.105, 0.045, -0.246))
+    door.add_box((0.068, 0.022, 0.008), "emissive_amber", center=(+0.105, 0.082, -0.256))
     d_idx = scene.add_node("SafeDoor", mesh=door, parent=s_idx)
 
-    # 4-spoke shiny gold vault wheel
     wheel = MeshBuilder("SpinWheelMesh")
-    w_xf = mat4_trs(pos=(-0.09, 0.40, -0.34), rot_deg=(-90.0, 0.0, 0.0))
-    wheel.add_cylinder(0.036, 0.036, 0.045, "gold_shiny", segments=10, base_center=(0.0, 0.0, 0.0), xform=w_xf)
-    wheel.add_torus(0.105, 0.014, "gold_shiny", center=(0.0, 0.040, 0.0), major_segs=12, minor_segs=6, xform=w_xf)
+    w_xf = mat4_trs(pos=(-0.068, 0.0, -0.248), rot_deg=(-90.0, 0.0, 0.0))
+    wheel.add_cylinder(0.028, 0.028, 0.036, "gold_shiny", segments=10, base_center=(0.0, 0.0, 0.0), xform=w_xf)
+    wheel.add_torus(0.080, 0.012, "gold_shiny", center=(0.0, 0.032, 0.0), major_segs=12, minor_segs=6, xform=w_xf)
     for ang_deg in (0.0, 90.0, 180.0, 270.0):
-        sp_xf = mat4_mul(w_xf, mat4_trs(pos=(0.0, 0.040, 0.0), rot_deg=(0.0, ang_deg, 90.0)))
-        wheel.add_cylinder(0.010, 0.010, 0.11, "gold_shiny", segments=6, base_center=(0.0, 0.0, 0.0), xform=sp_xf)
+        sp_xf = mat4_mul(w_xf, mat4_trs(pos=(0.0, 0.032, 0.0), rot_deg=(0.0, ang_deg, 90.0)))
+        wheel.add_cylinder(0.009, 0.009, 0.085, "gold_shiny", segments=6, base_center=(0.0, 0.0, 0.0), xform=sp_xf)
     scene.add_node("SpinWheel", mesh=wheel, parent=d_idx)
     return scene.save(out_path)
 
 
 def gen_loot_gold_statue(out_path: Path) -> int:
+    """Compact ~0.52m tall solid-gold idol centered around (0,0,0) (y = -0.26 .. +0.26)."""
     scene = GLTFSceneBuilder("LootGoldStatue")
     ped = MeshBuilder("PedestalMesh")
-    # Stepped dark marble pedestal + gold nameplate (resting at Y=0)
-    ped.add_tapered_box((0.40, 0.40), (0.35, 0.35), 0.08, "marble_dark", base_center=(0.0, 0.0, 0.0))
-    ped.add_tapered_box((0.32, 0.32), (0.28, 0.28), 0.12, "marble_dark", base_center=(0.0, 0.08, 0.0))
-    ped.add_box((0.18, 0.06, 0.016), "gold_shiny", center=(0.0, 0.14, -0.155))
+    ped.add_tapered_box((0.30, 0.30), (0.26, 0.26), 0.055, "marble_dark", base_center=(0.0, -0.26, 0.0))
+    ped.add_tapered_box((0.24, 0.24), (0.21, 0.21), 0.075, "marble_dark", base_center=(0.0, -0.205, 0.0))
+    ped.add_box((0.14, 0.042, 0.014), "gold_shiny", center=(0.0, -0.168, -0.118))
     p_idx = scene.add_node("Pedestal", mesh=ped)
 
-    # Gleaming 24k solid-gold low-poly pill-head idol holding a giant diamond aloft!
     idol = MeshBuilder("GoldIdolMesh")
-    idol.add_cylinder(0.13, 0.13, 0.03, "gold_shiny", segments=10, base_center=(0.0, 0.20, 0.0))
-    idol.add_tapered_box((0.16, 0.13), (0.22, 0.16), 0.26, "gold_shiny", base_center=(0.0, 0.23, 0.0))
-    idol.add_pill_capsule(0.085, 0.07, "gold_shiny", segments=10, cap_rings=3, base_center=(0.0, 0.49, 0.0))
-    # Raised arms + giant sparkling crown jewel
+    idol.add_cylinder(0.095, 0.095, 0.022, "gold_shiny", segments=10, base_center=(0.0, -0.130, 0.0))
+    idol.add_tapered_box((0.115, 0.095), (0.155, 0.115), 0.165, "gold_shiny", base_center=(0.0, -0.108, 0.0))
+    idol.add_pill_capsule(0.058, 0.045, "gold_shiny", segments=10, cap_rings=3, base_center=(0.0, 0.057, 0.0))
     for sx in (-1, +1):
-        arm_xf = mat4_trs(pos=(0.11 * sx, 0.46, 0.0), rot_deg=(0.0, 0.0, -32.0 * sx))
-        idol.add_cylinder(0.032, 0.026, 0.22, "gold_shiny", segments=8, base_center=(0.0, 0.0, 0.0), xform=arm_xf)
-    idol.add_cylinder(0.075, 0.025, 0.08, "emissive_cyan", segments=8, base_center=(0.0, 0.69, 0.0))
-    idol.add_cylinder(0.075, 0.005, 0.07, "emissive_cyan", segments=8, base_center=(0.0, 0.69, 0.0),
-                      xform=mat4_trs(pos=(0.0, 1.38, 0.0), rot_deg=(180.0, 0.0, 0.0)))
+        arm_xf = mat4_trs(pos=(0.078 * sx, 0.042, 0.0), rot_deg=(0.0, 0.0, -30.0 * sx))
+        idol.add_cylinder(0.022, 0.018, 0.145, "gold_shiny", segments=8, base_center=(0.0, 0.0, 0.0), xform=arm_xf)
+    idol.add_cylinder(0.052, 0.018, 0.050, "emissive_cyan", segments=8, base_center=(0.0, 0.210, 0.0))
+    idol.add_cylinder(0.052, 0.004, 0.042, "emissive_cyan", segments=8, base_center=(0.0, 0.210, 0.0),
+                      xform=mat4_trs(pos=(0.0, 0.420, 0.0), rot_deg=(180.0, 0.0, 0.0)))
     scene.add_node("GoldIdol", mesh=idol, parent=p_idx)
     return scene.save(out_path)
 
@@ -2175,8 +2187,117 @@ def gen_prop_evidence_table(out_path: Path) -> int:
     return scene.save(out_path)
 
 
+def gen_prop_bed_single(out_path: Path) -> int:
+    """
+    props/bed_single.glb
+    Cozy suburban/mansion single bed (base at Y=0, ~1.12m W x 0.80m H x 2.06m L).
+    Nodes: BedFrame, Mattress, Pillow, Blanket.
+    """
+    scene = GLTFSceneBuilder("BedSingle")
+    frame = MeshBuilder("BedFrameMesh")
+    for lx in (-0.51, +0.51):
+        for lz, lh in ((-0.98, 0.80), (+0.98, 0.56)):
+            frame.add_box((0.08, lh, 0.08), "wood_walnut", center=(lx, lh * 0.5, lz))
+    frame.add_box((1.10, 0.14, 2.02), "wood_warm", center=(0.0, 0.25, 0.0))
+    frame.add_box((1.10, 0.44, 0.06), "wood_walnut", center=(0.0, 0.56, -0.98))  # Headboard (-Z)
+    frame.add_box((1.10, 0.24, 0.06), "wood_walnut", center=(0.0, 0.44, +0.98))  # Footboard (+Z)
+    f_idx = scene.add_node("BedFrame", mesh=frame)
+
+    matt = MeshBuilder("MattressMesh")
+    matt.add_tapered_box((1.02, 1.88), (0.98, 1.84), 0.16, "cloth_civ_cream", base_center=(0.0, 0.32, 0.0))
+    m_idx = scene.add_node("Mattress", mesh=matt, parent=f_idx)
+
+    pil = MeshBuilder("PillowMesh")
+    pil.add_tapered_box((0.68, 0.34), (0.58, 0.26), 0.11, "paper_white", base_center=(0.0, 0.47, -0.68))
+    scene.add_node("Pillow", mesh=pil, parent=m_idx)
+
+    blk = MeshBuilder("BlanketMesh")
+    blk.add_tapered_box((1.05, 1.28), (1.00, 1.24), 0.18, "cloth_civ_teal", base_center=(0.0, 0.325, +0.28))
+    blk.add_box((1.06, 0.04, 0.18), "paper_white", center=(0.0, 0.495, -0.27))  # Folded sheet cuff
+    scene.add_node("Blanket", mesh=blk, parent=m_idx)
+    return scene.save(out_path)
+
+
+def gen_prop_wood_desk(out_path: Path) -> int:
+    """
+    props/wood_desk.glb
+    Interior wooden desk / loot table (base at Y=0, flat top at Y=0.75m, 1.40m W x 0.72m D).
+    Nodes: DeskFrame, DeskTop, DrawerUnit.
+    """
+    scene = GLTFSceneBuilder("WoodDesk")
+    frame = MeshBuilder("DeskFrameMesh")
+    for lx in (-0.64, +0.64):
+        for lz in (-0.30, +0.30):
+            frame.add_tapered_box((0.055, 0.055), (0.070, 0.070), 0.71, "wood_walnut", base_center=(lx, 0.0, lz))
+    frame.add_box((1.28, 0.08, 0.04), "wood_walnut", center=(0.0, 0.66, +0.28))  # Back modesty rail
+    f_idx = scene.add_node("DeskFrame", mesh=frame)
+
+    top = MeshBuilder("DeskTopMesh")
+    top.add_box((1.40, 0.045, 0.72), "wood_warm", center=(0.0, 0.7275, 0.0))
+    scene.add_node("DeskTop", mesh=top, parent=f_idx)
+
+    drw = MeshBuilder("DrawerUnitMesh")
+    drw.add_box((0.42, 0.46, 0.60), "wood_walnut", center=(+0.42, 0.46, 0.0))
+    for dy in (0.34, 0.50, 0.63):
+        drw.add_box((0.36, 0.11, 0.02), "wood_light", center=(+0.42, dy, -0.305))
+        drw.add_box((0.08, 0.02, 0.025), "gold_shiny", center=(+0.42, dy, -0.320))
+    scene.add_node("DrawerUnit", mesh=drw, parent=f_idx)
+    return scene.save(out_path)
+
+
+def gen_prop_closet_wardrobe(out_path: Path) -> int:
+    """
+    props/closet_wardrobe.glb
+    Tall wooden double-door closet / wardrobe for indoor HidingSpot3D (base at Y=0, 1.22m x 2.00m x 0.86m).
+    Nodes: WardrobeBody, DoorLeft, DoorRight.
+    """
+    scene = GLTFSceneBuilder("ClosetWardrobe")
+    body = MeshBuilder("WardrobeBodyMesh")
+    body.add_box((1.22, 0.08, 0.86), "wood_walnut", center=(0.0, 0.04, 0.0))
+    body.add_box((1.18, 1.84, 0.80), "wood_warm", center=(0.0, 1.00, +0.02))
+    body.add_tapered_box((1.26, 0.90), (1.20, 0.84), 0.08, "wood_walnut", base_center=(0.0, 1.92, 0.0))  # Crown molding
+    w_idx = scene.add_node("WardrobeBody", mesh=body)
+
+    for side, dname in ((-1, "DoorLeft"), (+1, "DoorRight")):
+        door = MeshBuilder(f"{dname}Mesh")
+        door.add_box((0.55, 1.76, 0.04), "wood_walnut", center=(0.285 * side, 1.00, -0.395))
+        door.add_box((0.43, 0.72, 0.02), "wood_light", center=(0.285 * side, 1.42, -0.415))
+        door.add_box((0.43, 0.72, 0.02), "wood_light", center=(0.285 * side, 0.58, -0.415))
+        door.add_cylinder(0.018, 0.018, 0.12, "gold_shiny", segments=8, base_center=(0.055 * side, 0.96, -0.435))
+        scene.add_node(dname, mesh=door, parent=w_idx)
+    return scene.save(out_path)
+
+
+def gen_prop_bush_foliage(out_path: Path) -> int:
+    """
+    props/bush_foliage.glb
+    Lush multi-clustered faceted green shrub for yard corpse HidingSpot3D (base at Y=0, ~1.76m W x 1.24m H).
+    Nodes: BushStems, FoliageCluster.
+    """
+    scene = GLTFSceneBuilder("BushFoliage")
+    stems = MeshBuilder("BushStemsMesh")
+    for sx, sz, rot_z in ((-0.22, -0.10, 16.0), (+0.24, +0.12, -18.0), (0.0, -0.05, 5.0)):
+        st_xf = mat4_trs(pos=(sx, 0.0, sz), rot_deg=(0.0, 0.0, rot_z))
+        stems.add_cylinder(0.065, 0.040, 0.42, "wood_walnut", segments=6, base_center=(0.0, 0.0, 0.0), xform=st_xf)
+    st_idx = scene.add_node("BushStems", mesh=stems)
+
+    leaves = MeshBuilder("FoliageClusterMesh")
+    lobe_specs = [
+        ((0.0, 0.62, 0.0), 0.62, (1.22, 0.92, 1.15), "foliage_mid"),
+        ((-0.46, 0.48, -0.18), 0.46, (1.05, 0.88, 1.00), "foliage_dark"),
+        ((+0.48, 0.50, -0.14), 0.45, (1.05, 0.90, 1.02), "foliage_bright"),
+        ((-0.34, 0.46, +0.34), 0.44, (1.08, 0.85, 0.98), "foliage_mid"),
+        ((+0.36, 0.44, +0.32), 0.43, (1.04, 0.85, 1.00), "foliage_dark"),
+        ((0.04, 0.88, -0.06), 0.38, (1.12, 0.82, 1.06), "foliage_bright"),
+    ]
+    for lpos, lrad, lscale, lmat in lobe_specs:
+        leaves.add_uv_sphere(lrad, lmat, center=lpos, segments=7, rings_count=4, scale=lscale)
+    scene.add_node("FoliageCluster", mesh=leaves, parent=st_idx)
+    return scene.save(out_path)
+
+
 # =============================================================================
-# 7. Asset Manifest, Strict glTF 2.0 Binary Validator (--verify) & CLI
+# 7. Asset Manifest (40 Models), Strict glTF 2.0 Binary Validator (--verify) & CLI
 # =============================================================================
 
 ASSET_MANIFEST: List[Tuple[str, object, List[str]]] = [
@@ -2248,7 +2369,7 @@ ASSET_MANIFEST: List[Tuple[str, object, List[str]]] = [
     ("loot/microwave.glb", gen_loot_microwave, ["MicrowaveBody", "DoorGlass", "ControlPanel"]),
     ("loot/heavy_safe.glb", gen_loot_heavy_safe, ["SafeBody", "SafeDoor", "SpinWheel"]),
     ("loot/gold_statue.glb", gen_loot_gold_statue, ["Pedestal", "GoldIdol"]),
-    # Props & Vehicles (5)
+    # Props & Vehicles (9)
     (
         "props/team_van.glb",
         gen_prop_team_van,
@@ -2268,6 +2389,10 @@ ASSET_MANIFEST: List[Tuple[str, object, List[str]]] = [
     ("props/sell_lever.glb", gen_prop_sell_lever, ["LeverBase", "StatusLight", "LeverPivot", "LeverArm"]),
     ("props/security_camera.glb", gen_prop_security_camera, ["MountBracket", "CameraHead", "StatusLED"]),
     ("props/evidence_table.glb", gen_prop_evidence_table, ["TableFrame", "EvidenceTray"]),
+    ("props/bed_single.glb", gen_prop_bed_single, ["BedFrame", "Mattress", "Pillow", "Blanket"]),
+    ("props/wood_desk.glb", gen_prop_wood_desk, ["DeskFrame", "DeskTop", "DrawerUnit"]),
+    ("props/closet_wardrobe.glb", gen_prop_closet_wardrobe, ["WardrobeBody", "DoorLeft", "DoorRight"]),
+    ("props/bush_foliage.glb", gen_prop_bush_foliage, ["BushStems", "FoliageCluster"]),
 ]
 
 
@@ -2379,6 +2504,8 @@ def verify_glb_file(glb_path: Path, expected_nodes: Sequence[str]) -> Tuple[int,
         return out, acc
 
     total_tris = 0
+    scene_min = [float("inf"), float("inf"), float("inf")]
+    scene_max = [float("-inf"), float("-inf"), float("-inf")]
     for mesh in meshes:
         prims = mesh.get("primitives", [])
         if not prims:
@@ -2387,8 +2514,13 @@ def verify_glb_file(glb_path: Path, expected_nodes: Sequence[str]) -> Tuple[int,
             attrs = prim.get("attributes", {})
             if "POSITION" not in attrs or "NORMAL" not in attrs:
                 raise ValueError(f"{glb_path.name}: primitive missing POSITION or NORMAL")
-            pos_list, _ = unpack_vec3_accessor(attrs["POSITION"])
+            pos_list, pos_acc = unpack_vec3_accessor(attrs["POSITION"])
             nrm_list, _ = unpack_vec3_accessor(attrs["NORMAL"])
+            pmin = pos_acc["min"]  # type: ignore[index]
+            pmax = pos_acc["max"]  # type: ignore[index]
+            for k in range(3):
+                scene_min[k] = min(scene_min[k], float(pmin[k]))  # type: ignore[index]
+                scene_max[k] = max(scene_max[k], float(pmax[k]))  # type: ignore[index]
             if len(pos_list) != len(nrm_list) or len(pos_list) < 3 or len(pos_list) % 3 != 0:
                 raise ValueError(f"{glb_path.name}: invalid split-vertex count {len(pos_list)}")
             for t in range(0, len(pos_list), 3):
@@ -2404,6 +2536,28 @@ def verify_glb_file(glb_path: Path, expected_nodes: Sequence[str]) -> Tuple[int,
 
     if total_tris == 0:
         raise ValueError(f"{glb_path.name}: 0 triangles")
+
+    # Wave 1 framing & orientation guardrails
+    if glb_path.parent.name == "weapons":
+        if not (scene_min[0] <= 0.04 and scene_max[0] >= -0.04 and scene_min[1] <= 0.04 and scene_max[1] >= -0.04):
+            raise ValueError(f"{glb_path.name}: grip handle not centered near (0,0,0): min={scene_min}, max={scene_max}")
+        if scene_min[2] > -0.20:
+            raise ValueError(f"{glb_path.name}: barrel/blade does not extend forward along -Z (min_z={scene_min[2]:.3f})")
+        if scene_max[1] > 0.50:
+            raise ValueError(f"{glb_path.name}: vertical flagpole detected (max_y={scene_max[1]:.3f} > 0.50)")
+    if glb_path.name == "fp_hands.glb":
+        by_name = {n["name"]: n.get("translation", [0.0, 0.0, 0.0]) for n in nodes}
+        lh = by_name["LeftHand"]
+        rh = by_name["RightHand"]
+        if abs(lh[0] - (-0.16)) > 1e-4 or abs(lh[1] - (-0.04)) > 1e-4 or abs(lh[2]) > 1e-4:
+            raise ValueError(f"fp_hands.glb LeftHand unexpected translation {lh}")
+        if abs(rh[0] - 0.16) > 1e-4 or abs(rh[1] - (-0.04)) > 1e-4 or abs(rh[2]) > 1e-4:
+            raise ValueError(f"fp_hands.glb RightHand unexpected translation {rh}")
+    if glb_path.name == "heavy_safe.glb":
+        safe_h = scene_max[1] - scene_min[1]
+        if safe_h > 0.55 or abs((scene_max[1] + scene_min[1]) * 0.5) > 0.04:
+            raise ValueError(f"heavy_safe.glb out of compact centered spec: y=[{scene_min[1]:.3f}, {scene_max[1]:.3f}]")
+
     return len(nodes), total_tris
 
 
