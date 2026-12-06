@@ -154,6 +154,7 @@ func _run_suite() -> void:
 	await _test_phase_5_voice_noise_and_map_unlocks()
 	await _test_phase_6_wave1_polish_and_balance()
 	await _test_phase_7_wave3_indie_craft_projectiles_and_tactile_carry()
+	await _test_phase_8_wave4_stealth_suspicion_hiding_and_wanted_evasion()
 
 	var vrb_end: Node = root.get_node_or_null("VoiceRadioBus")
 	var sfx_end: Node = root.get_node_or_null("SfxManager")
@@ -1723,11 +1724,23 @@ func _test_phase_7_wave3_indie_craft_projectiles_and_tactile_carry() -> void:
 	_assert_true(int(fov_swat.get("state")) != 5 and fov_swat.get("current_target_player") == null, "Strict FOV: SWAT facing 180 deg away does NOT spot silent player behind them")
 	_assert_true(int(fov_guard.get("state")) != 4 and int(fov_guard.get("state")) != 5, "Strict FOV: Guard facing 180 deg away does NOT spot silent player behind them")
 
-	# Rotate Police 180 deg (facing +Z toward player) -> MUST spot player!
+	# Rotate Police 180 deg (facing +Z toward trespassing player in private yard x = 12.0):
+	# Quick 0.25s peek builds < 1.0 '?' suspicion and decays to 0 when turning away; sustained sight reaches 1.0 -> COMBAT_CHASE!
+	fov_cop.position = Vector3(12.0, 0.0, 0.0)
+	fov_ply.position = Vector3(12.0, 0.02, 4.5)
 	if cop_vis != null:
 		cop_vis.rotation.y = PI
 	fov_cop.call("_process_vision_checks", 0.25)
-	_assert_eq(int(fov_cop.get("state")), 5, "Police facing toward unobstructed player spots them and enters COMBAT_CHASE")
+	_assert_true(float(fov_cop.get("suspicion_level")) > 0.05 and float(fov_cop.get("suspicion_level")) < 1.0 and int(fov_cop.get("state")) != 5, "Quick 0.25s peek builds gradual '?' suspicion (< 1.0) without instant COMBAT_CHASE")
+	if cop_vis != null:
+		cop_vis.rotation.y = 0.0 # Duck out of cone -> decays back to 0!
+	fov_cop.call("_process_vision_checks", 1.2)
+	_assert_approx(float(fov_cop.get("suspicion_level")), 0.0, 0.01, "Breaking LOS during '?' buildup decays suspicion cleanly back to 0.0")
+	if cop_vis != null:
+		cop_vis.rotation.y = PI # Sustained sight -> spots player!
+	for _s_tick: int in range(8):
+		fov_cop.call("_process_vision_checks", 0.25)
+	_assert_eq(int(fov_cop.get("state")), 5, "Police facing toward unobstructed trespassing player for sustained sight enters COMBAT_CHASE")
 
 	fov_cop.free()
 	fov_guard.free()
@@ -2056,7 +2069,7 @@ func _test_phase_7_wave3_indie_craft_projectiles_and_tactile_carry() -> void:
 		for lbl: Label3D in all_lbls:
 			if _string_has_emoji_clutter(lbl.text):
 				emoji_lbl_count += 1
-			var is_npc_or_prop_micro_label: bool = lbl.name in ["SleepZzzLabel", "SleepZSmall1", "SleepZSmall2", "CallLabel", "BundleLabel"]
+			var is_npc_or_prop_micro_label: bool = lbl.name in ["SleepZzzLabel", "SleepZSmall1", "SleepZSmall2", "CallLabel", "BundleLabel", "SuspicionQMark"]
 			if not is_npc_or_prop_micro_label and lbl.billboard != BaseMaterial3D.BILLBOARD_DISABLED:
 				billboard_sign_count += 1
 		_assert_eq(billboard_sign_count, 0, "%s has 0 floating billboard architectural/station Label3D signs" % map_path.get_file())
@@ -2113,5 +2126,325 @@ func _test_phase_7_wave3_indie_craft_projectiles_and_tactile_carry() -> void:
 
 	hud_w3.free()
 	await _step_frames(1)
+
+
+# ==============================================================================
+# PHASE 8: Wave 4 Fair Stealth Vision, '?' Suspicion, 6.5s Give-Up, Hiding & Wanted Evasion
+# ==============================================================================
+func _test_phase_8_wave4_stealth_suspicion_hiding_and_wanted_evasion() -> void:
+	_current_phase = "Phase8-Wave4Stealth&Evasion"
+	print("--- Running %s ---" % _current_phase)
+
+	var reg: Node = root.get_node_or_null("GameRegistry")
+	var net: Node = root.get_node_or_null("NetworkManager")
+	var pps: Node = root.get_node_or_null("PlayerProfileStore")
+	var gs: Node = root.get_node_or_null("GameSession")
+	if reg == null or net == null or pps == null or gs == null:
+		return
+
+	gs.call("start_new_campaign", 0, false)
+	gs.call("set_wanted_stars", 0)
+
+	var player_ps: PackedScene = load("res://entities/player/player_3d.tscn") as PackedScene
+	var civ_ps: PackedScene = load("res://entities/npc/npc_civilian.tscn") as PackedScene
+	var guard_ps: PackedScene = load("res://entities/npc/npc_guard.tscn") as PackedScene
+	var police_ps: PackedScene = load("res://entities/npc/npc_police.tscn") as PackedScene
+	var swat_ps: PackedScene = load("res://entities/npc/npc_swat.tscn") as PackedScene
+	var hs_ps: PackedScene = load("res://entities/npc/hiding_spot_3d.tscn") as PackedScene
+	var spawner_ps: PackedScene = load("res://entities/npc/wanted_spawner_3d.tscn") as PackedScene
+	var cam_ps: PackedScene = load("res://entities/interactables/security_camera_3d.tscn") as PackedScene
+
+	var w4_arena := Node3D.new()
+	w4_arena.position = Vector3(0.0, 640.0, 0.0)
+	root.add_child(w4_arena)
+
+	var w4_floor := StaticBody3D.new()
+	w4_floor.collision_layer = 1
+	var wf_cs := CollisionShape3D.new()
+	var wf_box := BoxShape3D.new()
+	wf_box.size = Vector3(90.0, 0.4, 90.0)
+	wf_cs.shape = wf_box
+	w4_floor.add_child(wf_cs)
+	w4_floor.position = Vector3(0.0, -0.2, 0.0)
+	w4_arena.add_child(w4_floor)
+
+	# --------------------------------------------------------------------------
+	# 1. Narrow Night Vision Cones, Crouch 0.65x Concealment, Sneak Behind & Public Sidewalk Innocence
+	# --------------------------------------------------------------------------
+	var c_npc: Node3D = civ_ps.instantiate() as Node3D
+	var g_npc: Node3D = guard_ps.instantiate() as Node3D
+	var p_npc: Node3D = police_ps.instantiate() as Node3D
+	var s_npc: Node3D = swat_ps.instantiate() as Node3D
+	var st_ply: Node3D = player_ps.instantiate() as Node3D
+	c_npc.position = Vector3(-20.0, 0.0, 0.0)
+	g_npc.position = Vector3(18.0, 0.0, 0.0)
+	p_npc.position = Vector3(12.0, 0.0, 0.0)
+	s_npc.position = Vector3(26.0, 0.0, 0.0)
+	st_ply.position = Vector3(12.0, 0.02, 12.5)
+	w4_arena.add_child(c_npc)
+	w4_arena.add_child(g_npc)
+	w4_arena.add_child(p_npc)
+	w4_arena.add_child(s_npc)
+	w4_arena.add_child(st_ply)
+
+	c_npc.set_physics_process(false)
+	g_npc.set_physics_process(false)
+	p_npc.set_physics_process(false)
+	s_npc.set_physics_process(false)
+	st_ply.set_physics_process(false)
+	await _step_frames(3)
+
+	_assert_true(float(c_npc.get("vision_range")) <= 8.5 and float(c_npc.get("vision_fov_deg")) <= 70.0, "Civilian night vision tightened (<= 8.5m / <= 70 deg)")
+	_assert_true(float(g_npc.get("vision_range")) <= 10.5 and float(g_npc.get("vision_fov_deg")) <= 74.0, "Guard night vision tightened (<= 10.5m / <= 74 deg)")
+	_assert_true(float(p_npc.get("vision_range")) <= 11.5 and float(p_npc.get("vision_fov_deg")) <= 76.0, "Police night vision tightened (<= 11.5m / <= 76 deg)")
+	_assert_true(float(s_npc.get("vision_range")) <= 14.0 and float(s_npc.get("vision_fov_deg")) <= 84.0, "SWAT night vision tightened (<= 14.0m / <= 84 deg)")
+
+	var p_vis: Node3D = p_npc.get("visual_root") as Node3D
+	if p_vis != null:
+		p_vis.rotation.y = PI # Face +Z
+
+	# Standing at 12.5m (> 11.0m Police vision_range) -> unseen!
+	st_ply.call("set_crouch_state", false)
+	st_ply.position = Vector3(12.0, 0.02, 12.5)
+	_assert_eq(bool(p_npc.call("_has_vision_to_node", st_ply)), false, "Standing player at 12.5m (> 11.0m range) is NOT seen by Police")
+
+	# Standing at 9.0m (<= 11.0m) -> seen; Crouching at 9.0m (> 11.0 * 0.65 = 7.15m) -> UNSEEN!
+	st_ply.position = Vector3(12.0, 0.02, 9.0)
+	_assert_eq(bool(p_npc.call("_has_vision_to_node", st_ply)), true, "Standing player at 9.0m inside flashlight cone is visible")
+	st_ply.call("set_crouch_state", true)
+	_assert_eq(bool(p_npc.call("_has_vision_to_node", st_ply)), false, "Crouching reduces NPC vision_range by 0.65x (9.0m > 7.15m -> unseen)")
+	st_ply.position = Vector3(12.0, 0.02, 5.5)
+	_assert_eq(bool(p_npc.call("_has_vision_to_node", st_ply)), true, "Crouched player within 5.5m (<= 7.15m) inside cone is visible")
+	st_ply.call("set_crouch_state", false)
+
+	# Close sneak behind (1.10m behind > 0.95m bump radius) -> NOT spotted!
+	st_ply.position = Vector3(12.0, 0.02, -1.10) # Behind Police facing +Z!
+	_assert_eq(bool(p_npc.call("_has_vision_to_node", st_ply)), false, "Sneaking 1.10m behind Police (> 0.95m bump threshold) does NOT trigger 360 deg spot")
+
+	# Public Sidewalk Innocence: 0-star empty-handed walk on avenue (|x| <= 8.2m) NEVER triggers Police aggro!
+	gs.call("set_wanted_stars", 0)
+	pps.call("clear_all_hotbar_items", 1) if pps.has_method("clear_all_hotbar_items") else null
+	for sl_i: int in range(10):
+		if pps.has_method("remove_hotbar_item_at"):
+			pps.call("remove_hotbar_item_at", 1, sl_i)
+	st_ply.call("refresh_from_profile")
+	p_npc.position = Vector3(2.0, 0.0, 0.0)
+	p_npc.set("suspicion_level", 0.0)
+	p_npc.call("_set_state", 1) # IDLE_PATROL
+	st_ply.position = Vector3(2.0, 0.02, 5.0) # Public sidewalk |x| = 2.0 <= 8.2m!
+	_assert_eq(bool(st_ply.call("is_visibly_suspicious")), false, "Empty-handed standing pedestrian on public sidewalk has is_visibly_suspicious() == false")
+	for _ped_i: int in range(8):
+		p_npc.call("_process_vision_checks", 0.5)
+	_assert_true(float(p_npc.get("suspicion_level")) <= 0.25 and int(p_npc.get("state")) != 5, "0-star Street Police does NOT arrest empty-handed pedestrian on public sidewalk (suspicion <= 0.25)")
+
+	# Equipping an illegal weapon ('crowbar') on the sidewalk marks player suspicious -> builds suspicion to 1.0 -> COMBAT_CHASE!
+	pps.call("add_hotbar_item", 1, "crowbar")
+	st_ply.call("select_hotbar_slot", 0)
+	st_ply.call("refresh_from_profile")
+	_assert_eq(bool(st_ply.call("is_visibly_suspicious")), true, "Brandishing crowbar on sidewalk sets is_visibly_suspicious() == true")
+	for _susp_i: int in range(6):
+		p_npc.call("_process_vision_checks", 0.4)
+	_assert_eq(int(p_npc.get("state")), 5, "0-star Street Police spots visibly armed player after gradual suspicion reaches 1.0")
+
+	pps.call("remove_hotbar_item", 1, "crowbar")
+	st_ply.call("refresh_from_profile")
+
+	# --------------------------------------------------------------------------
+	# 2. 6.5s (8.5s SWAT) Pursuit Lose-Sight Give-Up & Guard 26m Leash (Zero Wallhack Tracking)
+	# --------------------------------------------------------------------------
+	var los_wall := StaticBody3D.new()
+	los_wall.collision_layer = 1
+	var lw_cs := CollisionShape3D.new()
+	var lw_box := BoxShape3D.new()
+	lw_box.size = Vector3(24.0, 5.0, 0.5)
+	lw_cs.shape = lw_box
+	los_wall.add_child(lw_cs)
+	los_wall.position = Vector3(0.0, 2.0, 10.0)
+	w4_arena.add_child(los_wall)
+	await _step_frames(3)
+
+	# Put Police, Guard & SWAT in COMBAT_CHASE with last_known_threat_pos before wall, then hide player behind wall at shifted X!
+	var pre_wall_known: Vector3 = w4_arena.global_position + Vector3(0.0, 0.02, 7.5)
+	for unit: Node3D in [p_npc, g_npc, s_npc]:
+		unit.position = Vector3(0.0, 0.0, 2.0)
+		unit.set("_spawn_origin", w4_arena.global_position + Vector3(0.0, 0.0, 0.0))
+		unit.set("current_target_player", st_ply)
+		unit.set("last_known_threat_pos", pre_wall_known)
+		unit.set("has_threat_pos", true)
+		unit.set("lost_los_timer", 0.0)
+		unit.call("_set_state", 5) # COMBAT_CHASE
+
+	# Move player behind solid wall (z = 16.0) AND shift X to +9.0 — NPCs MUST NOT wallhack-update last_known_threat_pos!
+	st_ply.position = Vector3(9.0, 0.02, 16.0)
+	await _step_frames(2)
+
+	_assert_eq(bool(p_npc.call("is_actively_engaging_or_calling")), false, "Police behind solid wall has is_actively_engaging_or_calling() == false")
+	p_npc.call("_process_combat_chase", 1.0)
+	g_npc.call("_process_combat_chase", 1.0)
+	s_npc.call("_process_combat_chase", 1.0)
+	var tracked_pos: Vector3 = p_npc.get("last_known_threat_pos") as Vector3
+	_assert_approx(tracked_pos.x, pre_wall_known.x, 0.05, "Pursuing NPC NEVER wallhack-updates last_known_threat_pos while LOS is broken")
+
+	# Advance to 7.0s (>= 6.5s for Police & Guard, < 8.5s for SWAT)
+	for _chase_i: int in range(12):
+		p_npc.call("_process_combat_chase", 0.5)
+		g_npc.call("_process_combat_chase", 0.5)
+		s_npc.call("_process_combat_chase", 0.5)
+	_assert_true(int(p_npc.get("state")) != 5 and p_npc.get("current_target_player") == null, "Police drops pursuit completely after >= 6.5s without LOS")
+	_assert_true(int(g_npc.get("state")) != 5 and g_npc.get("current_target_player") == null, "Guard drops pursuit completely after >= 6.5s without LOS")
+	_assert_eq(int(s_npc.get("state")), 5, "SWAT maintains pursuit at 7.0s (< 8.5s SWAT give-up threshold)")
+
+	for _swat_i: int in range(6):
+		s_npc.call("_process_combat_chase", 0.5)
+	_assert_true(int(s_npc.get("state")) != 5 and s_npc.get("current_target_player") == null, "SWAT drops pursuit completely after >= 8.5s without LOS")
+
+	# Guard 26.0m property leash check
+	g_npc.set("_spawn_origin", w4_arena.global_position + Vector3(0.0, 0.0, 0.0))
+	g_npc.position = Vector3(29.0, 0.0, 0.0) # 29m > 26m leash!
+	g_npc.set("current_target_player", st_ply)
+	g_npc.call("_set_state", 5)
+	g_npc.call("_process_combat_chase", 0.1)
+	_assert_true(int(g_npc.get("state")) != 5 and g_npc.get("current_target_player") == null, "Guard exceeding 26m property leash drops aggro and returns to patrol")
+
+	los_wall.free()
+	await _step_frames(2)
+
+	# --------------------------------------------------------------------------
+	# 3. Live Player [E] Hiding in Bush & Closet (HidingSpot3D) -> 100% Concealed + [E]/WASD Exit
+	# --------------------------------------------------------------------------
+	var hide_bush: Node3D = hs_ps.instantiate() as Node3D
+	hide_bush.set("is_closet", false)
+	var hide_closet: Node3D = hs_ps.instantiate() as Node3D
+	hide_closet.set("is_closet", true)
+	var watch_cam: Node3D = cam_ps.instantiate() as Node3D
+	hide_bush.position = Vector3(-12.0, 0.0, 6.0)
+	hide_closet.position = Vector3(-16.0, 0.0, 6.0)
+	watch_cam.position = Vector3(-12.0, 2.8, 2.0)
+	w4_arena.add_child(hide_bush)
+	w4_arena.add_child(hide_closet)
+	w4_arena.add_child(watch_cam)
+	await _step_frames(2)
+
+	# Place Police 5.0m away (not within 4.0m active combat watch) facing the bush
+	p_npc.position = Vector3(-12.0, 0.0, 0.5)
+	p_npc.call("_set_state", 1) # IDLE_PATROL
+	if p_vis != null:
+		p_vis.rotation.y = PI # Facing +Z directly at bush!
+	st_ply.position = Vector3(-12.0, 0.02, 5.6)
+
+	_assert_eq(bool(hide_bush.call("interact", st_ply)), true, "Live player interacts [E] with YardBush to hide inside")
+	_assert_eq(bool(st_ply.get("is_hidden_in_spot")), true, "Player.is_hidden_in_spot == true inside bush")
+	_assert_eq(int(st_ply.get("collision_layer")), 0, "Hidden player sets collision_layer == 0 so patrolling cops do not bump them")
+	_assert_eq(bool(p_npc.call("_has_vision_to_node", st_ply)), false, "Police staring directly at bush CANNOT see hidden player (100% concealed)")
+
+	# Second [E] interaction exits bush cleanly
+	_assert_eq(bool(hide_bush.call("interact", st_ply)), true, "Pressing [E] again exits bush hiding spot")
+	_assert_eq(bool(st_ply.get("is_hidden_in_spot")), false, "Player.is_hidden_in_spot == false after [E] exit")
+
+	# Enter InteriorCloset and exit automatically via WASD movement input!
+	st_ply.position = Vector3(-16.0, 0.02, 5.5)
+	_assert_eq(bool(hide_closet.call("interact", st_ply)), true, "Live player interacts [E] with InteriorCloset to hide inside")
+	_assert_eq(bool(st_ply.get("is_hidden_in_spot")), true, "Player.is_hidden_in_spot == true inside closet")
+	Input.action_press("move_forward")
+	st_ply.call("_physics_move_local", 1.0 / 60.0)
+	Input.action_release("move_forward")
+	_assert_eq(bool(st_ply.get("is_hidden_in_spot")), false, "Pressing WASD movement immediately exits closet hiding spot")
+
+	# Free arena test NPCs before Section 4 so only Section 4's controlled spawner/NPCs are in group "npc"
+	c_npc.free()
+	g_npc.free()
+	p_npc.free()
+	s_npc.free()
+	hide_bush.free()
+	hide_closet.free()
+	watch_cam.free()
+	await _step_frames(2)
+
+	# --------------------------------------------------------------------------
+	# 4. Wanted Evasion Cooldown (14s / 20s / 28s), Reinforcement Stand-Down & Stealth HUD
+	# --------------------------------------------------------------------------
+	_assert_approx(float(gs.call("get_wanted_cooldown_duration_for_stars", 1)), 14.0, 0.05, "1-Star Wanted cooldown == 14.0s")
+	_assert_approx(float(gs.call("get_wanted_cooldown_duration_for_stars", 2)), 20.0, 0.05, "2-Star Wanted cooldown == 20.0s")
+	_assert_approx(float(gs.call("get_wanted_cooldown_duration_for_stars", 3)), 28.0, 0.05, "3-Star Wanted cooldown == 28.0s")
+
+	var spawner: Node3D = spawner_ps.instantiate() as Node3D
+	spawner.position = Vector3(0.0, 0.0, -25.0)
+	w4_arena.add_child(spawner)
+	await _step_frames(2)
+
+	gs.call("set_wanted_stars", 2)
+	await _step_frames(2)
+	var spawned_cops: Array = spawner.get("spawned_police_units") as Array
+	_assert_true(spawned_cops.size() >= 2, "Raising Wanted to 2 Stars spawns reinforcement Police units (%d)" % spawned_cops.size())
+	for sc: Variant in spawned_cops:
+		if sc is Node:
+			(sc as Node).set_physics_process(false)
+
+	# Put first spawned cop in active COMBAT_CHASE with clear LOS to player (5.0m apart) -> evasion MUST stay paused!
+	var lead_cop: Node3D = spawned_cops[0] as Node3D
+	lead_cop.global_position = w4_arena.global_position + Vector3(0.0, 0.0, 0.0)
+	st_ply.position = Vector3(0.0, 0.02, 5.0)
+	lead_cop.set("current_target_player", st_ply)
+	lead_cop.call("_set_state", 5) # COMBAT_CHASE
+	await _step_frames(2)
+
+	_assert_eq(bool(lead_cop.call("is_actively_engaging_or_calling")), true, "Lead cop with unobstructed LOS reports is_actively_engaging_or_calling() == true")
+	gs.call("advance_wanted_evasion", 5.0)
+	_assert_eq(bool(gs.get("is_wanted_evading")), false, "Wanted evasion stays PAUSED (false) while any cop has live LOS")
+	_assert_approx(float(gs.get("wanted_cooldown_remaining")), 20.0, 0.1, "Wanted cooldown resets to full 20.0s while seen by Police")
+
+	# Break LOS by hiding player in a spot -> evasion starts counting down!
+	st_ply.call("enter_hiding_spot", w4_arena.global_position + Vector3(0.0, 0.0, 5.0), "Bụi Rậm")
+	_assert_eq(bool(lead_cop.call("is_actively_engaging_or_calling")), false, "Hiding in bush breaks cop engagement immediately")
+	gs.call("advance_wanted_evasion", 6.0)
+	_assert_eq(bool(gs.get("is_wanted_evading")), true, "Breaking all NPC LOS activates is_wanted_evading == true")
+	_assert_approx(float(gs.get("wanted_cooldown_remaining")), 14.0, 0.15, "2-Star evasion counts down from 20.0s -> 14.0s after 6.0s hidden")
+
+	# Verify Wave 4 Stealth Readability HUD (Evasion countdown bar + '? PHÁT HIỆN' gauge + hiding prompt + 0px overlap)
+	root.size = Vector2i(1280, 720)
+	var hud_ps_w4: PackedScene = load("res://ui/hud/hud.tscn") as PackedScene
+	var hud_w4: Node = hud_ps_w4.instantiate()
+	root.add_child(hud_w4)
+	await _step_frames(2)
+	if hud_w4.has_method("_process"):
+		hud_w4.call("_process", 0.05)
+
+	var w_sub_lbl: Label = hud_w4.get("wanted_sub_label") as Label
+	_assert_true(w_sub_lbl != null and w_sub_lbl.text.contains("ĐANG CẮT ĐUÔI"), "HUD displays 'ĐANG CẮT ĐUÔI' countdown text while evading Wanted Stars")
+	var p_main_lbl: Label = hud_w4.get("prompt_label") as Label
+	_assert_true(p_main_lbl != null and p_main_lbl.text.contains("Chui ra khỏi chỗ nấp"), "HUD displays '[E] / [WASD] Chui ra khỏi chỗ nấp' while player is hidden")
+
+	# Finish remaining 14.5s evasion -> clears Wanted Stars to 0 AND retires reinforcement cops!
+	gs.call("advance_wanted_evasion", 14.5)
+	await _step_frames(2)
+	_assert_eq(int(gs.call("get_wanted_stars")), 0, "Completing evasion countdown clears wanted_stars to 0")
+	_assert_eq(bool(gs.get("is_wanted_evading")), false, "is_wanted_evading resets to false once Wanted clears")
+	_assert_eq((spawner.get("spawned_police_units") as Array).size(), 0, "WantedSpawner3D retires/despawns reinforcement Police units when Wanted drops to 0")
+
+	# Check '? PHÁT HIỆN: XX%' HUD gauge at 0 stars when an NPC has partial suspicion
+	st_ply.call("exit_hiding_spot")
+	var gauge_guard: Node3D = guard_ps.instantiate() as Node3D
+	gauge_guard.set_physics_process(false)
+	w4_arena.add_child(gauge_guard)
+	await _step_frames(1)
+	gauge_guard.set("suspicion_level", 0.55)
+	if hud_w4.has_method("_process"):
+		hud_w4.call("_process", 0.05)
+	var susp_card: Control = hud_w4.get_node_or_null("RootControl/SuspicionCard") as Control
+	_assert_eq(susp_card.visible if susp_card != null else false, true, "HUD shows '? PHÁT HIỆN' SuspicionCard when 0-star NPC has 0.55 suspicion")
+
+	# Check suburb_01_map StreetPatrolOfficer avenue patrol beat
+	var suburb_ps_w4: PackedScene = load("res://maps/suburb_01/suburb_01_map.tscn") as PackedScene
+	var suburb_w4: Node = suburb_ps_w4.instantiate()
+	root.add_child(suburb_w4)
+	await _step_frames(2)
+	var street_cop: Node = _find_node_named(suburb_w4, "StreetPatrolOfficer")
+	_assert_true(street_cop != null and (street_cop.get("patrol_waypoints") as PackedVector3Array).size() >= 2, "suburb_01_map StreetPatrolOfficer configured with north-south avenue patrol beat")
+
+	suburb_w4.free()
+	hud_w4.free()
+	w4_arena.free()
+	await _step_frames(2)
+
 
 
