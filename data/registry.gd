@@ -1,0 +1,1055 @@
+extends Node
+
+# GameRegistry Autoload ("*res://data/registry.gd")
+# Central catalog of all Weapons, Items, Loot, Clues, Maps, Skills, and Armor tiers.
+
+const REQUIRED_INPUT_KEYS: Dictionary = {
+	"move_forward": 87,
+	"move_back": 83,
+	"move_left": 65,
+	"move_right": 68,
+	"jump": 32,
+	"sprint": 4194325,
+	"crouch": 4194326,
+	"interact": 69,
+	"drop_throw": 71,
+	"use_utility": 70,
+	"ping_mark": 81,
+	"toggle_camera": 86,
+	"push_to_radio": 84,
+	"slot_1": 49,
+	"slot_2": 50,
+	"slot_3": 51,
+	"slot_4": 52,
+	"slot_5": 53,
+	"slot_6": 54,
+	"slot_7": 55,
+	"slot_8": 56,
+	"slot_9": 57,
+	"slot_0": 48,
+}
+
+var weapons: Dictionary = {}
+var items: Dictionary = {}
+var maps: Dictionary = {}
+var skills_meta: Dictionary = {}
+var armor_tiers_meta: Dictionary = {}
+var _initialized: bool = false
+
+
+func _init() -> void:
+	_ensure_initialized()
+
+
+func _ready() -> void:
+	_ensure_initialized()
+	_ensure_input_actions()
+
+
+func _ensure_initialized() -> void:
+	if _initialized:
+		return
+	_initialized = true
+	_register_weapons()
+	_register_items()
+	_register_maps()
+	_register_skills_and_armor()
+
+
+func _ensure_input_actions() -> void:
+	for action_key: Variant in REQUIRED_INPUT_KEYS.keys():
+		var action_name: String = String(action_key)
+		if not InputMap.has_action(action_name):
+			InputMap.add_action(action_name)
+			var ev: InputEventKey = InputEventKey.new()
+			ev.physical_keycode = int(REQUIRED_INPUT_KEYS[action_name]) as Key
+			InputMap.action_add_event(action_name, ev)
+	if not InputMap.has_action("primary_attack"):
+		InputMap.add_action("primary_attack")
+		var mb_left: InputEventMouseButton = InputEventMouseButton.new()
+		mb_left.button_index = MOUSE_BUTTON_LEFT
+		InputMap.action_add_event("primary_attack", mb_left)
+	if not InputMap.has_action("aim_secondary"):
+		InputMap.add_action("aim_secondary")
+		var mb_right: InputEventMouseButton = InputEventMouseButton.new()
+		mb_right.button_index = MOUSE_BUTTON_RIGHT
+		InputMap.action_add_event("aim_secondary", mb_right)
+
+
+func _register_weapons() -> void:
+	weapons.clear()
+	_add_weapon({
+		"id": "fists",
+		"display_name_vi": "Tay Không (Đấm)",
+		"description_vi": "Đấm tay không gây choáng chậm (~1 phút), tiếng động nhỏ, không hỏng.",
+		"is_ranged": false,
+		"is_automatic": false,
+		"is_lethal": false,
+		"knockout_on_standing": false,
+		"lethal_on_knocked_out": false,
+		"headshot_oneshot": false,
+		"oneshot_anywhere": false,
+		"headshot_multiplier": 1.0,
+		"standing_damage": 25.0,
+		"knockout_duration": 60.0,
+		"hits_to_ko": 4,
+		"hits_to_kill": 0,
+		"door_hits_to_break": 0,
+		"can_pry_doors": false,
+		"wall_penetration_count": 0,
+		"range_m": 1.8,
+		"cooldown_sec": 0.42,
+		"noise_radius": 2.0,
+		"ammo_type": "",
+		"mag_size": 0,
+		"shop_price": 0,
+		"model_path": "res://assets/models/characters/fp_hands.glb",
+	})
+	_add_weapon({
+		"id": "bat",
+		"display_name_vi": "Gậy Bóng Chày",
+		"description_vi": "Vũ khí đánh ngất ragdoll ~60 giây, sải đánh khá.",
+		"is_ranged": false,
+		"is_automatic": false,
+		"is_lethal": false,
+		"knockout_on_standing": false,
+		"lethal_on_knocked_out": false,
+		"headshot_oneshot": false,
+		"oneshot_anywhere": false,
+		"headshot_multiplier": 1.25,
+		"standing_damage": 50.0,
+		"knockout_duration": 60.0,
+		"hits_to_ko": 2,
+		"hits_to_kill": 0,
+		"door_hits_to_break": 0,
+		"can_pry_doors": false,
+		"wall_penetration_count": 0,
+		"range_m": 2.3,
+		"cooldown_sec": 0.55,
+		"noise_radius": 4.5,
+		"ammo_type": "",
+		"mag_size": 0,
+		"shop_price": 60,
+		"model_path": "res://assets/models/weapons/bat.glb",
+	})
+	_add_weapon({
+		"id": "pan",
+		"display_name_vi": "Chảo Gang",
+		"description_vi": "Đập ngất ragdoll ~60 giây kèm tiếng boong vui nhộn.",
+		"is_ranged": false,
+		"is_automatic": false,
+		"is_lethal": false,
+		"knockout_on_standing": false,
+		"lethal_on_knocked_out": false,
+		"headshot_oneshot": false,
+		"oneshot_anywhere": false,
+		"headshot_multiplier": 1.25,
+		"standing_damage": 50.0,
+		"knockout_duration": 60.0,
+		"hits_to_ko": 2,
+		"hits_to_kill": 0,
+		"door_hits_to_break": 0,
+		"can_pry_doors": false,
+		"wall_penetration_count": 0,
+		"range_m": 2.0,
+		"cooldown_sec": 0.50,
+		"noise_radius": 6.0,
+		"ammo_type": "",
+		"mag_size": 0,
+		"shop_price": 70,
+		"model_path": "res://assets/models/weapons/pan.glb",
+	})
+	_add_weapon({
+		"id": "crowbar",
+		"display_name_vi": "Xà Beng",
+		"description_vi": "Đánh ngất ~60 giây và nạy bung cửa gỗ nhanh nhưng rất ồn.",
+		"is_ranged": false,
+		"is_automatic": false,
+		"is_lethal": false,
+		"knockout_on_standing": false,
+		"lethal_on_knocked_out": false,
+		"headshot_oneshot": false,
+		"oneshot_anywhere": false,
+		"headshot_multiplier": 1.25,
+		"standing_damage": 50.0,
+		"knockout_duration": 60.0,
+		"hits_to_ko": 2,
+		"hits_to_kill": 0,
+		"door_hits_to_break": 2,
+		"can_pry_doors": true,
+		"wall_penetration_count": 0,
+		"range_m": 2.2,
+		"cooldown_sec": 0.55,
+		"noise_radius": 16.0,
+		"ammo_type": "",
+		"mag_size": 0,
+		"shop_price": 110,
+		"model_path": "res://assets/models/weapons/crowbar.glb",
+	})
+	_add_weapon({
+		"id": "hammer",
+		"display_name_vi": "Búa Tạ (Hammer)",
+		"description_vi": "1 phát bay cửa gỗ; đập người đứng = ngất ngay; đập bồi người đang ngất = khử thẳng!",
+		"is_ranged": false,
+		"is_automatic": false,
+		"is_lethal": false,
+		"knockout_on_standing": true,
+		"lethal_on_knocked_out": true,
+		"headshot_oneshot": false,
+		"oneshot_anywhere": false,
+		"headshot_multiplier": 1.0,
+		"standing_damage": 100.0,
+		"knockout_duration": 60.0,
+		"hits_to_ko": 1,
+		"hits_to_kill": 1,
+		"door_hits_to_break": 1,
+		"can_pry_doors": false,
+		"wall_penetration_count": 0,
+		"range_m": 2.2,
+		"cooldown_sec": 0.68,
+		"noise_radius": 11.0,
+		"ammo_type": "",
+		"mag_size": 0,
+		"shop_price": 160,
+		"model_path": "res://assets/models/weapons/hammer.glb",
+	})
+	_add_weapon({
+		"id": "knife",
+		"display_name_vi": "Dao Găm (Knife)",
+		"description_vi": "Tốc độ đâm cực nhanh, rất êm, 3 nhát khử thẳng mục tiêu.",
+		"is_ranged": false,
+		"is_automatic": false,
+		"is_lethal": true,
+		"knockout_on_standing": false,
+		"lethal_on_knocked_out": true,
+		"headshot_oneshot": false,
+		"oneshot_anywhere": false,
+		"headshot_multiplier": 1.0,
+		"standing_damage": 34.0,
+		"knockout_duration": 0.0,
+		"hits_to_ko": 0,
+		"hits_to_kill": 3,
+		"door_hits_to_break": 0,
+		"can_pry_doors": false,
+		"wall_penetration_count": 0,
+		"range_m": 1.8,
+		"cooldown_sec": 0.28,
+		"noise_radius": 2.2,
+		"ammo_type": "",
+		"mag_size": 0,
+		"shop_price": 140,
+		"model_path": "res://assets/models/weapons/knife.glb",
+	})
+	_add_weapon({
+		"id": "axe",
+		"display_name_vi": "Rìu Cứu Hỏa (Axe)",
+		"description_vi": "2 nhát bổ khử mục tiêu, 1 nhát bổ bay cửa gỗ.",
+		"is_ranged": false,
+		"is_automatic": false,
+		"is_lethal": true,
+		"knockout_on_standing": false,
+		"lethal_on_knocked_out": true,
+		"headshot_oneshot": false,
+		"oneshot_anywhere": false,
+		"headshot_multiplier": 1.0,
+		"standing_damage": 50.0,
+		"knockout_duration": 0.0,
+		"hits_to_ko": 0,
+		"hits_to_kill": 2,
+		"door_hits_to_break": 1,
+		"can_pry_doors": false,
+		"wall_penetration_count": 0,
+		"range_m": 2.35,
+		"cooldown_sec": 0.62,
+		"noise_radius": 9.5,
+		"ammo_type": "",
+		"mag_size": 0,
+		"shop_price": 220,
+		"model_path": "res://assets/models/weapons/axe.glb",
+	})
+	_add_weapon({
+		"id": "katana",
+		"display_name_vi": "Kiếm Katana",
+		"description_vi": "Tầm chém trung bình rộng, 1 nhát khử ngay tức khắc, 2 chém vỡ cửa.",
+		"is_ranged": false,
+		"is_automatic": false,
+		"is_lethal": true,
+		"knockout_on_standing": false,
+		"lethal_on_knocked_out": true,
+		"headshot_oneshot": true,
+		"oneshot_anywhere": true,
+		"headshot_multiplier": 1.0,
+		"standing_damage": 100.0,
+		"knockout_duration": 0.0,
+		"hits_to_ko": 0,
+		"hits_to_kill": 1,
+		"door_hits_to_break": 2,
+		"can_pry_doors": false,
+		"wall_penetration_count": 0,
+		"range_m": 2.85,
+		"cooldown_sec": 0.45,
+		"noise_radius": 4.5,
+		"ammo_type": "",
+		"mag_size": 0,
+		"shop_price": 350,
+		"model_path": "res://assets/models/weapons/katana.glb",
+	})
+	_add_weapon({
+		"id": "silenced_pistol",
+		"display_name_vi": "Súng Lục Giảm Thanh",
+		"description_vi": "Tiếng nổ êm ái; 2 viên vào thân hoặc 1 viên Headshot khử ngay.",
+		"is_ranged": true,
+		"is_automatic": false,
+		"is_lethal": true,
+		"knockout_on_standing": false,
+		"lethal_on_knocked_out": true,
+		"headshot_oneshot": true,
+		"oneshot_anywhere": false,
+		"headshot_multiplier": 2.0,
+		"standing_damage": 50.0,
+		"knockout_duration": 0.0,
+		"hits_to_ko": 0,
+		"hits_to_kill": 2,
+		"door_hits_to_break": 0,
+		"can_pry_doors": false,
+		"wall_penetration_count": 0,
+		"range_m": 48.0,
+		"cooldown_sec": 0.26,
+		"noise_radius": 4.0,
+		"ammo_type": "ammo_pistol",
+		"mag_size": 12,
+		"shop_price": 320,
+		"model_path": "res://assets/models/weapons/silenced_pistol.glb",
+	})
+	_add_weapon({
+		"id": "ak47",
+		"display_name_vi": "Súng Trường AK-47",
+		"description_vi": "Xả liên thanh cực mạnh, bắn nát cửa mỏng; 2 viên thân / 1 Headshot khử.",
+		"is_ranged": true,
+		"is_automatic": true,
+		"is_lethal": true,
+		"knockout_on_standing": false,
+		"lethal_on_knocked_out": true,
+		"headshot_oneshot": true,
+		"oneshot_anywhere": false,
+		"headshot_multiplier": 2.0,
+		"standing_damage": 50.0,
+		"knockout_duration": 0.0,
+		"hits_to_ko": 0,
+		"hits_to_kill": 2,
+		"door_hits_to_break": 3,
+		"can_pry_doors": false,
+		"wall_penetration_count": 0,
+		"range_m": 70.0,
+		"cooldown_sec": 0.12,
+		"noise_radius": 28.0,
+		"ammo_type": "ammo_rifle",
+		"mag_size": 30,
+		"shop_price": 520,
+		"model_path": "res://assets/models/weapons/ak47.glb",
+	})
+	_add_weapon({
+		"id": "barrett_50cal",
+		"display_name_vi": "Đại Liên Bắn Tỉa Barrett .50 Cal",
+		"description_vi": "1 viên Oneshot mọi vị trí, đục xuyên tường & xuyên nhiều mục tiêu (kết hợp Ping 5s)!",
+		"is_ranged": true,
+		"is_automatic": false,
+		"is_lethal": true,
+		"knockout_on_standing": false,
+		"lethal_on_knocked_out": true,
+		"headshot_oneshot": true,
+		"oneshot_anywhere": true,
+		"headshot_multiplier": 2.0,
+		"standing_damage": 250.0,
+		"knockout_duration": 0.0,
+		"hits_to_ko": 0,
+		"hits_to_kill": 1,
+		"door_hits_to_break": 1,
+		"can_pry_doors": false,
+		"wall_penetration_count": 99,
+		"range_m": 130.0,
+		"cooldown_sec": 1.05,
+		"noise_radius": 45.0,
+		"ammo_type": "ammo_50bmg",
+		"mag_size": 5,
+		"shop_price": 950,
+		"model_path": "res://assets/models/weapons/barrett_50cal.glb",
+	})
+
+
+func _add_weapon(d: Dictionary) -> void:
+	var w: WeaponDef = WeaponDef.new()
+	w.id = String(d.get("id", ""))
+	w.display_name_vi = String(d.get("display_name_vi", ""))
+	w.description_vi = String(d.get("description_vi", ""))
+	w.is_ranged = bool(d.get("is_ranged", false))
+	w.is_automatic = bool(d.get("is_automatic", false))
+	w.is_lethal = bool(d.get("is_lethal", false))
+	w.knockout_on_standing = bool(d.get("knockout_on_standing", false))
+	w.lethal_on_knocked_out = bool(d.get("lethal_on_knocked_out", false))
+	w.headshot_oneshot = bool(d.get("headshot_oneshot", false))
+	w.oneshot_anywhere = bool(d.get("oneshot_anywhere", false))
+	w.headshot_multiplier = float(d.get("headshot_multiplier", 1.0))
+	w.standing_damage = float(d.get("standing_damage", 25.0))
+	w.knockout_duration = float(d.get("knockout_duration", 60.0))
+	w.hits_to_ko = int(d.get("hits_to_ko", 0))
+	w.hits_to_kill = int(d.get("hits_to_kill", 0))
+	w.door_hits_to_break = int(d.get("door_hits_to_break", 0))
+	w.can_pry_doors = bool(d.get("can_pry_doors", false))
+	w.wall_penetration_count = int(d.get("wall_penetration_count", 0))
+	w.range_m = float(d.get("range_m", 2.0))
+	w.cooldown_sec = float(d.get("cooldown_sec", 0.5))
+	w.noise_radius = float(d.get("noise_radius", 3.0))
+	w.ammo_type = String(d.get("ammo_type", ""))
+	w.mag_size = int(d.get("mag_size", 0))
+	w.has_durability = false
+	w.shop_price = int(d.get("shop_price", 0))
+	w.model_path = String(d.get("model_path", ""))
+	weapons[w.id] = w
+
+
+func _register_items() -> void:
+	items.clear()
+	# 1. Register weapon items (Shop items -> is_stolen_loot MUST be false!)
+	for w_key: Variant in weapons.keys():
+		var w_id: String = String(w_key)
+		var w: WeaponDef = weapons[w_id] as WeaponDef
+		_add_item({
+			"id": w.id,
+			"display_name_vi": w.display_name_vi,
+			"description_vi": w.description_vi,
+			"category": "weapon",
+			"weight_class": ItemDef.WeightClass.LIGHT_SLOT,
+			"base_value": 0,
+			"shop_price": w.shop_price,
+			"can_buy_in_shop": w.id != "fists",
+			"shop_stack_amount": 1,
+			"is_stolen_loot": false,
+			"is_heavy_two_hand": false,
+			"occupies_hotbar": w.id != "fists",
+			"required_hacker_lv": 0,
+			"special_clue_tag": "",
+			"weapon_id": w.id,
+			"mass_kg": 2.5,
+			"drop_noise_radius": 4.0,
+			"model_path": w.model_path,
+		})
+
+	# 2. Consumables (Shop items -> is_stolen_loot = false)
+	_add_item({
+		"id": "medkit",
+		"display_name_vi": "Bộ Sơ Cứu (Medkit)",
+		"description_vi": "Tự băng bó khi đang bò lết hoặc cứu đồng đội đứng dậy chiến đấu tiếp.",
+		"category": "consumable",
+		"weight_class": ItemDef.WeightClass.LIGHT_SLOT,
+		"base_value": 0,
+		"shop_price": 65,
+		"can_buy_in_shop": true,
+		"shop_stack_amount": 1,
+		"is_stolen_loot": false,
+		"is_heavy_two_hand": false,
+		"occupies_hotbar": true,
+		"mass_kg": 1.2,
+		"drop_noise_radius": 2.5,
+		"model_path": "res://assets/models/tools/medkit.glb",
+	})
+	_add_item({
+		"id": "lockpick",
+		"display_name_vi": "Kẹp Cạy Khóa (Lockpick)",
+		"description_vi": "Vật phẩm tiêu hao ở ô phụ trợ dùng cạy cửa khóa & buồng giam.",
+		"category": "consumable",
+		"weight_class": ItemDef.WeightClass.UTILITY_CONSUMABLE,
+		"base_value": 0,
+		"shop_price": 20,
+		"can_buy_in_shop": true,
+		"shop_stack_amount": 1,
+		"is_stolen_loot": false,
+		"is_heavy_two_hand": false,
+		"occupies_hotbar": false,
+		"mass_kg": 0.3,
+		"drop_noise_radius": 1.5,
+		"model_path": "res://assets/models/tools/lockpick.glb",
+	})
+	_add_item({
+		"id": "ziptie",
+		"display_name_vi": "Dây Rút Nhựa (Zip-tie)",
+		"description_vi": "Vật phẩm tiêu hao ở ô phụ trợ dùng trói cố định NPC đang bất tỉnh.",
+		"category": "consumable",
+		"weight_class": ItemDef.WeightClass.UTILITY_CONSUMABLE,
+		"base_value": 0,
+		"shop_price": 25,
+		"can_buy_in_shop": true,
+		"shop_stack_amount": 1,
+		"is_stolen_loot": false,
+		"is_heavy_two_hand": false,
+		"occupies_hotbar": false,
+		"mass_kg": 0.3,
+		"drop_noise_radius": 1.5,
+		"model_path": "res://assets/models/tools/ziptie.glb",
+	})
+	_add_item({
+		"id": "ammo_pistol",
+		"display_name_vi": "Hộp Đạn Súng Lục (x12)",
+		"description_vi": "Đạn tiêu hao cho Súng Lục Giảm Thanh.",
+		"category": "consumable",
+		"weight_class": ItemDef.WeightClass.UTILITY_CONSUMABLE,
+		"base_value": 0,
+		"shop_price": 35,
+		"can_buy_in_shop": true,
+		"shop_stack_amount": 12,
+		"is_stolen_loot": false,
+		"is_heavy_two_hand": false,
+		"occupies_hotbar": false,
+		"mass_kg": 0.8,
+		"drop_noise_radius": 2.0,
+		"model_path": "res://assets/models/weapons/silenced_pistol.glb",
+	})
+	_add_item({
+		"id": "ammo_rifle",
+		"display_name_vi": "Băng Đạn Trường AK (x30)",
+		"description_vi": "Đạn tiêu hao cho Súng Trường AK-47.",
+		"category": "consumable",
+		"weight_class": ItemDef.WeightClass.UTILITY_CONSUMABLE,
+		"base_value": 0,
+		"shop_price": 60,
+		"can_buy_in_shop": true,
+		"shop_stack_amount": 30,
+		"is_stolen_loot": false,
+		"is_heavy_two_hand": false,
+		"occupies_hotbar": false,
+		"mass_kg": 1.2,
+		"drop_noise_radius": 2.5,
+		"model_path": "res://assets/models/weapons/ak47.glb",
+	})
+	_add_item({
+		"id": "ammo_50bmg",
+		"display_name_vi": "Đạn Xuyên Phá .50 BMG (x5)",
+		"description_vi": "Đạn cỡ lớn đục xuyên tường cho Barrett .50 Cal.",
+		"category": "consumable",
+		"weight_class": ItemDef.WeightClass.UTILITY_CONSUMABLE,
+		"base_value": 0,
+		"shop_price": 90,
+		"can_buy_in_shop": true,
+		"shop_stack_amount": 5,
+		"is_stolen_loot": false,
+		"is_heavy_two_hand": false,
+		"occupies_hotbar": false,
+		"mass_kg": 1.5,
+		"drop_noise_radius": 2.8,
+		"model_path": "res://assets/models/weapons/barrett_50cal.glb",
+	})
+
+	# 3. Permanent Utility (is_stolen_loot = false)
+	_add_item({
+		"id": "glass_cutter",
+		"display_name_vi": "Dao Cắt Kính Vĩnh Viễn",
+		"description_vi": "Mua 1 lần dùng mãi ở ô phụ trợ để cắt cửa kính không gây tiếng động.",
+		"category": "utility",
+		"weight_class": ItemDef.WeightClass.UTILITY_PERMANENT,
+		"base_value": 0,
+		"shop_price": 150,
+		"can_buy_in_shop": true,
+		"shop_stack_amount": 1,
+		"is_stolen_loot": false,
+		"is_heavy_two_hand": false,
+		"occupies_hotbar": false,
+		"mass_kg": 0.6,
+		"drop_noise_radius": 2.0,
+		"model_path": "res://assets/models/tools/glass_cutter.glb",
+	})
+
+	# 4. Hotbar Gear (is_stolen_loot = false)
+	_add_item({
+		"id": "walkie_talkie",
+		"display_name_vi": "Bộ Đàm (Walkie-Talkie)",
+		"description_vi": "Bấm giữ [T] để liên lạc giọng nói xuyên bản đồ với đồng đội có bộ đàm.",
+		"category": "gear",
+		"weight_class": ItemDef.WeightClass.LIGHT_SLOT,
+		"base_value": 0,
+		"shop_price": 80,
+		"can_buy_in_shop": true,
+		"shop_stack_amount": 1,
+		"is_stolen_loot": false,
+		"is_heavy_two_hand": false,
+		"occupies_hotbar": true,
+		"mass_kg": 0.9,
+		"drop_noise_radius": 2.5,
+		"model_path": "res://assets/models/tools/walkie_talkie.glb",
+	})
+	_add_item({
+		"id": "hacker_deck",
+		"display_name_vi": "Máy Tính Công Nghệ Cao (Hacker Deck)",
+		"description_vi": "Yêu cầu Hacker Cấp 1: Tắt Camera, rút Thẻ NH, Ping đỏ 5s; Cấp 2: Hack Ví Crypto & Báo động giả.",
+		"category": "gear",
+		"weight_class": ItemDef.WeightClass.LIGHT_SLOT,
+		"base_value": 0,
+		"shop_price": 280,
+		"can_buy_in_shop": true,
+		"shop_stack_amount": 1,
+		"is_stolen_loot": false,
+		"is_heavy_two_hand": false,
+		"occupies_hotbar": true,
+		"required_hacker_lv": 1,
+		"mass_kg": 1.8,
+		"drop_noise_radius": 3.5,
+		"model_path": "res://assets/models/tools/hacker_deck.glb",
+	})
+
+	# 5. Stolen Light Loot (is_stolen_loot = true)
+	_add_item({
+		"id": "gold_ring",
+		"display_name_vi": "Nhẫn Vàng Kim Cương",
+		"description_vi": "Đồ trang sức nhẹ dễ bỏ túi Hotbar.",
+		"category": "loot_light",
+		"weight_class": ItemDef.WeightClass.LIGHT_SLOT,
+		"base_value": 60,
+		"is_stolen_loot": true,
+		"occupies_hotbar": true,
+		"mass_kg": 0.4,
+		"drop_noise_radius": 2.0,
+		"model_path": "res://assets/models/loot/gold_ring.glb",
+	})
+	_add_item({
+		"id": "gold_watch",
+		"display_name_vi": "Đồng Hồ Vàng Thuỵ Sĩ",
+		"description_vi": "Đồng hồ mạ vàng lấp lánh giá trị khá.",
+		"category": "loot_light",
+		"weight_class": ItemDef.WeightClass.LIGHT_SLOT,
+		"base_value": 95,
+		"is_stolen_loot": true,
+		"occupies_hotbar": true,
+		"mass_kg": 0.5,
+		"drop_noise_radius": 2.2,
+		"model_path": "res://assets/models/loot/gold_watch.glb",
+	})
+	_add_item({
+		"id": "bank_card",
+		"display_name_vi": "Thẻ Ngân Hàng Hạng Đen",
+		"description_vi": "Bán ở căn cứ hoặc dùng Máy Tính Hacker (Cấp 1) quẹt rút tiền nóng ngay.",
+		"category": "loot_light",
+		"weight_class": ItemDef.WeightClass.LIGHT_SLOT,
+		"base_value": 130,
+		"is_stolen_loot": true,
+		"occupies_hotbar": true,
+		"required_hacker_lv": 1,
+		"mass_kg": 0.3,
+		"drop_noise_radius": 1.8,
+		"model_path": "res://assets/models/loot/bank_card.glb",
+	})
+	_add_item({
+		"id": "crypto_wallet",
+		"display_name_vi": "Ví Lạnh Crypto",
+		"description_vi": "Chứa tài sản số lớn; dùng Máy Tính Hacker (Cấp 2) giải mã thưởng cực đậm.",
+		"category": "loot_light",
+		"weight_class": ItemDef.WeightClass.LIGHT_SLOT,
+		"base_value": 320,
+		"is_stolen_loot": true,
+		"occupies_hotbar": true,
+		"required_hacker_lv": 2,
+		"mass_kg": 0.6,
+		"drop_noise_radius": 2.4,
+		"model_path": "res://assets/models/loot/crypto_wallet.glb",
+	})
+	_add_item({
+		"id": "secret_dossier_1",
+		"display_name_vi": "Hồ Sơ Mật #1 (Sơ Đồ Đường Hầm)",
+		"description_vi": "Manh mối 1/3 để mở khóa Kho Bạc Ngầm Bí Mật.",
+		"category": "clue",
+		"weight_class": ItemDef.WeightClass.LIGHT_SLOT,
+		"base_value": 200,
+		"is_stolen_loot": true,
+		"occupies_hotbar": true,
+		"special_clue_tag": "secret_dossier_1",
+		"mass_kg": 0.8,
+		"drop_noise_radius": 2.0,
+		"model_path": "res://assets/models/loot/secret_dossier.glb",
+	})
+	_add_item({
+		"id": "secret_dossier_2",
+		"display_name_vi": "Hồ Sơ Mật #2 (Mã Khóa Vòm Thép)",
+		"description_vi": "Manh mối 2/3 để mở khóa Kho Bạc Ngầm Bí Mật.",
+		"category": "clue",
+		"weight_class": ItemDef.WeightClass.LIGHT_SLOT,
+		"base_value": 200,
+		"is_stolen_loot": true,
+		"occupies_hotbar": true,
+		"special_clue_tag": "secret_dossier_2",
+		"mass_kg": 0.8,
+		"drop_noise_radius": 2.0,
+		"model_path": "res://assets/models/loot/secret_dossier.glb",
+	})
+	_add_item({
+		"id": "secret_dossier_3",
+		"display_name_vi": "Hồ Sơ Mật #3 (Danh Sách Lịch Trực)",
+		"description_vi": "Manh mối 3/3 để mở khóa Kho Bạc Ngầm Bí Mật.",
+		"category": "clue",
+		"weight_class": ItemDef.WeightClass.LIGHT_SLOT,
+		"base_value": 200,
+		"is_stolen_loot": true,
+		"occupies_hotbar": true,
+		"special_clue_tag": "secret_dossier_3",
+		"mass_kg": 0.8,
+		"drop_noise_radius": 2.0,
+		"model_path": "res://assets/models/loot/secret_dossier.glb",
+	})
+
+	# 6. Heavy 2-Hand Stolen Loot (is_stolen_loot = true, requires heavy_lift_lv >= 1)
+	_add_item({
+		"id": "flat_tv",
+		"display_name_vi": "TV Màn Hình Phẳng 65 Inch",
+		"description_vi": "Vật nặng bê 2 tay (cần Khuân Nặng Cấp 1), đánh rơi nổ tiếng rất lớn.",
+		"category": "loot_heavy",
+		"weight_class": ItemDef.WeightClass.HEAVY_TWO_HAND,
+		"base_value": 220,
+		"is_stolen_loot": true,
+		"is_heavy_two_hand": true,
+		"occupies_hotbar": false,
+		"mass_kg": 18.0,
+		"drop_noise_radius": 13.0,
+		"model_path": "res://assets/models/loot/flat_tv.glb",
+	})
+	_add_item({
+		"id": "microwave",
+		"display_name_vi": "Lò Vi Sóng Cao Cấp",
+		"description_vi": "Vật nặng 2 tay cồng kềnh trong bếp nhà dân & biệt thự.",
+		"category": "loot_heavy",
+		"weight_class": ItemDef.WeightClass.HEAVY_TWO_HAND,
+		"base_value": 160,
+		"is_stolen_loot": true,
+		"is_heavy_two_hand": true,
+		"occupies_hotbar": false,
+		"mass_kg": 16.0,
+		"drop_noise_radius": 11.5,
+		"model_path": "res://assets/models/loot/microwave.glb",
+	})
+	_add_item({
+		"id": "heavy_safe",
+		"display_name_vi": "Két Sắt Nguyên Khối",
+		"description_vi": "Vật siêu nặng giá trị cao trong Nhà Giàu (cần Khuân Nặng Cấp 1).",
+		"category": "loot_heavy",
+		"weight_class": ItemDef.WeightClass.HEAVY_TWO_HAND,
+		"base_value": 480,
+		"is_stolen_loot": true,
+		"is_heavy_two_hand": true,
+		"occupies_hotbar": false,
+		"mass_kg": 55.0,
+		"drop_noise_radius": 18.0,
+		"model_path": "res://assets/models/loot/heavy_safe.glb",
+	})
+	_add_item({
+		"id": "gold_statue",
+		"display_name_vi": "Tượng Vàng Ròng Nghệ Thuật",
+		"description_vi": "Chiến lợi phẩm 2 tay đắt giá bậc nhất của giới thượng lưu.",
+		"category": "loot_heavy",
+		"weight_class": ItemDef.WeightClass.HEAVY_TWO_HAND,
+		"base_value": 600,
+		"is_stolen_loot": true,
+		"is_heavy_two_hand": true,
+		"occupies_hotbar": false,
+		"mass_kg": 38.0,
+		"drop_noise_radius": 15.0,
+		"model_path": "res://assets/models/loot/gold_statue.glb",
+	})
+
+
+func _add_item(d: Dictionary) -> void:
+	var item: ItemDef = ItemDef.new()
+	item.id = String(d.get("id", ""))
+	item.display_name_vi = String(d.get("display_name_vi", ""))
+	item.description_vi = String(d.get("description_vi", ""))
+	item.category = String(d.get("category", "loot_light"))
+	item.weight_class = int(d.get("weight_class", ItemDef.WeightClass.LIGHT_SLOT))
+	item.base_value = int(d.get("base_value", 0))
+	item.shop_price = int(d.get("shop_price", 0))
+	item.can_buy_in_shop = bool(d.get("can_buy_in_shop", false))
+	item.shop_stack_amount = int(d.get("shop_stack_amount", 1))
+	item.is_stolen_loot = bool(d.get("is_stolen_loot", false))
+	item.is_heavy_two_hand = bool(d.get("is_heavy_two_hand", item.weight_class == ItemDef.WeightClass.HEAVY_TWO_HAND))
+	item.occupies_hotbar = bool(d.get("occupies_hotbar", not item.is_heavy_two_hand and not item.is_utility_belt_item()))
+	item.required_hacker_lv = int(d.get("required_hacker_lv", 0))
+	item.special_clue_tag = String(d.get("special_clue_tag", ""))
+	item.weapon_id = String(d.get("weapon_id", ""))
+	item.mass_kg = float(d.get("mass_kg", 1.5))
+	item.drop_noise_radius = float(d.get("drop_noise_radius", 3.0))
+	item.model_path = String(d.get("model_path", ""))
+	items[item.id] = item
+
+
+func _register_maps() -> void:
+	maps.clear()
+	_add_map({
+		"id": "hideout",
+		"display_name_vi": "Căn Cứ Bí Mật (Hideout)",
+		"description_vi": "Nơi tập kết ban ngày: Khu Bán Đồ có Cần Gạt, Máy tính Shop, Bảng Skill và Gara Xe Tải.",
+		"scene_path": "res://maps/hideout/hideout_map.tscn",
+		"is_hideout": true,
+		"unlocked_by_default": true,
+		"quota_milestone_required": 0,
+		"unlock_cost": 0,
+		"required_clue_ids": PackedStringArray(),
+		"is_special_clue_map": false,
+		"difficulty_stars": 0,
+	})
+	_add_map({
+		"id": "suburb_01",
+		"display_name_vi": "Khu Ngoại Ô Nhỏ",
+		"description_vi": "Mở sẵn từ đầu: 3 nhà dân ngủ say, 2 Nhà Giàu có Gara xe & Bảo vệ, cuối phố có Đồn Cảnh Sát.",
+		"scene_path": "res://maps/suburb_01/suburb_01_map.tscn",
+		"is_hideout": false,
+		"unlocked_by_default": true,
+		"quota_milestone_required": 0,
+		"unlock_cost": 0,
+		"required_clue_ids": PackedStringArray(),
+		"is_special_clue_map": false,
+		"difficulty_stars": 1,
+	})
+	_add_map({
+		"id": "mansion_district",
+		"display_name_vi": "Khu Biệt Thự Cao Cấp",
+		"description_vi": "Yêu cầu vượt Mốc Quota 1 và góp 800$ để mở khóa. Nhiều xe sang, két sắt và Hồ Sơ Mật #2, #3.",
+		"scene_path": "res://maps/extra_maps/mansion_district_map.tscn",
+		"is_hideout": false,
+		"unlocked_by_default": false,
+		"quota_milestone_required": 1,
+		"unlock_cost": 800,
+		"required_clue_ids": PackedStringArray(),
+		"is_special_clue_map": false,
+		"difficulty_stars": 2,
+	})
+	_add_map({
+		"id": "secret_vault",
+		"display_name_vi": "Kho Bạc Ngầm Bí Mật",
+		"description_vi": "Map Đặc Biệt: Chỉ mở khóa khi thu thập đủ trọn bộ 3 Hồ Sơ Mật (#1, #2, #3)!",
+		"scene_path": "res://maps/extra_maps/secret_vault_map.tscn",
+		"is_hideout": false,
+		"unlocked_by_default": false,
+		"quota_milestone_required": 0,
+		"unlock_cost": 0,
+		"required_clue_ids": PackedStringArray(["secret_dossier_1", "secret_dossier_2", "secret_dossier_3"]),
+		"is_special_clue_map": true,
+		"difficulty_stars": 3,
+	})
+
+
+func _add_map(d: Dictionary) -> void:
+	var m: MapDef = MapDef.new()
+	m.id = String(d.get("id", ""))
+	m.display_name_vi = String(d.get("display_name_vi", ""))
+	m.description_vi = String(d.get("description_vi", ""))
+	m.scene_path = String(d.get("scene_path", ""))
+	m.is_hideout = bool(d.get("is_hideout", false))
+	m.unlocked_by_default = bool(d.get("unlocked_by_default", false))
+	m.quota_milestone_required = int(d.get("quota_milestone_required", 0))
+	m.unlock_cost = int(d.get("unlock_cost", 0))
+	m.required_clue_ids = d.get("required_clue_ids", PackedStringArray()) as PackedStringArray
+	m.is_special_clue_map = bool(d.get("is_special_clue_map", m.required_clue_ids.size() > 0))
+	m.difficulty_stars = int(d.get("difficulty_stars", 1))
+	maps[m.id] = m
+
+
+func _register_skills_and_armor() -> void:
+	skills_meta = {
+		"heavy_lift_lv": {
+			"id": "heavy_lift_lv",
+			"display_name_vi": "Khuân Nặng",
+			"description_vi": "Cấp 1: Bê vật nặng 2 tay, bế xác NPC & đồng đội gục. Cấp 2: Chạy nước rút khi bê nặng.",
+			"max_level": 2,
+			"costs": [150, 320],
+		},
+		"stamina_lv": {
+			"id": "stamina_lv",
+			"display_name_vi": "Chạy Khỏe (Stamina)",
+			"description_vi": "+25% Stamina mỗi cấp (tối đa +100% ở Cấp 4).",
+			"max_level": 4,
+			"costs": [80, 140, 220, 320],
+		},
+		"move_speed_lv": {
+			"id": "move_speed_lv",
+			"display_name_vi": "Tốc Độ Di Chuyển",
+			"description_vi": "+12.5% tốc độ di chuyển mỗi cấp (tối đa +50% ở Cấp 4).",
+			"max_level": 4,
+			"costs": [100, 170, 260, 380],
+		},
+		"lockpick_lv": {
+			"id": "lockpick_lv",
+			"display_name_vi": "Bẻ Khóa Điêu Luyện",
+			"description_vi": "Cấp 1: Bẻ khóa nhanh hơn +50%. Cấp 2: Bẻ khóa êm tuyệt đối (0 tiếng ồn).",
+			"max_level": 2,
+			"costs": [120, 260],
+		},
+		"hotbar_slots_lv": {
+			"id": "hotbar_slots_lv",
+			"display_name_vi": "Mở Rộng Túi Đồ",
+			"description_vi": "+1 ô Hotbar mỗi cấp (từ 5 ô gốc lên tối đa 10 ô).",
+			"max_level": 5,
+			"costs": [90, 150, 220, 300, 400],
+		},
+		"cut_bonus_lv": {
+			"id": "cut_bonus_lv",
+			"display_name_vi": "Đàm Phán Hoa Hồng",
+			"description_vi": "Tăng % hoa hồng Ví riêng từ 20% gốc thêm +5%/cấp (trần tối đa 40% ở Cấp 4).",
+			"max_level": 4,
+			"costs": [120, 200, 300, 450],
+		},
+		"car_theft_lv": {
+			"id": "car_theft_lv",
+			"display_name_vi": "Trộm Xe Hơi",
+			"description_vi": "Cho phép nối điện nổ máy xe hơi nhà giàu đem bán tại Điểm Thu Mua Xe.",
+			"max_level": 1,
+			"costs": [240],
+		},
+		"hacker_lv": {
+			"id": "hacker_lv",
+			"display_name_vi": "Chuyên Gia Hacker",
+			"description_vi": "Cấp 1: Mở mua Máy Tính Hacker (tắt Camera, rút Thẻ NH, Ping 5s). Cấp 2: Hack Crypto & Báo động giả.",
+			"max_level": 2,
+			"costs": [200, 380],
+		},
+	}
+	armor_tiers_meta = {
+		0: {"tier": 0, "display_name_vi": "Không Mặc Giáp", "damage_reduction": 0.0, "shop_price": 0},
+		1: {"tier": 1, "display_name_vi": "Áo Giáp Nhẹ Cấp 1 (-15% ST)", "damage_reduction": 0.15, "shop_price": 140},
+		2: {"tier": 2, "display_name_vi": "Áo Giáp Kevlar Cấp 2 (-30% ST)", "damage_reduction": 0.30, "shop_price": 300},
+		3: {"tier": 3, "display_name_vi": "Áo Giáp Hạng Nặng Cấp 3 (-45% ST)", "damage_reduction": 0.45, "shop_price": 520},
+	}
+
+
+func get_item(item_id: String) -> ItemDef:
+	_ensure_initialized()
+	if items.has(item_id):
+		return items[item_id] as ItemDef
+	return null
+
+
+func get_weapon(weapon_id: String) -> WeaponDef:
+	_ensure_initialized()
+	if weapons.has(weapon_id):
+		return weapons[weapon_id] as WeaponDef
+	return null
+
+
+func get_map(map_id: String) -> MapDef:
+	_ensure_initialized()
+	if maps.has(map_id):
+		return maps[map_id] as MapDef
+	return null
+
+
+func has_item(item_id: String) -> bool:
+	_ensure_initialized()
+	return items.has(item_id)
+
+
+func has_weapon(weapon_id: String) -> bool:
+	_ensure_initialized()
+	return weapons.has(weapon_id)
+
+
+func has_map(map_id: String) -> bool:
+	_ensure_initialized()
+	return maps.has(map_id)
+
+
+func is_weapon(id: String) -> bool:
+	_ensure_initialized()
+	return weapons.has(id)
+
+
+func is_stolen_loot(item_id: String) -> bool:
+	var def: ItemDef = get_item(item_id)
+	if def == null:
+		return false
+	return def.is_stolen_loot
+
+
+func is_heavy_item(item_id: String) -> bool:
+	var def: ItemDef = get_item(item_id)
+	if def == null:
+		return false
+	return def.is_heavy()
+
+
+func get_shop_items() -> Array[ItemDef]:
+	_ensure_initialized()
+	var result: Array[ItemDef] = []
+	for k: Variant in items.keys():
+		var def: ItemDef = items[String(k)] as ItemDef
+		if def != null and def.can_buy_in_shop:
+			result.append(def)
+	return result
+
+
+func get_all_weapons() -> Array[WeaponDef]:
+	_ensure_initialized()
+	var result: Array[WeaponDef] = []
+	for k: Variant in weapons.keys():
+		var def: WeaponDef = weapons[String(k)] as WeaponDef
+		if def != null:
+			result.append(def)
+	return result
+
+
+func get_all_maps() -> Array[MapDef]:
+	_ensure_initialized()
+	var result: Array[MapDef] = []
+	for k: Variant in maps.keys():
+		var def: MapDef = maps[String(k)] as MapDef
+		if def != null:
+			result.append(def)
+	return result
+
+
+func get_heist_maps() -> Array[MapDef]:
+	_ensure_initialized()
+	var result: Array[MapDef] = []
+	for k: Variant in maps.keys():
+		var def: MapDef = maps[String(k)] as MapDef
+		if def != null and not def.is_hideout:
+			result.append(def)
+	return result
+
+
+func get_skill_ids() -> Array[String]:
+	_ensure_initialized()
+	var result: Array[String] = []
+	for k: Variant in skills_meta.keys():
+		result.append(String(k))
+	return result
+
+
+func get_skill_meta(skill_id: String) -> Dictionary:
+	_ensure_initialized()
+	if skills_meta.has(skill_id):
+		return skills_meta[skill_id] as Dictionary
+	return {}
+
+
+func get_skill_max_level(skill_id: String) -> int:
+	var meta: Dictionary = get_skill_meta(skill_id)
+	return int(meta.get("max_level", 0))
+
+
+func get_skill_upgrade_cost(skill_id: String, current_lv: int) -> int:
+	var meta: Dictionary = get_skill_meta(skill_id)
+	if meta.is_empty():
+		return -1
+	var costs: Array = meta.get("costs", []) as Array
+	if current_lv < 0 or current_lv >= costs.size():
+		return -1
+	return int(costs[current_lv])
+
+
+func get_armor_meta(tier: int) -> Dictionary:
+	_ensure_initialized()
+	var clamped: int = clampi(tier, 0, 3)
+	return armor_tiers_meta[clamped] as Dictionary
+
+
+func get_armor_price(tier: int) -> int:
+	var meta: Dictionary = get_armor_meta(tier)
+	return int(meta.get("shop_price", 0))
+
+
+func get_armor_damage_reduction(tier: int) -> float:
+	var meta: Dictionary = get_armor_meta(tier)
+	return float(meta.get("damage_reduction", 0.0))
