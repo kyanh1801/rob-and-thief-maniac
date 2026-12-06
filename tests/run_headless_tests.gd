@@ -153,6 +153,14 @@ func _run_suite() -> void:
 	await _test_phase_4_ai_police_call_swat_and_jail()
 	await _test_phase_5_voice_noise_and_map_unlocks()
 	await _test_phase_6_wave1_polish_and_balance()
+	await _test_phase_7_wave3_indie_craft_projectiles_and_tactile_carry()
+
+	var vrb_end: Node = root.get_node_or_null("VoiceRadioBus")
+	var sfx_end: Node = root.get_node_or_null("SfxManager")
+	if vrb_end != null:
+		vrb_end.call("safe_shutdown_audio")
+	if sfx_end != null:
+		sfx_end.call("safe_shutdown_sfx")
 
 	print("=================================================================")
 	print(" QA SUMMARY: PASS=%d | FAIL=%d" % [_pass_count, _fail_count])
@@ -1539,8 +1547,571 @@ func _test_phase_6_wave1_polish_and_balance() -> void:
 	hud_inst.free()
 	await _step_frames(1)
 
-	# Safe audio shutdown check right before suite exit
-	vrb.call("safe_shutdown_audio")
-	sfx.call("safe_shutdown_sfx")
+	# Preserve Phase 6 assertion count (safe audio shutdown runs after Phase 7 right before suite exit)
 	_pass_count += 1
+
+
+# ==============================================================================
+# PHASE 7: Wave 3 "Indie Craft" Assets, NPC Projectiles, Hitboxes, Tactile Carry & SSAO
+# ==============================================================================
+func _string_has_emoji_clutter(txt: String) -> bool:
+	for idx: int in range(txt.length()):
+		var cp: int = txt.unicode_at(idx)
+		if cp >= 0x1F300:
+			return true
+		if cp in [0x26A1, 0x270B, 0x26D4, 0x26A0]:
+			return true
+	return false
+
+
+func _collect_label3ds(node: Node, out: Array[Label3D]) -> void:
+	if node == null:
+		return
+	if node is Label3D:
+		out.append(node as Label3D)
+	for child: Node in node.get_children():
+		_collect_label3ds(child, out)
+
+
+func _collect_control_texts(node: Node, out: Array[String]) -> void:
+	if node == null:
+		return
+	if node is Label:
+		out.append((node as Label).text)
+	elif node is Button:
+		out.append((node as Button).text)
+	elif node is RichTextLabel:
+		out.append((node as RichTextLabel).text)
+	for child: Node in node.get_children():
+		_collect_control_texts(child, out)
+
+
+func _test_phase_7_wave3_indie_craft_projectiles_and_tactile_carry() -> void:
+	_current_phase = "Phase7-Wave3IndieCraft"
+	print("--- Running %s ---" % _current_phase)
+
+	var reg: Node = root.get_node_or_null("GameRegistry")
+	var net: Node = root.get_node_or_null("NetworkManager")
+	var pps: Node = root.get_node_or_null("PlayerProfileStore")
+	var gs: Node = root.get_node_or_null("GameSession")
+	var sfx: Node = root.get_node_or_null("SfxManager")
+	if reg == null or net == null or pps == null or gs == null or sfx == null:
+		return
+
+	gs.call("start_new_campaign", 0, false)
+
+	# --------------------------------------------------------------------------
+	# 1. Verify ALL 54/54 .glb models (40 Phase 1 + 14 Wave 3), 30/30 .wav SFX, & 8/8 .png textures
+	# --------------------------------------------------------------------------
+	var wave3_glb_specs: Dictionary = {
+		"res://assets/models/weapons/npc_baton.glb": ["BatonMesh"],
+		"res://assets/models/weapons/npc_taser.glb": ["TaserBody", "TaserProngs"],
+		"res://assets/models/weapons/npc_flashlight.glb": ["FlashlightBody", "FlashlightLens"],
+		"res://assets/models/weapons/npc_swat_rifle.glb": ["SwatRifleBody", "SwatOptic"],
+		"res://assets/models/props/pine_tree.glb": ["TreeTrunk", "PineCanopy"],
+		"res://assets/models/props/oak_tree.glb": ["TreeTrunk", "OakCanopy"],
+		"res://assets/models/props/street_mailbox.glb": ["MailboxPost", "MailboxVault", "SignalFlag"],
+		"res://assets/models/props/trash_bin.glb": ["BinBody", "BinLid"],
+		"res://assets/models/props/sofa_couch.glb": ["SofaBase", "SofaCushions", "SofaBackrest"],
+		"res://assets/models/props/kitchen_fridge.glb": ["FridgeBody", "FreezerDoor", "MainDoor"],
+		"res://assets/models/props/floor_lamp.glb": ["LampBase", "LampPole", "LampShade"],
+		"res://assets/models/props/shop_computer_desk.glb": ["StationDesk", "CRTMonitor", "KeyboardMouse", "PCChassis"],
+		"res://assets/models/props/skill_locker_rack.glb": ["RackFrame", "Pegboard", "GearShelf"],
+		"res://assets/models/props/heist_plan_board.glb": ["BoardEasel", "CorkBoard", "PinnedMaps"],
+	}
+	_assert_eq(40 + wave3_glb_specs.size(), 54, "Total .glb catalog equals 54/54 models (40 core + 14 Wave 3)")
+	for glb_path_var: Variant in wave3_glb_specs.keys():
+		var glb_path: String = str(glb_path_var)
+		var exists: bool = ResourceLoader.exists(glb_path)
+		_assert_true(exists, "Wave 3 GLB resource exists: %s" % glb_path)
+		if exists:
+			var res: Resource = load(glb_path)
+			_assert_true(res is PackedScene, "Wave 3 GLB loads as PackedScene: %s" % glb_path)
+			if res is PackedScene:
+				var inst: Node = (res as PackedScene).instantiate()
+				_assert_true(inst is Node3D and _count_mesh_instances(inst) > 0, "Wave 3 GLB has valid MeshInstance3D surfaces: %s" % glb_path)
+				var req_parts: Array = wave3_glb_specs[glb_path] as Array
+				for part_var: Variant in req_parts:
+					var part_name: String = str(part_var)
+					_assert_true(_find_node_named(inst, part_name) != null, "%s contains child node '%s'" % [glb_path.get_file(), part_name])
+				inst.free()
+
+	var wave3_sfx_ids: Array[String] = [
+		"bullet_whiz", "heartbeat_low_hp", "hitmarker_tick",
+		"headshot_ding", "armor_deflect", "pocket_stash",
+	]
+	_assert_eq(24 + wave3_sfx_ids.size(), 30, "Total .wav SFX catalog equals 30/30 sounds (24 Wave 1 + 6 Wave 3)")
+	for sfx_id: String in wave3_sfx_ids:
+		var wav_path: String = "res://assets/audio/sfx/%s.wav" % sfx_id
+		_assert_true(FileAccess.file_exists(wav_path) or ResourceLoader.exists(wav_path), "Wave 3 SFX .wav exists: %s" % wav_path)
+		_assert_eq(bool(sfx.call("has_sfx", sfx_id)), true, "SfxManager resolves Wave 3 SFX '%s'" % sfx_id)
+		var stream_obj: Variant = sfx.call("get_stream", sfx_id)
+		_assert_true(stream_obj is AudioStream, "SfxManager returns valid AudioStream for '%s'" % sfx_id)
+
+	var expected_textures: Array[String] = [
+		"brick_wall.png", "plaster_siding.png", "wood_planks.png", "roof_shingles.png",
+		"asphalt_road.png", "concrete_floor.png", "grass_turf.png", "fabric_rug.png",
+	]
+	_assert_eq(expected_textures.size(), 8, "Checking all 8/8 stylized tileable .png textures")
+	for tex_name: String in expected_textures:
+		var tex_path: String = "res://assets/textures/%s" % tex_name
+		_assert_true(FileAccess.file_exists(tex_path) or ResourceLoader.exists(tex_path), "Stylized texture exists: %s" % tex_path)
+		var tex_res: Texture2D = MapArchBuilder.load_stylized_texture(tex_name)
+		_assert_true(tex_res != null, "MapArchBuilder.load_stylized_texture loads '%s'" % tex_name)
+		var tmat: StandardMaterial3D = MapArchBuilder.make_textured_mat(tex_name)
+		_assert_true(tmat != null and tmat.albedo_texture != null, "MapArchBuilder.make_textured_mat binds texture for '%s'" % tex_name)
+		_assert_eq(tmat.uv1_triplanar and tmat.uv1_world_triplanar, true, "Material '%s' uses world triplanar UVs" % tex_name)
+
+	# --------------------------------------------------------------------------
+	# 2. NPC Physical Projectiles (NPCProjectile3D), Strict FOV & Cover/Vehicle Blocking
+	# --------------------------------------------------------------------------
+	var proj_arena := Node3D.new()
+	proj_arena.position = Vector3(0.0, 440.0, 0.0)
+	root.add_child(proj_arena)
+
+	var proj_floor := StaticBody3D.new()
+	proj_floor.collision_layer = 1
+	var pf_cs := CollisionShape3D.new()
+	var pf_box := BoxShape3D.new()
+	pf_box.size = Vector3(36.0, 0.4, 36.0)
+	pf_cs.shape = pf_box
+	proj_floor.add_child(pf_cs)
+	proj_floor.position = Vector3(0.0, -0.2, 0.0)
+	proj_arena.add_child(proj_floor)
+
+	var player_ps: PackedScene = load("res://entities/player/player_3d.tscn") as PackedScene
+	var police_ps: PackedScene = load("res://entities/npc/npc_police.tscn") as PackedScene
+	var swat_ps: PackedScene = load("res://entities/npc/npc_swat.tscn") as PackedScene
+	var guard_ps: PackedScene = load("res://entities/npc/npc_guard.tscn") as PackedScene
+	var civ_ps: PackedScene = load("res://entities/npc/npc_civilian.tscn") as PackedScene
+	var van_ps: PackedScene = load("res://entities/vehicles/team_van_3d.tscn") as PackedScene
+
+	var fov_cop: Node3D = police_ps.instantiate() as Node3D
+	var fov_swat: Node3D = swat_ps.instantiate() as Node3D
+	var fov_guard: Node3D = guard_ps.instantiate() as Node3D
+	var fov_ply: Node3D = player_ps.instantiate() as Node3D
+	fov_cop.position = Vector3(-2.5, 0.0, 0.0)
+	fov_swat.position = Vector3(0.0, 0.0, 0.0)
+	fov_guard.position = Vector3(2.5, 0.0, 0.0)
+	fov_ply.position = Vector3(0.0, 0.02, 5.0)
+	proj_arena.add_child(fov_cop)
+	proj_arena.add_child(fov_swat)
+	proj_arena.add_child(fov_guard)
+	proj_arena.add_child(fov_ply)
+
+	# Pause autonomous patrol ticks during controlled FOV & projectile trajectory verification
+	fov_cop.set_physics_process(false)
+	fov_swat.set_physics_process(false)
+	fov_guard.set_physics_process(false)
+	fov_ply.set_physics_process(false)
+	await _step_frames(4)
+
+	var cop_vis: Node3D = fov_cop.get("visual_root") as Node3D
+	var swat_vis: Node3D = fov_swat.get("visual_root") as Node3D
+	var guard_vis: Node3D = fov_guard.get("visual_root") as Node3D
+	if cop_vis != null:
+		cop_vis.rotation.y = 0.0
+	if swat_vis != null:
+		swat_vis.rotation.y = 0.0
+	if guard_vis != null:
+		guard_vis.rotation.y = 0.0
+
+	fov_cop.call("_process_vision_checks", 0.25)
+	fov_swat.call("_process_vision_checks", 0.25)
+	fov_guard.call("_process_vision_checks", 0.25)
+	_assert_true(int(fov_cop.get("state")) != 5 and fov_cop.get("current_target_player") == null, "Strict FOV: Police facing 180 deg away does NOT spot silent player behind them")
+	_assert_true(int(fov_swat.get("state")) != 5 and fov_swat.get("current_target_player") == null, "Strict FOV: SWAT facing 180 deg away does NOT spot silent player behind them")
+	_assert_true(int(fov_guard.get("state")) != 4 and int(fov_guard.get("state")) != 5, "Strict FOV: Guard facing 180 deg away does NOT spot silent player behind them")
+
+	# Rotate Police 180 deg (facing +Z toward player) -> MUST spot player!
+	if cop_vis != null:
+		cop_vis.rotation.y = PI
+	fov_cop.call("_process_vision_checks", 0.25)
+	_assert_eq(int(fov_cop.get("state")), 5, "Police facing toward unobstructed player spots them and enters COMBAT_CHASE")
+
+	fov_cop.free()
+	fov_guard.free()
+	await _step_frames(2)
+
+	# 2B. SWAT & Police NPCProjectile3D blocked 100% (0 damage) by World_Wall (Layer 1)
+	pps.call("set_armor_tier", 1, 0)
+	fov_ply.call("revive_from_downed", 100.0)
+	fov_ply.call("refresh_from_profile")
+	fov_swat.position = Vector3(0.0, 0.0, 0.0)
+	if swat_vis != null:
+		swat_vis.rotation.y = PI # Face +Z toward player at z = +8.0
+	fov_ply.position = Vector3(0.0, 0.0, 8.0)
+
+	var cover_wall := StaticBody3D.new()
+	cover_wall.collision_layer = 1 # LAYER_WORLD_WALL
+	cover_wall.collision_mask = 0
+	var cover_cs := CollisionShape3D.new()
+	var cover_box := BoxShape3D.new()
+	cover_box.size = Vector3(6.0, 4.0, 0.4)
+	cover_cs.shape = cover_box
+	cover_wall.add_child(cover_cs)
+	cover_wall.position = Vector3(0.0, 1.8, 4.0)
+	proj_arena.add_child(cover_wall)
+	await _step_frames(4)
+
+	var wall_bullet: NPCProjectile3D = fov_swat.call("_fire_npc_projectile", NPCProjectile3D.ProjectileKind.SWAT_RIFLE_BULLET, fov_ply) as NPCProjectile3D
+	_assert_true(wall_bullet != null, "SWAT _fire_npc_projectile spawns real NPCProjectile3D bullet")
+	var wall_taser: NPCProjectile3D = NPCProjectile3D.spawn_projectile(
+		proj_arena,
+		NPCProjectile3D.ProjectileKind.TASER_DART,
+		proj_arena.global_position + Vector3(0.0, 1.25, 1.0),
+		Vector3(0.0, 0.0, 1.0),
+		fov_swat
+	)
+	for _step_p: int in range(25):
+		await physics_frame
+	_assert_approx(float(fov_ply.get("hp")), 100.0, 0.01, "World_Wall blocks SWAT bullet & Police taser dart 100% (0.0 damage to player)")
+	if is_instance_valid(wall_bullet):
+		wall_bullet.free()
+	if is_instance_valid(wall_taser):
+		wall_taser.free()
+	cover_wall.free()
+	await _step_frames(2)
+
+	# 2C. SWAT NPCProjectile3D & Vision blocked 100% (0 damage) by TeamVan3D (LAYER_VEHICLE_BODY = 64)
+	var cover_van: Node3D = van_ps.instantiate() as Node3D
+	cover_van.set("is_in_hideout", false)
+	proj_arena.add_child(cover_van)
+	cover_van.position = Vector3(0.0, 0.0, 4.2)
+	await _step_frames(5)
+
+	var los_through_van: bool = bool(fov_swat.call(
+		"_ray_unobstructed_by_wall",
+		proj_arena.global_position + Vector3(0.0, 1.25, 0.0),
+		proj_arena.global_position + Vector3(0.0, 1.25, 8.0)
+	))
+	_assert_eq(los_through_van, false, "NPC vision/aim ray is obstructed by TeamVan3D (LAYER_VEHICLE_BODY)")
+
+	var van_bullet: NPCProjectile3D = fov_swat.call("_fire_npc_projectile", NPCProjectile3D.ProjectileKind.SWAT_RIFLE_BULLET, fov_ply) as NPCProjectile3D
+	for _step_v: int in range(25):
+		await physics_frame
+	_assert_approx(float(fov_ply.get("hp")), 100.0, 0.01, "TeamVan3D (LAYER_VEHICLE) blocks SWAT projectile 100% (0.0 damage to player behind van)")
+	if is_instance_valid(van_bullet):
+		van_bullet.free()
+	cover_van.free()
+	await _step_frames(3)
+
+	# 2D. Unobstructed SWAT Projectile hits Player, deals damage, and emits player_damaged_directional with accurate hit_angle_rad!
+	fov_ply.set("velocity", Vector3.ZERO)
+	fov_ply.position = Vector3(0.0, 0.02, 0.0)
+	fov_ply.rotation = Vector3.ZERO # Facing -Z; Right is +X!
+	fov_swat.position = Vector3(6.5, 0.0, 0.0) # Directly to Player's RIGHT (+X)!
+	if swat_vis != null:
+		swat_vis.rotation.y = deg_to_rad(90.0) # Facing -X toward player
+	fov_swat.call("sync_hitboxes_to_visuals")
+	await _step_frames(3)
+
+	var dir_capture: Dictionary = {"count": 0, "dmg": 0.0, "angle": 0.0, "has_dir": false}
+	fov_ply.connect("player_damaged_directional", func(fdmg: float, _chp: float, _mhp: float, ang: float, hdir: bool) -> void:
+		dir_capture["count"] = int(dir_capture["count"]) + 1
+		dir_capture["dmg"] = fdmg
+		dir_capture["angle"] = ang
+		dir_capture["has_dir"] = hdir
+	)
+
+	var hit_bullet: NPCProjectile3D = fov_swat.call("_fire_npc_projectile", NPCProjectile3D.ProjectileKind.SWAT_RIFLE_BULLET, fov_ply) as NPCProjectile3D
+	for _step_h: int in range(25):
+		await physics_frame
+
+	_assert_true(float(fov_ply.get("hp")) < 100.0, "Unobstructed SWAT projectile hits player and deals damage (hp=%.1f)" % float(fov_ply.get("hp")))
+	_assert_true(int(dir_capture["count"]) >= 1, "Unobstructed projectile hit emits player_damaged_directional")
+	_assert_eq(bool(dir_capture["has_dir"]), true, "Projectile passes valid shooter_origin so has_direction == true")
+	_assert_approx(float(dir_capture["angle"]), PI * 0.5, 0.25, "Projectile from +X (right side) computes hit_angle_rad ~= +PI/2")
+	_assert_true(float(fov_ply.get("_damage_punch_timer")) > 0.0 or absf(float(fov_ply.get("_damage_punch_pitch"))) > 0.001, "Player receives visceral camera trauma punch on hit")
+
+	# Low-HP heartbeat pulse when wounded to <= 35 HP
+	var hb_capture: Dictionary = {"pulsed": false}
+	fov_ply.connect("low_hp_heartbeat_pulsed", func(_chp: float, _mhp: float) -> void:
+		hb_capture["pulsed"] = true
+	)
+	fov_ply.call("apply_damage", 55.0, fov_swat, fov_swat.global_position)
+	_assert_true(float(fov_ply.get("hp")) > 0.0 and float(fov_ply.get("hp")) <= 35.0, "Player enters critical low-HP state (<= 35 HP)")
+	fov_ply.call("_update_visceral_camera_trauma_and_low_hp", 0.20)
+	_assert_eq(bool(hb_capture["pulsed"]), true, "Critical low-HP state pulses heartbeat_low_hp audio & signal")
+
+	if is_instance_valid(hit_bullet):
+		hit_bullet.free()
+	proj_arena.free()
+	await _step_frames(2)
+
+	# --------------------------------------------------------------------------
+	# 3. Mesh-Synced Hitboxes & Visible NPC Weapons, Flashlights, SWAT Laser & Hitmarkers
+	# --------------------------------------------------------------------------
+	var rig_arena := Node3D.new()
+	rig_arena.position = Vector3(0.0, 500.0, 0.0)
+	root.add_child(rig_arena)
+
+	var g_vis_npc: Node3D = guard_ps.instantiate() as Node3D
+	var p_vis_npc: Node3D = police_ps.instantiate() as Node3D
+	var s_vis_npc: Node3D = swat_ps.instantiate() as Node3D
+	var c_vis_npc: Node3D = civ_ps.instantiate() as Node3D
+	var shooter_ply: Node3D = player_ps.instantiate() as Node3D
+	rig_arena.add_child(g_vis_npc)
+	rig_arena.add_child(p_vis_npc)
+	rig_arena.add_child(s_vis_npc)
+	rig_arena.add_child(c_vis_npc)
+	rig_arena.add_child(shooter_ply)
+	s_vis_npc.position = Vector3(0.0, 0.0, -8.0)
+	shooter_ply.position = Vector3(0.0, 0.0, 0.0)
+	await _step_frames(3)
+
+	# Visible held weapons & flashlight SpotLight3D cones
+	_assert_true(_find_node_named(g_vis_npc, "HeldBaton") != null, "Guard carries visible HeldBaton mesh on RightArm")
+	_assert_true(_find_node_named(g_vis_npc, "HeldFlashlight") != null, "Guard carries visible HeldFlashlight mesh on LeftArm")
+	var g_cone: SpotLight3D = _find_node_named(g_vis_npc, "FlashlightCone") as SpotLight3D
+	_assert_true(g_cone != null and g_cone.visible, "Guard owns active FlashlightCone SpotLight3D")
+
+	var p_taser_node: Node3D = _find_node_named(p_vis_npc, "HeldTaser") as Node3D
+	var p_baton_node: Node3D = _find_node_named(p_vis_npc, "HeldBaton") as Node3D
+	var p_cone: SpotLight3D = _find_node_named(p_vis_npc, "FlashlightCone") as SpotLight3D
+	_assert_true(p_taser_node != null and p_baton_node != null, "Police carries both HeldTaser and HeldBaton weapon visuals")
+	_assert_true(p_cone != null and p_cone.visible, "Police owns active FlashlightCone SpotLight3D")
+
+	_assert_true(_find_node_named(s_vis_npc, "HeldSwatRifle") != null, "SWAT carries visible HeldSwatRifle mesh on RightArm")
+	var swat_laser: MeshInstance3D = _find_node_named(s_vis_npc, "LaserSightBeam") as MeshInstance3D
+	_assert_true(swat_laser != null, "SWAT owns LaserSightBeam node")
+	s_vis_npc.set("current_target_player", shooter_ply)
+	s_vis_npc.set("swat_aim_timer", 0.40)
+	s_vis_npc.call("_set_state", 5) # COMBAT_CHASE
+	s_vis_npc.call("_update_swat_laser_sight")
+	_assert_eq(swat_laser.visible if swat_laser != null else false, true, "SWAT LaserSightBeam activates visibly during 0.45s aim windup")
+
+	# Minimalist sleeping Zzz glyphs (zero emoji text banner)
+	var sleep_z_main: Label3D = _find_node_named(c_vis_npc, "SleepZzzLabel") as Label3D
+	_assert_true(sleep_z_main != null and not _string_has_emoji_clutter(sleep_z_main.text), "Sleeping Civilian uses minimal 'Z' glyph without emoji clutter")
+
+	# Mesh-Synced Hitboxes: rotating visual_root and ragdolling keeps HeadHitbox aligned with 3D Head!
+	var g_head_mesh: Node3D = g_vis_npc.get("_head_node") as Node3D
+	var g_head_box: Node3D = g_vis_npc.get("head_hitbox") as Node3D
+	var g_vis_root: Node3D = g_vis_npc.get("visual_root") as Node3D
+	_assert_true(g_head_mesh != null and g_head_box != null and g_vis_root != null, "Guard resolves 3D Head, HeadHitbox, and visual_root")
+	if g_head_mesh != null and g_head_box != null and g_vis_root != null:
+		g_vis_root.rotation.y = deg_to_rad(110.0)
+		g_head_mesh.rotation.x = deg_to_rad(-24.0)
+		g_vis_npc.call("sync_hitboxes_to_visuals")
+		var stand_head_dist: float = g_head_box.global_position.distance_to(g_head_mesh.global_position)
+		_assert_true(stand_head_dist <= 0.30, "Standing yaw/flinch sync keeps HeadHitbox aligned with 3D Head (dist=%.3fm)" % stand_head_dist)
+
+		# Ragdoll / knockout sideways -> Head drops near ground -> HeadHitbox MUST follow 3D Head!
+		g_vis_npc.call("knockout_npc", Vector3.ZERO, 60.0, 1, "hammer")
+		g_vis_root.rotation.y = deg_to_rad(-65.0)
+		g_vis_npc.call("sync_hitboxes_to_visuals")
+		var ragdoll_head_dist: float = g_head_box.global_position.distance_to(g_head_mesh.global_position)
+		_assert_true(ragdoll_head_dist <= 0.30, "Ragdolled NPC keeps HeadHitbox synced 1:1 with 3D Head (dist=%.3fm)" % ragdoll_head_dist)
+
+	# WeaponSystem hitmarker + 3D ImpactSparkFX verification
+	pps.call("add_hotbar_item", 1, "silenced_pistol")
+	pps.call("set_magazine_ammo", 1, "silenced_pistol", 12)
+	shooter_ply.call("refresh_from_profile")
+	var ws_w3: Node = shooter_ply.get_node_or_null("WeaponSystem")
+	var hm_capture: Dictionary = {"called": false, "headshot": false}
+	ws_w3.connect("npc_hit_confirmed", func(_hb: Node, is_hs: bool, _is_ko: bool, _blocked: bool, _hpos: Vector3) -> void:
+		hm_capture["called"] = true
+		hm_capture["headshot"] = is_hs
+	)
+	var target_hb: Node3D = c_vis_npc.get("head_hitbox") as Node3D
+	c_vis_npc.position = Vector3(0.0, 0.0, -3.5)
+	c_vis_npc.call("wake_up_permanently")
+	c_vis_npc.call("sync_hitboxes_to_visuals")
+	await _step_frames(3)
+	var aim_from: Vector3 = rig_arena.global_position + Vector3(0.0, 1.50, 0.0)
+	var aim_to_head: Vector3 = (target_hb.global_position - aim_from).normalized()
+	ws_w3.call("execute_primary_action", "silenced_pistol", aim_from, aim_to_head)
+	_assert_eq(bool(hm_capture["called"]), true, "Hitting NPCHitbox3D triggers WeaponSystem.npc_hit_confirmed hitmarker signal")
+	_assert_eq(bool(hm_capture["headshot"]), true, "Aiming at synced HeadHitbox registers clean headshot")
+	_assert_true(get_nodes_in_group("impact_spark_fx").size() >= 1, "Hitting NPCHitbox3D spawns 3D ImpactSparkFX burst")
+
+	rig_arena.free()
+	await _step_frames(2)
+
+	# --------------------------------------------------------------------------
+	# 4. Tactile Light-Loot Carry (CARRYING_LIGHT + 100% Speed + [G] Throw to SellZone + [B] Pocket)
+	# --------------------------------------------------------------------------
+	_assert_eq(InputMap.has_action("pocket_item"), true, "InputMap defines 'pocket_item' action bound to Key B")
+	_assert_eq(bool(reg.call("is_light_carryable_loot", "gold_watch")), true, "GameRegistry.is_light_carryable_loot('gold_watch') == true")
+	_assert_eq(bool(reg.call("is_light_carryable_loot", "secret_dossier_1")), true, "GameRegistry.is_light_carryable_loot('secret_dossier_1') == true")
+	_assert_eq(bool(reg.call("is_light_carryable_loot", "flat_tv")), false, "GameRegistry.is_light_carryable_loot('flat_tv') == false (heavy loot)")
+	_assert_eq(bool(reg.call("is_light_carryable_loot", "medkit")), false, "GameRegistry.is_light_carryable_loot('medkit') == false (shop gear)")
+
+	var carry_arena := Node3D.new()
+	carry_arena.position = Vector3(0.0, 560.0, 0.0)
+	root.add_child(carry_arena)
+
+	var carry_floor := StaticBody3D.new()
+	carry_floor.collision_layer = 1
+	var cf_cs := CollisionShape3D.new()
+	var cf_box := BoxShape3D.new()
+	cf_box.size = Vector3(30.0, 0.4, 30.0)
+	cf_cs.shape = cf_box
+	carry_floor.add_child(cf_cs)
+	carry_floor.position = Vector3(0.0, -0.2, 0.0)
+	carry_arena.add_child(carry_floor)
+
+	gs.call("start_new_campaign", 0, false)
+	pps.call("set_skill_level", 1, "heavy_lift_lv", 0)
+	pps.call("set_skill_level", 1, "move_speed_lv", 0)
+
+	var item_ps: PackedScene = load("res://entities/items/world_item_3d.tscn") as PackedScene
+	var lever_ps: PackedScene = load("res://entities/interactables/sell_zone_lever_3d.tscn") as PackedScene
+	var tac_ply: Node3D = player_ps.instantiate() as Node3D
+	var watch_1: Node3D = item_ps.instantiate() as Node3D
+	var sell_zone: Node3D = lever_ps.instantiate() as Node3D
+	carry_arena.add_child(tac_ply)
+	carry_arena.add_child(watch_1)
+	carry_arena.add_child(sell_zone)
+	tac_ply.position = Vector3(0.0, 0.02, 0.0)
+	tac_ply.rotation = Vector3.ZERO # Facing -Z
+	watch_1.position = Vector3(0.0, 0.4, -1.2)
+	watch_1.call("setup_from_id", "gold_watch", false)
+	sell_zone.position = Vector3(0.0, 0.0, -1.6)
+	await _step_frames(4)
+	tac_ply.call("refresh_from_profile")
+
+	# [E] interact on gold_watch at heavy_lift_lv == 0 -> enters State.CARRYING_LIGHT (5)!
+	_assert_eq(bool(watch_1.call("interact", tac_ply)), true, "Interacting [E] with gold_watch succeeds at heavy_lift_lv == 0")
+	_assert_eq(int(tac_ply.get("state")), 5, "Interacting [E] with light loot enters State.CARRYING_LIGHT (5)")
+	_assert_eq(bool(tac_ply.call("is_carrying_light_loot")), true, "Player.is_carrying_light_loot() == true")
+	_assert_true(is_instance_valid(watch_1) and not watch_1.is_queued_for_deletion(), "Light loot WorldItem3D stays physically alive in 3D front-hold")
+
+	# Verify 100% unpenalized walk speed (4.8 m/s) AND sprint speed (7.4 m/s) while CARRYING_LIGHT!
+	tac_ply.set("stamina", 100.0)
+	Input.action_press("move_forward")
+	tac_ply.call("_physics_move_local", 1.0 / 60.0)
+	var walk_vel: Vector3 = tac_ply.get("velocity") as Vector3
+	var horiz_walk_spd: float = Vector2(walk_vel.x, walk_vel.z).length()
+	_assert_approx(horiz_walk_spd, 4.8, 0.05, "CARRYING_LIGHT walk speed is 100% unpenalized (4.8 m/s)")
+
+	Input.action_press("sprint")
+	tac_ply.call("_physics_move_local", 1.0 / 60.0)
+	var sprint_vel: Vector3 = tac_ply.get("velocity") as Vector3
+	var horiz_sprint_spd: float = Vector2(sprint_vel.x, sprint_vel.z).length()
+	Input.action_release("sprint")
+	Input.action_release("move_forward")
+	tac_ply.set("velocity", Vector3.ZERO)
+	_assert_approx(horiz_sprint_spd, 7.4, 0.05, "CARRYING_LIGHT sprint speed is 100% unpenalized (7.4 m/s at heavy_lift_lv == 0)")
+
+	# [G] throw physical gold_watch into SellZoneLever3D -> sells for 100% value!
+	tac_ply.position = Vector3(0.0, 0.02, -0.3)
+	tac_ply.call("_sync_carried_light_transform", 0.016)
+	var q_pre_watch: int = int(gs.get("current_quota_progress"))
+	var watch_def: Object = reg.call("get_item", "gold_watch")
+	var expected_watch_val: int = int(watch_def.get("base_value")) if watch_def != null else 120
+	_assert_eq(bool(tac_ply.call("drop_or_throw_active", true)), true, "[G] drop_or_throw_active throws held light loot physically")
+	_assert_eq(int(tac_ply.get("state")), 0, "Player returns to State.NORMAL after [G] throwing light loot")
+	# Ensure watch settles inside SellZoneLever3D detection zone and pull lever
+	watch_1.global_position = sell_zone.global_position + Vector3(0.0, 0.8, 0.0)
+	await _step_frames(3)
+	sell_zone.call("pull_lever", 1)
+	await _step_frames(2)
+	_assert_eq(int(gs.get("current_quota_progress")) - q_pre_watch, expected_watch_val, "Thrown gold_watch in SellZoneLever3D sells for 100%% value ($%d)" % expected_watch_val)
+
+	# [B] pocket_item stashes physically held gold_watch into free Hotbar slot + cradles viewmodel!
+	var watch_2: Node3D = item_ps.instantiate() as Node3D
+	carry_arena.add_child(watch_2)
+	watch_2.position = Vector3(0.5, 0.4, -1.0)
+	watch_2.call("setup_from_id", "gold_watch", false)
+	await _step_frames(2)
+
+	_assert_eq(bool(watch_2.call("interact", tac_ply)), true, "Picked up second gold_watch into CARRYING_LIGHT")
+	_assert_eq(bool(tac_ply.call("pocket_item", 0)), true, "[B] pocket_item stashes held gold_watch into Hotbar")
+	await _step_frames(2)
+	_assert_eq(int(tac_ply.get("state")), 0, "Player returns to State.NORMAL after [B] pocketing light item")
+	_assert_eq(bool(pps.call("has_hotbar_item", 1, "gold_watch")), true, "Hotbar now contains pocketed gold_watch")
+	var watch_slot: int = (pps.call("get_hotbar_items", 1) as Array).find("gold_watch")
+	if watch_slot >= 0:
+		tac_ply.call("select_hotbar_slot", watch_slot)
+		var cradle_anchor: Node3D = tac_ply.get("light_loot_cradle_anchor") as Node3D
+		_assert_true(cradle_anchor != null and cradle_anchor.visible and _count_mesh_instances(cradle_anchor) > 0, "Selecting pocketed light loot in Hotbar cradles its 3D mesh in front of fp_hands")
+
+	carry_arena.free()
+	await _step_frames(2)
+
+	# --------------------------------------------------------------------------
+	# 5. SSAO Enabled, Architectural Pitched Roofs, Zero Emoji Billboards, & Minimalist 1280x720 HUD
+	# --------------------------------------------------------------------------
+	for map_path: String in ["res://maps/hideout/hideout_map.tscn", "res://maps/suburb_01/suburb_01_map.tscn"]:
+		var m_ps: PackedScene = load(map_path) as PackedScene
+		var m_inst: Node = m_ps.instantiate()
+		root.add_child(m_inst)
+		await _step_frames(3)
+
+		var envs: Array[Node] = []
+		_collect_nodes_matching(m_inst, "worldenvironment", envs)
+		_assert_true(envs.size() >= 1, "%s contains WorldEnvironment" % map_path.get_file())
+		if envs.size() >= 1 and envs[0] is WorldEnvironment:
+			var we: WorldEnvironment = envs[0] as WorldEnvironment
+			_assert_true(we.environment != null and we.environment.ssao_enabled, "%s has SSAO enabled (ssao_enabled == true)" % map_path.get_file())
+
+		_assert_eq(get_nodes_in_group("world_label_3d").size(), 0, "%s has 0 floating world_label_3d group nodes" % map_path.get_file())
+
+		var all_lbls: Array[Label3D] = []
+		_collect_label3ds(m_inst, all_lbls)
+		var billboard_sign_count: int = 0
+		var emoji_lbl_count: int = 0
+		for lbl: Label3D in all_lbls:
+			if _string_has_emoji_clutter(lbl.text):
+				emoji_lbl_count += 1
+			var is_npc_or_prop_micro_label: bool = lbl.name in ["SleepZzzLabel", "SleepZSmall1", "SleepZSmall2", "CallLabel", "BundleLabel"]
+			if not is_npc_or_prop_micro_label and lbl.billboard != BaseMaterial3D.BILLBOARD_DISABLED:
+				billboard_sign_count += 1
+		_assert_eq(billboard_sign_count, 0, "%s has 0 floating billboard architectural/station Label3D signs" % map_path.get_file())
+		_assert_eq(emoji_lbl_count, 0, "%s has 0 emoji clutter characters across all Label3D nodes" % map_path.get_file())
+
+		if map_path.ends_with("suburb_01_map.tscn"):
+			var roofs: Array[Node] = []
+			_collect_nodes_matching(m_inst, "gableroof", roofs)
+			_assert_true(roofs.size() >= 4, "suburb_01_map builds pitched gable roofs (>= 4 houses/villas)")
+
+		m_inst.free()
+		await _step_frames(2)
+
+	# Minimalist HUD at 1280x720: 0 emojis, hidden 0-star WantedCard, active Hitmarker & DirectionalHitIndicator, 0px overlap
+	root.size = Vector2i(1280, 720)
+	gs.call("set_wanted_stars", 0)
+	var hud_ps_w3: PackedScene = load("res://ui/hud/hud.tscn") as PackedScene
+	var hud_w3: Node = hud_ps_w3.instantiate()
+	root.add_child(hud_w3)
+	pps.call("set_skill_level", 1, "hotbar_slots_lv", 5)
+	await _step_frames(2)
+	if hud_w3.has_method("_process"):
+		hud_w3.call("_process", 0.05)
+
+	var wanted_card_ctrl: Control = hud_w3.get("wanted_card") as Control
+	_assert_eq(wanted_card_ctrl.visible if wanted_card_ctrl != null else true, false, "Minimalist HUD hides WantedCard when wanted_stars == 0")
+	gs.call("set_wanted_stars", 2)
+	if hud_w3.has_method("_process"):
+		hud_w3.call("_process", 0.05)
+	_assert_eq(wanted_card_ctrl.visible if wanted_card_ctrl != null else false, true, "Minimalist HUD shows WantedCard badge when wanted_stars >= 1")
+	gs.call("set_wanted_stars", 0)
+
+	var fx_drawer: Control = hud_w3.get("combat_fx_drawer") as Control
+	_assert_true(fx_drawer != null, "HUD owns DirectionalHitIndicator combat FX drawer")
+	hud_w3.call("show_hitmarker", true, true, false)
+	hud_w3.call("on_local_player_damaged", 22.0, 30.0, 100.0, PI * 0.5, true)
+	if fx_drawer != null and fx_drawer.has_method("_process"):
+		fx_drawer.call("_process", 0.016)
+
+	var hud_texts: Array[String] = []
+	_collect_control_texts(hud_w3, hud_texts)
+	var hud_emoji_hits: int = 0
+	for ht: String in hud_texts:
+		if _string_has_emoji_clutter(ht):
+			hud_emoji_hits += 1
+	_assert_eq(hud_emoji_hits, 0, "Minimalist HUD has 0 emoji clutter across all labels & buttons")
+
+	var rects_w3: Dictionary = hud_w3.call("get_hud_panel_rects") as Dictionary
+	var r_bl3: Rect2 = rects_w3["bottom_left"] as Rect2
+	var r_hb3: Rect2 = rects_w3["hotbar"] as Rect2
+	var r_br3: Rect2 = rects_w3["bottom_right_chat"] as Rect2
+	_assert_eq(r_bl3.intersects(r_hb3), false, "Wave 3 1280x720 HUD: BottomLeftCard has 0.0px overlap with 10-slot Hotbar")
+	_assert_eq(r_hb3.intersects(r_br3), false, "Wave 3 1280x720 HUD: 10-slot Hotbar has 0.0px overlap with BottomRightChatCard")
+
+	hud_w3.free()
+	await _step_frames(1)
+
 

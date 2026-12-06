@@ -1,9 +1,10 @@
 class_name HideoutController
 extends Node3D
 
-## Daytime Hideout Map Controller (Map 0).
-## Completely separate daytime indoor/garage facility with TeamVan3D, SellZoneLever3D,
-## spaced Shop/Skill/Map Terminals (0 label overlap), and live Co-op multi-player spawning.
+## Daytime Hideout Warehouse Controller (Map 0).
+## Wave 3 "Indie Craft" Overhaul: brick walls with concrete pilasters, steel roof trusses,
+## warm hanging industrial SpotLight3D pools, diegetic `.glb` station models, pallets/crates,
+## triplanar concrete/wood/rug textures, SSAO + soft shadows, and ZERO floating billboards!
 
 const SPAWN_POSITIONS: Array[Vector3] = [
 	Vector3(-2.0, 0.2, 5.5),
@@ -96,69 +97,95 @@ func _build_hideout_architecture() -> void:
 	arch_root.name = "HideoutArchitecture"
 	add_child(arch_root)
 
-	var floor_mat: StandardMaterial3D = MapArchBuilder.make_flat_mat(Color(0.24, 0.26, 0.30), 0.90, 0.04)
-	var wall_mat: StandardMaterial3D = MapArchBuilder.make_flat_mat(Color(0.44, 0.33, 0.27), 0.90, 0.02)
-	var beam_mat: StandardMaterial3D = MapArchBuilder.make_flat_mat(Color(0.18, 0.20, 0.24), 0.65, 0.55)
-	var bay_stripe_mat: StandardMaterial3D = MapArchBuilder.make_flat_mat(Color(0.20, 0.48, 0.72), 0.78, 0.15)
-	var table_mat: StandardMaterial3D = MapArchBuilder.make_flat_mat(Color(0.32, 0.24, 0.18), 0.85, 0.06)
+	var floor_mat: StandardMaterial3D = MapArchBuilder.make_textured_mat("concrete_floor.png", Color(0.56, 0.58, 0.62), 0.28, 0.88, 0.04)
+	var wall_brick_mat: StandardMaterial3D = MapArchBuilder.make_textured_mat("brick_wall.png", Color(0.74, 0.56, 0.48), 0.36, 0.88, 0.02)
+	var pillar_mat: StandardMaterial3D = MapArchBuilder.make_textured_mat("concrete_floor.png", Color(0.46, 0.48, 0.52), 0.45, 0.86, 0.06)
+	var steel_mat: StandardMaterial3D = MapArchBuilder.make_flat_mat(Color(0.17, 0.20, 0.24), 0.50, 0.72)
+	var roof_deck_mat: StandardMaterial3D = MapArchBuilder.make_textured_mat("roof_shingles.png", Color(0.28, 0.31, 0.36), 0.35, 0.84, 0.18)
+	var wood_mat: StandardMaterial3D = MapArchBuilder.make_textured_mat("wood_planks.png", Color(0.66, 0.48, 0.33), 0.55, 0.82, 0.04)
+	var rug_mat: StandardMaterial3D = MapArchBuilder.make_textured_mat("fabric_rug.png", Color(0.62, 0.24, 0.22), 0.65, 0.92, 0.0)
+	var bay_stripe_mat: StandardMaterial3D = MapArchBuilder.make_flat_mat(Color(0.92, 0.72, 0.16), 0.65, 0.12)
+	var bay_fill_mat: StandardMaterial3D = MapArchBuilder.make_textured_mat("asphalt_road.png", Color(0.32, 0.35, 0.40), 0.40, 0.88, 0.05)
 
+	# Warehouse Concrete Slab & Perimeter Brick Walls
 	MapArchBuilder.add_static_box(arch_root, "MainFloor", Vector3(0.0, -0.25, 0.0), Vector3(28.0, 0.5, 22.0), floor_mat)
-
-	MapArchBuilder.add_static_box(arch_root, "NorthWall", Vector3(0.0, 3.0, -11.0), Vector3(28.0, 6.0, 0.5), wall_mat)
-	MapArchBuilder.add_static_box(arch_root, "SouthWall", Vector3(0.0, 3.0, 11.0), Vector3(28.0, 6.0, 0.5), wall_mat)
-	MapArchBuilder.add_static_box(arch_root, "WestWall", Vector3(-14.0, 3.0, 0.0), Vector3(0.5, 6.0, 22.0), wall_mat)
+	MapArchBuilder.add_static_box(arch_root, "NorthWall", Vector3(0.0, 3.0, -11.0), Vector3(28.0, 6.0, 0.5), wall_brick_mat)
+	MapArchBuilder.add_static_box(arch_root, "SouthWall", Vector3(0.0, 3.0, 11.0), Vector3(28.0, 6.0, 0.5), wall_brick_mat)
+	MapArchBuilder.add_static_box(arch_root, "WestWall", Vector3(-14.0, 3.0, 0.0), Vector3(0.5, 6.0, 22.0), wall_brick_mat)
 	MapArchBuilder.add_wall_with_doorway_z(
-		arch_root, "EastGarageWall", Vector3(14.0, 0.0, 0.0), 22.0, 6.0, 0.5, -1.5, 6.0, 4.2, wall_mat
+		arch_root, "EastGarageWall", Vector3(14.0, 0.0, 0.0), 22.0, 6.0, 0.5, -1.5, 6.0, 4.2, wall_brick_mat
+	)
+	MapArchBuilder.add_door_frame_trim_z(arch_root, "GarageDoorTrim", Vector3(14.0, 0.0, 0.0), -1.5, 6.0, 4.2, 0.5, steel_mat)
+
+	# Concrete Wall Dado Baseboards & Structural Pilasters (breaks up flat walls!)
+	MapArchBuilder.add_static_box(arch_root, "DadoNorth", Vector3(0.0, 0.45, -10.68), Vector3(27.6, 0.90, 0.14), pillar_mat, false)
+	MapArchBuilder.add_static_box(arch_root, "DadoSouth", Vector3(0.0, 0.45, 10.68), Vector3(27.6, 0.90, 0.14), pillar_mat, false)
+	MapArchBuilder.add_static_box(arch_root, "DadoWest", Vector3(-13.68, 0.45, 0.0), Vector3(0.14, 0.90, 21.6), pillar_mat, false)
+
+	for px: float in [-11.5, -3.0, 3.0, 11.5]:
+		MapArchBuilder.add_static_box(arch_root, "PilasterN_%s" % str(px), Vector3(px, 3.0, -10.62), Vector3(0.52, 6.0, 0.28), pillar_mat, false)
+		MapArchBuilder.add_static_box(arch_root, "PilasterS_%s" % str(px), Vector3(px, 3.0, 10.62), Vector3(0.52, 6.0, 0.28), pillar_mat, false)
+	for pz: float in [-6.5, 0.0, 6.5]:
+		MapArchBuilder.add_static_box(arch_root, "PilasterW_%s" % str(pz), Vector3(-13.62, 3.0, pz), Vector3(0.28, 6.0, 0.52), pillar_mat, false)
+
+	# Mounted Non-Billboard Industrial Stencil Plaques flush on the North Wall above the 3 Stations
+	MapArchBuilder.add_architectural_wall_plaque(
+		arch_root, "PlaqueShop", Vector3(-5.8, 2.72, -10.71), 0.0, Vector2(2.4, 0.42), "CỬA HÀNG VŨ KHÍ", Color(1.0, 0.84, 0.28)
+	)
+	MapArchBuilder.add_architectural_wall_plaque(
+		arch_root, "PlaqueSkills", Vector3(0.0, 2.72, -10.71), 0.0, Vector2(2.4, 0.42), "NÂNG CẤP KỸ NĂNG", Color(0.36, 0.86, 1.0)
+	)
+	MapArchBuilder.add_architectural_wall_plaque(
+		arch_root, "PlaqueMaps", Vector3(5.8, 2.72, -10.71), 0.0, Vector2(2.4, 0.42), "BẢN ĐỒ PHI VỤ", Color(0.36, 0.96, 0.58)
 	)
 
-	var yard_mat: StandardMaterial3D = MapArchBuilder.make_flat_mat(Color(0.34, 0.37, 0.40), 0.90, 0.02)
-	MapArchBuilder.add_static_box(arch_root, "SunnyCourtyard", Vector3(19.0, -0.25, -1.5), Vector3(10.0, 0.5, 12.0), yard_mat)
-	MapArchBuilder.add_static_box(arch_root, "CourtyardFenceN", Vector3(19.0, 1.2, -7.5), Vector3(10.0, 2.4, 0.4), beam_mat)
-	MapArchBuilder.add_static_box(arch_root, "CourtyardFenceS", Vector3(19.0, 1.2, 4.5), Vector3(10.0, 2.4, 0.4), beam_mat)
-	MapArchBuilder.add_static_box(arch_root, "CourtyardGateE", Vector3(24.0, 1.2, -1.5), Vector3(0.4, 2.4, 12.0), beam_mat)
+	# Sunny Exterior Courtyard & Landscaping Beyond Garage Door
+	var yard_road_mat: StandardMaterial3D = MapArchBuilder.make_textured_mat("asphalt_road.png", Color(0.42, 0.44, 0.48), 0.32, 0.90, 0.02)
+	var yard_grass_mat: StandardMaterial3D = MapArchBuilder.make_textured_mat("grass_turf.png", Color(0.34, 0.58, 0.30), 0.35, 0.94, 0.0)
+	MapArchBuilder.add_static_box(arch_root, "SunnyCourtyard", Vector3(19.0, -0.25, -1.5), Vector3(10.0, 0.5, 12.0), yard_road_mat)
+	MapArchBuilder.add_static_box(arch_root, "CourtyardLawnN", Vector3(20.0, -0.22, -10.5), Vector3(14.0, 0.5, 6.0), yard_grass_mat, false)
+	MapArchBuilder.add_static_box(arch_root, "CourtyardLawnS", Vector3(20.0, -0.22, 7.5), Vector3(14.0, 0.5, 6.0), yard_grass_mat, false)
+	MapArchBuilder.add_static_box(arch_root, "CourtyardFenceN", Vector3(19.0, 1.1, -7.5), Vector3(10.0, 2.2, 0.35), steel_mat)
+	MapArchBuilder.add_static_box(arch_root, "CourtyardFenceS", Vector3(19.0, 1.1, 4.5), Vector3(10.0, 2.2, 0.35), steel_mat)
+	MapArchBuilder.add_static_box(arch_root, "CourtyardGateE", Vector3(24.0, 1.1, -1.5), Vector3(0.35, 2.2, 12.0), steel_mat)
+	MapArchBuilder.add_scenic_prop(arch_root, "YardPineN", Vector3(21.5, 0.0, -9.8), 18.0, "res://assets/models/props/pine_tree.glb", Vector3(0.5, 2.2, 0.5), Color(0.18, 0.46, 0.24), false)
+	MapArchBuilder.add_scenic_prop(arch_root, "YardOakS", Vector3(21.0, 0.0, 6.8), -25.0, "res://assets/models/props/oak_tree.glb", Vector3(0.5, 2.2, 0.5), Color(0.22, 0.50, 0.24), false)
 
-	MapArchBuilder.add_static_box(arch_root, "RoofNorth", Vector3(0.0, 6.1, -8.0), Vector3(28.4, 0.35, 6.5), beam_mat)
-	MapArchBuilder.add_static_box(arch_root, "RoofSouth", Vector3(0.0, 6.1, 8.0), Vector3(28.4, 0.35, 6.5), beam_mat)
-	MapArchBuilder.add_static_box(arch_root, "RoofBeamA", Vector3(-6.0, 5.85, 0.0), Vector3(0.45, 0.35, 22.0), beam_mat)
-	MapArchBuilder.add_static_box(arch_root, "RoofBeamB", Vector3(6.0, 5.85, 0.0), Vector3(0.45, 0.35, 22.0), beam_mat)
+	# Warehouse Roof Decking (Clerestory Skylight Strip Open in Center) & Steel Roof Trusses
+	MapArchBuilder.add_static_box(arch_root, "RoofNorth", Vector3(0.0, 6.1, -7.2), Vector3(28.4, 0.32, 8.0), roof_deck_mat, true, false)
+	MapArchBuilder.add_static_box(arch_root, "RoofSouth", Vector3(0.0, 6.1, 7.2), Vector3(28.4, 0.32, 8.0), roof_deck_mat, true, false)
 
-	MapArchBuilder.add_static_box(arch_root, "GarageBayOutline", Vector3(7.6, 0.015, -1.5), Vector3(4.2, 0.03, 7.2), bay_stripe_mat, false)
+	for tx: float in [-9.0, -3.0, 3.0, 9.0]:
+		var t_node: Node3D = Node3D.new()
+		t_node.name = "SteelTruss_%s" % str(tx)
+		t_node.position = Vector3(tx, 5.55, 0.0)
+		arch_root.add_child(t_node)
+		MapArchBuilder.add_static_box(t_node, "BottomChord", Vector3.ZERO, Vector3(0.24, 0.22, 21.8), steel_mat, false)
+		MapArchBuilder.add_static_box(t_node, "TopChord", Vector3(0.0, 0.48, 0.0), Vector3(0.24, 0.18, 21.8), steel_mat, false)
+		for sz: float in [-8.0, -4.0, 0.0, 4.0, 8.0]:
+			MapArchBuilder.add_static_box(t_node, "WebPost_%s" % str(sz), Vector3(0.0, 0.24, sz), Vector3(0.16, 0.46, 0.16), steel_mat, false)
 
-	# Shop Delivery Tray Table cleanly separated at x = -9.8 so zero labels collide!
-	MapArchBuilder.add_static_box(arch_root, "ShopDeliveryTable", Vector3(-9.8, 0.45, -7.6), Vector3(1.8, 0.9, 1.1), table_mat, true)
-	MapArchBuilder.add_label_3d(
-		arch_root,
-		"DeliverySign",
-		Vector3(-9.8, 1.65, -7.6),
-		"📦 BÀN NHẬN ĐỒ SHOP",
-		Color(0.45, 0.92, 1.0),
-		0.0065,
-		30
-	)
+	# Painted Garage Bay Apron, Lounge Rug & Shop Delivery Workbench
+	MapArchBuilder.add_static_box(arch_root, "GarageBayPad", Vector3(7.6, 0.012, -1.5), Vector3(4.6, 0.02, 7.6), bay_fill_mat, false)
+	MapArchBuilder.add_static_box(arch_root, "GarageStripeW", Vector3(5.3, 0.02, -1.5), Vector3(0.16, 0.02, 7.6), bay_stripe_mat, false)
+	MapArchBuilder.add_static_box(arch_root, "GarageStripeE", Vector3(9.9, 0.02, -1.5), Vector3(0.16, 0.02, 7.6), bay_stripe_mat, false)
+	MapArchBuilder.add_static_box(arch_root, "BriefingRug", Vector3(0.0, 0.015, -4.8), Vector3(7.2, 0.02, 3.6), rug_mat, false)
 
-	MapArchBuilder.add_label_3d(
-		arch_root,
-		"SellZoneSign",
-		Vector3(-7.4, 3.2, 0.5),
-		"💰 KHU BÁN ĐỒ ĂN TRỘM + CẦN GẠT\n(100% Quota + 20%..40% Ví riêng)",
-		Color(1.0, 0.85, 0.22),
-		0.0072,
-		34
-	)
-	MapArchBuilder.add_label_3d(
-		arch_root,
-		"GarageVanSign",
-		Vector3(7.6, 3.5, -1.5),
-		"🚐 GARA XE TẢI ĐỘI (TEAM VAN)\nChất sẵn đồ hợp pháp trước phi vụ!",
-		Color(0.35, 0.95, 0.58),
-		0.0072,
-		34
-	)
+	# Shop Delivery Tray Workbench at (-9.8, 0, -7.6)
+	MapArchBuilder.add_static_box(arch_root, "ShopDeliveryTable", Vector3(-9.8, 0.45, -7.6), Vector3(1.85, 0.90, 1.12), wood_mat, true)
+	MapArchBuilder.add_static_box(arch_root, "DeliveryTrayRim", Vector3(-9.8, 0.92, -7.6), Vector3(1.90, 0.05, 1.16), steel_mat, false)
 
-	for lp: Vector3 in [Vector3(-6.5, 4.6, -2.0), Vector3(0.0, 4.8, -7.5), Vector3(7.6, 4.6, -1.5)]:
-		var light: OmniLight3D = OmniLight3D.new()
-		light.position = lp
-		light.light_color = Color(1.0, 0.92, 0.78)
-		light.light_energy = 1.05
-		light.omni_range = 15.0
-		arch_root.add_child(light)
+	# Diegetic Warehouse Props in Unused Corners (Crates, Sofa Lounge, Floor Lamp)
+	MapArchBuilder.add_static_box(arch_root, "StorageCrateA", Vector3(-12.4, 0.55, -9.2), Vector3(1.3, 1.1, 1.3), wood_mat, true)
+	MapArchBuilder.add_static_box(arch_root, "StorageCrateB", Vector3(-12.5, 1.45, -9.3), Vector3(0.95, 0.75, 0.95), wood_mat, true)
+	MapArchBuilder.add_static_box(arch_root, "StorageCrateC", Vector3(-12.3, 0.50, 8.6), Vector3(1.4, 1.0, 1.2), wood_mat, true)
+	MapArchBuilder.add_scenic_prop(arch_root, "HideoutLoungeSofa", Vector3(-8.2, 0.0, 8.2), 180.0, "res://assets/models/props/sofa_couch.glb", Vector3(1.9, 0.85, 0.88), Color(0.46, 0.22, 0.20), true)
+	MapArchBuilder.add_scenic_prop(arch_root, "HideoutFridge", Vector3(-11.2, 0.0, 8.5), 90.0, "res://assets/models/props/kitchen_fridge.glb", Vector3(0.85, 1.85, 0.82), Color(0.78, 0.82, 0.86), true)
+	MapArchBuilder.add_scenic_prop(arch_root, "HideoutFloorLamp", Vector3(-6.4, 0.0, 8.4), 0.0, "res://assets/models/props/floor_lamp.glb", Vector3(0.42, 1.65, 0.42), Color(0.95, 0.80, 0.50), true)
+
+	# Warm Hanging Industrial SpotLight3D Fixtures Casting Real Light Pools!
+	MapArchBuilder.add_hanging_industrial_lamp(arch_root, "LampShop", Vector3(-6.5, 5.5, -7.2), 1.15, Color(1.0, 0.90, 0.72), 2.3, 13.0, 54.0)
+	MapArchBuilder.add_hanging_industrial_lamp(arch_root, "LampCenter", Vector3(0.0, 5.5, -6.8), 1.15, Color(1.0, 0.92, 0.78), 2.3, 13.0, 54.0)
+	MapArchBuilder.add_hanging_industrial_lamp(arch_root, "LampMapBoard", Vector3(5.8, 5.5, -7.2), 1.15, Color(1.0, 0.92, 0.78), 2.2, 13.0, 54.0)
+	MapArchBuilder.add_hanging_industrial_lamp(arch_root, "LampSellBay", Vector3(-7.4, 5.5, 0.5), 1.25, Color(1.0, 0.86, 0.62), 2.4, 14.0, 56.0)
+	MapArchBuilder.add_hanging_industrial_lamp(arch_root, "LampVanBay", Vector3(7.6, 5.5, -1.5), 1.15, Color(0.96, 0.94, 0.86), 2.4, 15.0, 58.0)

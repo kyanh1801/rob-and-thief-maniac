@@ -33,7 +33,7 @@ grow_horizontal = 2
 grow_vertical = 2
 
 [node name="PauseCard" type="PanelContainer" parent="RootControl/CenterContainer"]
-custom_minimum_size = Vector2(520, 440)
+custom_minimum_size = Vector2(500, 420)
 layout_mode = 2
 
 [node name="VBox" type="VBoxContainer" parent="RootControl/CenterContainer/PauseCard"]
@@ -43,14 +43,14 @@ theme_override_constants/separation = 12
 [node name="TitleLabel" type="Label" parent="RootControl/CenterContainer/PauseCard/VBox"]
 layout_mode = 2
 theme_override_colors/font_color = Color(1, 0.85, 0.25, 1)
-theme_override_font_sizes/font_size = 24
-text = "⏸ TẠM DỪNG & CÀI ĐẶT"
+theme_override_font_sizes/font_size = 22
+text = "TẠM DỪNG & CÀI ĐẶT"
 horizontal_alignment = 1
 
 [node name="BtnResume" type="Button" parent="RootControl/CenterContainer/PauseCard/VBox"]
-custom_minimum_size = Vector2(0, 44)
+custom_minimum_size = Vector2(0, 42)
 layout_mode = 2
-text = "▶ TIẾP TỤC CHƠI (ESC)"
+text = "TIẾP TỤC CHƠI (ESC)"
 
 [node name="VolumeBox" type="VBoxContainer" parent="RootControl/CenterContainer/PauseCard/VBox"]
 layout_mode = 2
@@ -59,7 +59,7 @@ theme_override_constants/separation = 4
 [node name="VolLabel" type="Label" parent="RootControl/CenterContainer/PauseCard/VBox/VolumeBox"]
 layout_mode = 2
 theme_override_font_sizes/font_size = 14
-text = "🔊 Âm Lượng Tổng: 100%"
+text = "Âm Lượng Tổng: 100%"
 
 [node name="VolSlider" type="HSlider" parent="RootControl/CenterContainer/PauseCard/VBox/VolumeBox"]
 layout_mode = 2
@@ -74,7 +74,7 @@ theme_override_constants/separation = 4
 [node name="GateLabel" type="Label" parent="RootControl/CenterContainer/PauseCard/VBox/MicGateBox"]
 layout_mode = 2
 theme_override_font_sizes/font_size = 14
-text = "🎙 Lọc Ồn Mic (Noise Gate): +0 dB"
+text = "Lọc Ồn Mic (Noise Gate): +0 dB"
 
 [node name="GateSlider" type="HSlider" parent="RootControl/CenterContainer/PauseCard/VBox/MicGateBox"]
 layout_mode = 2
@@ -84,19 +84,19 @@ step = 1.0
 value = 0.0
 
 [node name="BtnToggleMic" type="Button" parent="RootControl/CenterContainer/PauseCard/VBox"]
-custom_minimum_size = Vector2(0, 42)
+custom_minimum_size = Vector2(0, 40)
 layout_mode = 2
-text = "🎙 Microphone: ĐANG BẬT ([M] Tắt/Bật)"
+text = "Microphone: ĐANG BẬT ([M] Tắt/Bật)"
 
 [node name="HSeparator" type="HSeparator" parent="RootControl/CenterContainer/PauseCard/VBox"]
 layout_mode = 2
 
 [node name="BtnMainMenu" type="Button" parent="RootControl/CenterContainer/PauseCard/VBox"]
-custom_minimum_size = Vector2(0, 42)
+custom_minimum_size = Vector2(0, 40)
 layout_mode = 2
-text = "🏠 VỀ MENU CHÍNH"
+text = "VỀ MENU CHÍNH"
 
 [node name="BtnSafeQuit" type="Button" parent="RootControl/CenterContainer/PauseCard/VBox"]
-custom_minimum_size = Vector2(0, 42)
+custom_minimum_size = Vector2(0, 40)
 layout_mode = 2
-text = "⏻ THOÁT GAME AN TOÀN"
+text = "THOÁT GAME AN TOÀN"

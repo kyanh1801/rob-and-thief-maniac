@@ -87,7 +87,7 @@ func _sync_controls_from_audio() -> void:
 		var db_now: float = AudioServer.get_bus_volume_db(master_idx)
 		var lin: float = clampf(db_to_linear(db_now) * 100.0, 0.0, 100.0)
 		vol_slider.set_value_no_signal(lin)
-		vol_label.text = "🔊 Âm Lượng Tổng: %d%%" % roundi(lin)
+		vol_label.text = "Âm Lượng Tổng: %d%%" % roundi(lin)
 
 	var vrb: Node = AutoloadBridge.get_autoload(get_tree(), "VoiceRadioBus")
 	var gate_offset: float = 0.0
@@ -98,16 +98,16 @@ func _sync_controls_from_audio() -> void:
 		if "is_mic_muted" in vrb:
 			muted = bool(vrb.get("is_mic_muted"))
 	gate_slider.set_value_no_signal(gate_offset)
-	gate_label.text = "🎙 Lọc Ồn Mic (Noise Gate): %+.0f dB (tăng lên nếu quạt máy ồn)" % gate_offset
+	gate_label.text = "Lọc Ồn Mic (Noise Gate): %+.0f dB (tăng lên nếu quạt máy ồn)" % gate_offset
 	_refresh_mic_button_text(muted)
 
 
 func _refresh_mic_button_text(muted: bool) -> void:
 	if muted:
-		btn_mic_mute.text = "🔇 Microphone: ĐANG TẮT (Bấm hoặc [M] để Bật lại)"
+		btn_mic_mute.text = "Microphone: ĐANG TẮT (Bấm hoặc [M] để Bật lại)"
 		UIThemeBuilder.style_button(btn_mic_mute, UIThemeBuilder.ACCENT_RED, Color(0.26, 0.11, 0.13, 0.95), 15)
 	else:
-		btn_mic_mute.text = "🎙 Microphone: ĐANG BẬT (Bấm hoặc [M] để Tắt tiếng)"
+		btn_mic_mute.text = "Microphone: ĐANG BẬT (Bấm hoặc [M] để Tắt tiếng)"
 		UIThemeBuilder.style_button(btn_mic_mute, UIThemeBuilder.ACCENT_CYAN, Color(0.09, 0.20, 0.28, 0.95), 15)
 
 
@@ -119,7 +119,7 @@ func _on_master_volume_changed(pct: float) -> void:
 		else:
 			AudioServer.set_bus_mute(master_idx, false)
 			AudioServer.set_bus_volume_db(master_idx, linear_to_db(pct / 100.0))
-	vol_label.text = "🔊 Âm Lượng Tổng: %d%%" % roundi(pct)
+	vol_label.text = "Âm Lượng Tổng: %d%%" % roundi(pct)
 
 
 func _on_noise_gate_changed(offset_db: float) -> void:
@@ -129,7 +129,7 @@ func _on_noise_gate_changed(offset_db: float) -> void:
 			vrb.call("set_noise_gate_offset_db", offset_db)
 		elif "noise_gate_offset_db" in vrb:
 			vrb.set("noise_gate_offset_db", offset_db)
-	gate_label.text = "🎙 Lọc Ồn Mic (Noise Gate): %+.0f dB (tăng lên nếu quạt máy ồn)" % offset_db
+	gate_label.text = "Lọc Ồn Mic (Noise Gate): %+.0f dB (tăng lên nếu quạt máy ồn)" % offset_db
 
 
 func _on_toggle_mic_pressed() -> void:
