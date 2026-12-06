@@ -6,6 +6,7 @@ extends Node3D
 
 signal weapon_fired(weapon_id: String, hit_count: int)
 signal weapon_reloaded(weapon_id: String, mag_count: int, reserve_count: int)
+signal npc_hit_confirmed(hitbox: Node, is_headshot: bool, is_kill_or_ko: bool, was_blocked: bool, hit_pos: Vector3)
 signal target_pinged(target: Node, duration: float)
 signal hacker_action_performed(action_type: String, target: Node, payout: int)
 
@@ -109,6 +110,8 @@ const FALLBACK_WEAPONS: Dictionary = {
 
 var owner_player: Node3D = null
 var cooldown_timer: float = 0.0
+var last_hitmarker_state: Dictionary = {}
+var impact_spark_spawn_count: int = 0
 var _fallback_local_mag: Dictionary = {}
 
 static var _next_shot_id: int = 100
@@ -419,6 +422,7 @@ func fire_penetrating_ray_with_weapon(
 		excluded.append(hit_rid)
 
 		var hit_pos: Vector3 = res["position"]
+		var hit_normal: Vector3 = res.get("normal", -norm_dir) as Vector3
 		var collider: Object = res.get("collider")
 
 		if collider != null and collider != owner_player:
@@ -427,9 +431,26 @@ func fire_penetrating_ray_with_weapon(
 				is_head = bool(collider.get("is_head"))
 
 			if collider.has_method("take_weapon_hit"):
+				var npc_brain: Node = _extract_hitbox_npc_brain(collider)
+				var was_incap_before: bool = _is_npc_brain_incapacitated(npc_brain)
 				var hit_info: Dictionary = build_weapon_hit_info(weapon_id, is_head, hit_pos, norm_dir, shot_id)
-				collider.call("take_weapon_hit", hit_info)
+				var hit_ret_var: Variant = collider.call("take_weapon_hit", hit_info)
+				if npc_brain != null:
+					_process_npc_hitbox_hit_feedback(
+						collider as Node,
+						npc_brain,
+						weapon_id,
+						is_head,
+						was_incap_before,
+						hit_pos,
+						hit_normal,
+						hit_ret_var
+					)
+				else:
+					spawn_impact_spark_burst(hit_pos, hit_normal, false, false, false, true)
 				hits.append(res)
+			else:
+				spawn_impact_spark_burst(hit_pos, hit_normal, false, false, false, true)
 
 		cursor = hit_pos + norm_dir * 0.03
 		remaining = max_dist - origin.distance_to(cursor)
@@ -486,11 +507,48 @@ func _fire_standard_weapon_ray(
 			collider = sub_res.get("collider")
 			hit_pos = sub_res["position"]
 
+	if collider is Node and ("is_head" in collider) and not bool(collider.get("is_head")):
+		var hit_brain: Node = _extract_hitbox_npc_brain(collider)
+		if hit_brain != null and collider is CollisionObject3D:
+			var hs_excl: Array[RID] = excluded.duplicate()
+			hs_excl.append((collider as CollisionObject3D).get_rid())
+			var hs_q := PhysicsRayQueryParameters3D.create(hit_pos - norm_dir * 0.05, hit_pos + norm_dir * 0.38, LAYER_NPC_HITBOX)
+			hs_q.collide_with_areas = true
+			hs_q.collide_with_bodies = false
+			hs_q.exclude = hs_excl
+			var hs_res: Dictionary = world.direct_space_state.intersect_ray(hs_q)
+			if not hs_res.is_empty():
+				var hs_col: Object = hs_res.get("collider")
+				if hs_col is Node and ("is_head" in hs_col) and bool(hs_col.get("is_head")):
+					if _extract_hitbox_npc_brain(hs_col) == hit_brain:
+						res = hs_res
+						collider = hs_col
+						hit_pos = hs_res["position"]
+
 	if collider != null and collider != owner_player and collider.has_method("take_weapon_hit"):
+		var hit_normal: Vector3 = res.get("normal", -norm_dir) as Vector3
 		var is_head: bool = bool(collider.get("is_head")) if ("is_head" in collider) else false
+		var npc_brain: Node = _extract_hitbox_npc_brain(collider)
+		var was_incap_before: bool = _is_npc_brain_incapacitated(npc_brain)
 		var hit_info: Dictionary = build_weapon_hit_info(weapon_id, is_head, hit_pos, norm_dir, shot_id)
-		collider.call("take_weapon_hit", hit_info)
+		var hit_ret_var: Variant = collider.call("take_weapon_hit", hit_info)
+		if npc_brain != null:
+			_process_npc_hitbox_hit_feedback(
+				collider as Node,
+				npc_brain,
+				weapon_id,
+				is_head,
+				was_incap_before,
+				hit_pos,
+				hit_normal,
+				hit_ret_var
+			)
+		else:
+			spawn_impact_spark_burst(hit_pos, hit_normal, false, false, false, true)
 		hits.append(res)
+	elif collider != null and collider != owner_player and bool(get_weapon_stats(weapon_id).get("is_ranged", false)):
+		var wall_normal: Vector3 = res.get("normal", -norm_dir) as Vector3
+		spawn_impact_spark_burst(hit_pos, wall_normal, false, false, false, true)
 
 	return hits
 
@@ -606,6 +664,138 @@ func _spawn_transient_muzzle_and_tracer(weapon_id: String, start_pos: Vector3, e
 		if obj is Node and is_instance_valid(obj):
 			(obj as Node).queue_free()
 	)
+
+
+## Wave 3: Crisp Combat Hitmarkers, Confirmation SFX, & 3D Impact Spark / Dust Bursts
+
+func _extract_hitbox_npc_brain(collider: Object) -> Node:
+	if collider == null or not (collider is Node):
+		return null
+	var n: Node = collider as Node
+	if n.has_method("get_npc_brain"):
+		var b: Variant = n.call("get_npc_brain")
+		if b is Node and is_instance_valid(b):
+			return b as Node
+	if n.is_in_group("npc_hitbox") and n.get_parent() != null and n.get_parent().is_in_group("npc"):
+		return n.get_parent()
+	return null
+
+
+func _is_npc_brain_incapacitated(npc_brain: Node) -> bool:
+	if npc_brain == null or not is_instance_valid(npc_brain):
+		return false
+	if npc_brain.has_method("is_incapacitated"):
+		return bool(npc_brain.call("is_incapacitated"))
+	if npc_brain.has_method("is_eliminated") and bool(npc_brain.call("is_eliminated")):
+		return true
+	if npc_brain.has_method("is_knocked_out") and bool(npc_brain.call("is_knocked_out")):
+		return true
+	return false
+
+
+func _is_local_shooter_authority() -> bool:
+	if owner_player != null and is_instance_valid(owner_player):
+		if owner_player.has_method("is_local_player_authority"):
+			return bool(owner_player.call("is_local_player_authority"))
+	return true
+
+
+func _process_npc_hitbox_hit_feedback(
+	hitbox_node: Node,
+	npc_brain: Node,
+	weapon_id: String,
+	raw_is_head: bool,
+	was_incap_before: bool,
+	hit_pos: Vector3,
+	hit_normal: Vector3,
+	hit_ret_var: Variant
+) -> void:
+	var hit_ret: Dictionary = hit_ret_var as Dictionary if hit_ret_var is Dictionary else {}
+	if bool(hit_ret.get("duplicate_shot", false)):
+		return
+
+	var already_dead: bool = bool(hit_ret.get("already_eliminated", false))
+	var was_blocked: bool = bool(hit_ret.get("blocked_by_armor", false))
+	var effective_head: bool = bool(hit_ret.get("is_head", raw_is_head))
+	var eliminated_after: bool = bool(hit_ret.get("eliminated", false))
+	var ko_after: bool = bool(hit_ret.get("knocked_out", false))
+
+	# Client-side prediction when forwarding hit to Host so Co-op Clients get zero-latency hitmarkers!
+	if bool(hit_ret.get("forwarded_to_host", false)) and npc_brain != null and is_instance_valid(npc_brain):
+		var immune_cheap: bool = bool(npc_brain.get("immune_to_cheap_melee_ko")) if ("immune_to_cheap_melee_ko" in npc_brain) else false
+		var riot_helm: bool = bool(npc_brain.get("has_riot_helmet")) if ("has_riot_helmet" in npc_brain) else false
+		if weapon_id in ["fists", "bat", "pan", "crowbar"] and immune_cheap:
+			was_blocked = true
+		elif weapon_id == "barrett_50cal" or (weapon_id == "katana" and not riot_helm):
+			eliminated_after = true
+		elif effective_head and weapon_id in ["silenced_pistol", "ak47"] and not riot_helm:
+			eliminated_after = true
+		elif weapon_id == "hammer" and not immune_cheap and not was_incap_before:
+			ko_after = true
+
+	var is_headshot: bool = effective_head and (not was_blocked) and (not already_dead)
+	var is_kill_or_ko: bool = (not was_blocked) and (not already_dead) and (eliminated_after or (ko_after and not was_incap_before))
+
+	spawn_impact_spark_burst(hit_pos, hit_normal, is_headshot, is_kill_or_ko, was_blocked, already_dead)
+	if ModelLoaderHelper.is_online_multiplayer(self) and is_inside_tree():
+		_rpc_spawn_remote_impact_spark.rpc(hit_pos, hit_normal, is_headshot, is_kill_or_ko, was_blocked, already_dead)
+
+	if already_dead:
+		return
+
+	last_hitmarker_state = {
+		"weapon_id": weapon_id,
+		"is_headshot": is_headshot,
+		"is_kill_or_ko": is_kill_or_ko,
+		"was_blocked": was_blocked,
+		"hit_pos": hit_pos,
+	}
+
+	if _is_local_shooter_authority():
+		if is_inside_tree() and get_tree() != null:
+			get_tree().call_group("hud", "show_hitmarker", is_headshot, is_kill_or_ko, was_blocked)
+		if was_blocked:
+			ModelLoaderHelper.play_sfx_ui(self, "armor_deflect", -1.5)
+			ModelLoaderHelper.play_sfx_3d(self, "armor_deflect", hit_pos, -1.5, 0.05, false)
+		elif is_headshot or is_kill_or_ko:
+			ModelLoaderHelper.play_sfx_ui(self, "headshot_ding", -1.5)
+		else:
+			ModelLoaderHelper.play_sfx_ui(self, "hitmarker_tick", -2.5)
+
+	npc_hit_confirmed.emit(hitbox_node, is_headshot, is_kill_or_ko, was_blocked, hit_pos)
+
+
+@rpc("any_peer", "call_remote", "unreliable")
+func _rpc_spawn_remote_impact_spark(
+	hit_pos: Vector3,
+	hit_normal: Vector3,
+	is_headshot: bool,
+	is_kill_or_ko: bool,
+	was_blocked: bool,
+	dust_only: bool
+) -> void:
+	spawn_impact_spark_burst(hit_pos, hit_normal, is_headshot, is_kill_or_ko, was_blocked, dust_only)
+
+
+func spawn_impact_spark_burst(
+	hit_pos: Vector3,
+	hit_normal: Vector3 = Vector3.UP,
+	is_headshot: bool = false,
+	is_kill_or_ko: bool = false,
+	was_blocked: bool = false,
+	dust_only: bool = false
+) -> Node3D:
+	if not is_inside_tree():
+		return null
+	impact_spark_spawn_count += 1
+
+	var burst := _ImpactSparkBurst3D.new()
+	burst.name = "ImpactSparkFX_%d" % impact_spark_spawn_count
+	burst.top_level = true
+	burst.setup_burst(hit_normal, is_headshot, is_kill_or_ko, was_blocked, dust_only)
+	add_child(burst)
+	burst.global_position = hit_pos + (hit_normal.normalized() if hit_normal.length_squared() > 0.0004 else Vector3.UP) * 0.025
+	return burst
 
 
 ## 5-Second Red Unshaded no_depth_test Through-Wall Ping (Q key or Hacker Deck)
@@ -888,3 +1078,104 @@ func _apply_overlay_to_meshes(node: Node, mat: Material) -> void:
 		(node as MeshInstance3D).material_overlay = mat
 	for child in node.get_children():
 		_apply_overlay_to_meshes(child, mat)
+
+
+class _ImpactSparkBurst3D extends Node3D:
+	var lifetime: float = 0.18
+	var _elapsed: float = 0.0
+	var _particles: Array[Dictionary] = []
+	var _flash_light: OmniLight3D = null
+
+	func _ready() -> void:
+		add_to_group("impact_spark_fx")
+
+	func setup_burst(
+		hit_normal: Vector3,
+		is_headshot: bool,
+		is_kill_or_ko: bool,
+		was_blocked: bool,
+		dust_only: bool
+	) -> void:
+		var nrm: Vector3 = hit_normal.normalized() if hit_normal.length_squared() > 0.0004 else Vector3.UP
+		var ref_up: Vector3 = Vector3.UP if absf(nrm.dot(Vector3.UP)) < 0.92 else Vector3.RIGHT
+		var tang_a: Vector3 = nrm.cross(ref_up).normalized()
+		var tang_b: Vector3 = nrm.cross(tang_a).normalized()
+
+		var spark_color: Color = Color(1.0, 0.80, 0.28, 0.95)
+		var dust_color: Color = Color(0.78, 0.74, 0.68, 0.65)
+		if was_blocked:
+			spark_color = Color(0.42, 0.88, 1.0, 0.98)
+			dust_color = Color(0.70, 0.82, 0.94, 0.62)
+		elif is_headshot:
+			spark_color = Color(1.0, 0.30, 0.24, 0.98)
+			dust_color = Color(1.0, 0.76, 0.30, 0.82)
+		elif is_kill_or_ko:
+			spark_color = Color(1.0, 0.88, 0.32, 0.98)
+		elif dust_only:
+			spark_color = Color(0.95, 0.82, 0.52, 0.82)
+
+		var spark_mat := StandardMaterial3D.new()
+		spark_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		spark_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		spark_mat.albedo_color = spark_color
+
+		var dust_mat := StandardMaterial3D.new()
+		dust_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		dust_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		dust_mat.albedo_color = dust_color
+
+		var spark_mesh := BoxMesh.new()
+		spark_mesh.size = Vector3(0.026, 0.026, 0.095 if (is_headshot or is_kill_or_ko or was_blocked) else 0.068)
+
+		var dust_mesh := BoxMesh.new()
+		dust_mesh.size = Vector3(0.052, 0.052, 0.052)
+
+		var dirs: Array[Vector3] = [
+			(nrm + tang_a * 0.65 + tang_b * 0.25).normalized(),
+			(nrm - tang_a * 0.60 + tang_b * 0.35).normalized(),
+			(nrm + tang_a * 0.20 - tang_b * 0.68).normalized(),
+			(nrm - tang_a * 0.45 - tang_b * 0.48).normalized(),
+			(nrm + Vector3(0.0, 0.45, 0.0)).normalized(),
+		]
+		if is_headshot or is_kill_or_ko or was_blocked:
+			dirs.append((nrm + tang_a * 0.85).normalized())
+			dirs.append((nrm - tang_b * 0.85).normalized())
+
+		var speed_scale: float = 4.2 if (is_headshot or is_kill_or_ko or was_blocked) else (2.6 if dust_only else 3.3)
+		for i: int in range(dirs.size()):
+			var mi := MeshInstance3D.new()
+			var is_dust: bool = (dust_only and i >= 2) or (i == dirs.size() - 1)
+			mi.mesh = dust_mesh if is_dust else spark_mesh
+			mi.material_override = dust_mat if is_dust else spark_mat
+			add_child(mi)
+			var vel: Vector3 = dirs[i] * (speed_scale * (0.65 if is_dust else (0.85 + float(i % 3) * 0.22)))
+			if not is_dust and vel.length_squared() > 0.01 and absf(vel.normalized().dot(Vector3.UP)) < 0.98:
+				mi.basis = Basis.looking_at(vel.normalized(), Vector3.UP)
+			_particles.append({"node": mi, "vel": vel, "is_dust": is_dust})
+
+		if DisplayServer.get_name() != "headless" and not dust_only:
+			_flash_light = OmniLight3D.new()
+			_flash_light.shadow_enabled = false
+			_flash_light.light_color = spark_color
+			_flash_light.light_energy = 1.65 if (is_headshot or was_blocked) else 1.05
+			_flash_light.omni_range = 2.1
+			add_child(_flash_light)
+
+	func _process(delta: float) -> void:
+		_elapsed += delta
+		var ratio: float = clampf(1.0 - (_elapsed / maxf(lifetime, 0.01)), 0.0, 1.0)
+		for p: Dictionary in _particles:
+			var mi: MeshInstance3D = p["node"] as MeshInstance3D
+			if mi == null or not is_instance_valid(mi):
+				continue
+			var vel: Vector3 = p["vel"] as Vector3
+			var is_dust: bool = bool(p["is_dust"])
+			vel.y -= (3.5 if is_dust else 9.5) * delta
+			p["vel"] = vel
+			mi.position += vel * delta
+			var s: float = (1.0 + (1.0 - ratio) * 0.8) * ratio if is_dust else maxf(ratio, 0.12)
+			mi.scale = Vector3.ONE * s
+		if _flash_light != null and is_instance_valid(_flash_light):
+			_flash_light.light_energy = 1.4 * ratio * ratio
+		if _elapsed >= lifetime:
+			queue_free()

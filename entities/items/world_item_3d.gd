@@ -121,10 +121,24 @@ func get_effective_value() -> int:
 	return maxi(0, base_value)
 
 
+func is_light_carryable_loot() -> bool:
+	if is_heavy_two_handed or not is_stolen_loot:
+		return false
+	if not utility_type.is_empty():
+		return false
+	if override_stolen_flag:
+		return is_stolen_loot and (not is_heavy_two_handed) and utility_type.is_empty()
+	return ModelLoaderHelper.is_light_carryable_loot(
+		self, item_id, is_stolen_loot, is_heavy_two_handed, utility_type
+	)
+
+
 func get_interaction_prompt() -> String:
 	var label: String = display_name_vi if not display_name_vi.is_empty() else item_id
 	if is_heavy_two_handed:
 		return "[E] Bê %s (Vật nặng 2 tay)" % label
+	if is_light_carryable_loot():
+		return "[E] Nhặt cầm tay %s" % label
 	return "[E] Nhặt %s" % label
 
 
@@ -169,6 +183,20 @@ func _execute_authoritative_pickup(peer_id: int, player: Node) -> bool:
 				_rpc_sync_carried_state.rpc(true, peer_id)
 			return carried_ok
 		return false
+
+	# Wave 3: Stolen Light Loot physically lifts & floats in front of hands at 100% move speed!
+	if is_light_carryable_loot():
+		if player == null:
+			player = ModelLoaderHelper.find_player_by_peer_id(self, peer_id)
+		if player != null and player.has_method("try_start_light_carry"):
+			var light_ok: bool = bool(player.call("try_start_light_carry", self))
+			if light_ok:
+				if not special_clue_id.is_empty():
+					ModelLoaderHelper.register_special_clue(self, special_clue_id)
+				if ModelLoaderHelper.is_online_multiplayer(self):
+					_rpc_sync_carried_state.rpc(true, peer_id)
+				return true
+			return false
 
 	_pickup_locked = true
 
@@ -240,9 +268,81 @@ func _rpc_consume_and_despawn(peer_id: int, play_sfx: bool) -> void:
 	_apply_local_consume(peer_id)
 
 
+func request_authoritative_pocket(
+	requester_peer_id: int,
+	select_slot_after: int = -1,
+	player_hint: Node = null
+) -> bool:
+	if is_sold_or_consumed:
+		return false
+	if ModelLoaderHelper.is_online_multiplayer(self) and not ModelLoaderHelper.is_host_authority(self):
+		_rpc_request_pocket.rpc_id(1, requester_peer_id, select_slot_after)
+		return true
+	return _execute_authoritative_pocket(requester_peer_id, select_slot_after, player_hint)
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _rpc_request_pocket(requester_peer_id: int, select_slot_after: int) -> void:
+	if not ModelLoaderHelper.is_host_authority(self):
+		return
+	var sender_id: int = multiplayer.get_remote_sender_id() if multiplayer != null else requester_peer_id
+	var pid: int = sender_id if sender_id > 0 else requester_peer_id
+	_execute_authoritative_pocket(pid, select_slot_after, null)
+
+
+func _execute_authoritative_pocket(
+	peer_id: int,
+	select_slot_after: int = -1,
+	player_hint: Node = null
+) -> bool:
+	if is_sold_or_consumed:
+		return false
+	var ply: Node3D = player_hint as Node3D if (player_hint is Node3D and is_instance_valid(player_hint)) else null
+	if ply == null:
+		ply = ModelLoaderHelper.find_player_by_peer_id(self, peer_id)
+	if ply == null:
+		return false
+
+	var slot_idx: int = -1
+	if ply.has_method("add_world_item_to_hotbar_slot"):
+		slot_idx = int(ply.call("add_world_item_to_hotbar_slot", self))
+	elif ply.has_method("try_add_world_item_to_hotbar"):
+		slot_idx = 0 if bool(ply.call("try_add_world_item_to_hotbar", self)) else -1
+	if slot_idx < 0:
+		return false
+
+	if not special_clue_id.is_empty():
+		ModelLoaderHelper.register_special_clue(self, special_clue_id)
+	if select_slot_after >= 0 and ply.has_method("select_hotbar_slot"):
+		ply.call("select_hotbar_slot", select_slot_after)
+	var sfx_pos: Vector3 = ply.global_position if ply.is_inside_tree() else position
+	ModelLoaderHelper.play_sfx_3d(self, "pocket_stash", sfx_pos, -1.5, 0.05, true)
+	if ModelLoaderHelper.is_online_multiplayer(self) and ModelLoaderHelper.is_host_authority(self):
+		_rpc_confirm_pocket_and_despawn.rpc(peer_id, slot_idx, select_slot_after)
+	else:
+		if ply.has_method("on_carried_light_pocketed_locally"):
+			ply.call("on_carried_light_pocketed_locally", self, slot_idx, select_slot_after)
+		_apply_local_consume(peer_id)
+	return true
+
+
+@rpc("any_peer", "call_local", "reliable")
+func _rpc_confirm_pocket_and_despawn(peer_id: int, slot_idx: int, select_slot_after: int) -> void:
+	if multiplayer != null and multiplayer.get_remote_sender_id() > 1:
+		return
+	var ply: Node3D = ModelLoaderHelper.find_player_by_peer_id(self, peer_id)
+	if ply != null and ply.has_method("on_carried_light_pocketed_locally"):
+		ply.call("on_carried_light_pocketed_locally", self, slot_idx, select_slot_after)
+	_apply_local_consume(peer_id)
+
+
 func _apply_local_consume(peer_id: int) -> void:
 	is_sold_or_consumed = true
 	_pickup_locked = true
+	if carrier_peer_id > 0:
+		var carrier: Node3D = ModelLoaderHelper.find_player_by_peer_id(self, carrier_peer_id)
+		if carrier != null and carrier.has_method("detach_if_carrying_target"):
+			carrier.call("detach_if_carrying_target", self)
 	item_picked_up.emit(item_id, peer_id)
 	queue_free()
 
@@ -253,8 +353,12 @@ func _rpc_sync_carried_state(carried: bool, by_peer_id: int) -> void:
 	var carrier: Node3D = ModelLoaderHelper.find_player_by_peer_id(self, by_peer_id)
 	if carrier != null:
 		if carried:
-			if carrier.has_method("attach_synced_heavy_item"):
-				carrier.call("attach_synced_heavy_item", self)
+			if is_heavy_two_handed:
+				if carrier.has_method("attach_synced_heavy_item"):
+					carrier.call("attach_synced_heavy_item", self)
+			else:
+				if carrier.has_method("attach_synced_light_item"):
+					carrier.call("attach_synced_light_item", self)
 		else:
 			if carrier.has_method("detach_if_carrying_target"):
 				carrier.call("detach_if_carrying_target", self)

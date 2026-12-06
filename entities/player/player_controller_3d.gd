@@ -12,11 +12,16 @@ enum State {
 	DRIVING_CAR = 2,
 	DOWNED_CRAWLING = 3,
 	CUFFED_JAILED = 4,
+	CARRYING_LIGHT = 5,
 }
 
 signal state_changed(old_state: int, new_state: int)
 signal hp_changed(current_hp: float, max_hp: float)
 signal damage_taken(amount: float, remaining_hp: float)
+signal player_damaged_directional(final_dmg: float, current_hp: float, max_hp: float, hit_angle_rad: float, has_direction: bool)
+signal low_hp_heartbeat_pulsed(current_hp: float, max_hp: float)
+signal light_item_carried(item: Node3D)
+signal light_item_pocketed(item_id: String, slot_idx: int)
 signal player_downed(peer_id: int)
 signal player_revived(peer_id: int)
 signal player_jailed(peer_id: int, jail_pos: Vector3)
@@ -54,6 +59,12 @@ const SPRINT_RECOVERY_HYSTERESIS: float = 15.0
 const SPRINT_NOISE_RADIUS: float = 9.0
 
 const FP_HANDS_REST_POS: Vector3 = Vector3(0.0, -0.20, -0.42)
+const FP_HANDS_LIGHT_CRADLE_POS: Vector3 = Vector3(0.0, -0.18, -0.48)
+const LIGHT_CARRY_CAM_LOCAL: Vector3 = Vector3(0.0, -0.22, -0.68)
+const LIGHT_LOOT_HOTBAR_ANCHOR_POS: Vector3 = Vector3(0.0, 0.03, -0.24)
+const DAMAGE_PUNCH_DURATION: float = 0.22
+const LOW_HP_THRESHOLD: float = 35.0
+const LOW_HP_HEARTBEAT_INTERVAL: float = 0.95
 
 @export var peer_id: int = 1
 @export var max_hp: float = 100.0
@@ -72,14 +83,17 @@ var stamina: float = 100.0
 var current_stamina: float = 100.0
 var is_third_person: bool = false
 var is_carrying_heavy: bool = false
+var is_carrying_light: bool = false
 var is_jailed: bool = false
 var is_ragdolled: bool = false
 
 var hotbar_items: Array[String] = ["", "", "", "", ""]
 var _slot_item_metadata: Dictionary = {}
 
-# Synced heavy/body carry references (aliases for HidingSpot3D & HidingCoverZone3D)
+# Synced heavy/light/body carry references (aliases for HidingSpot3D, HidingCoverZone3D, & HUD)
 var carried_heavy_node: Node3D = null
+var carried_light_item: Node3D = null
+var carried_light_node: Node3D = null
 var carried_object: Node3D = null
 var carried_body: Node3D = null
 var being_carried_by: Node3D = null
@@ -87,6 +101,8 @@ var current_vehicle: Node3D = null
 
 var current_prompt_text: String = ""
 var last_notification_message: String = ""
+var last_hit_angle_rad: float = 0.0
+var last_hit_has_direction: bool = false
 
 var _stamina_regen_delay_timer: float = 0.0
 var _sprint_exhausted_lock: bool = false
@@ -98,8 +114,22 @@ var _walk_sfx_timer: float = 0.0
 var _bob_accum: float = 0.0
 var _gravity: float = 20.0
 var _equipped_viewmodel_id: String = "__none__"
+var _equipped_is_light_loot: bool = false
 var _vm_tween: Tween = null
 var _vm_animating: bool = false
+
+var _carry_sway_offset: Vector3 = Vector3.ZERO
+var _carry_sway_vel: Vector3 = Vector3.ZERO
+var _prev_sway_yaw: float = 0.0
+var _prev_sway_pitch: float = 0.0
+var _sway_initialized: bool = false
+var _light_pickup_lerp_t: float = 1.0
+
+var _damage_punch_timer: float = 0.0
+var _damage_punch_pitch: float = 0.0
+var _damage_punch_roll: float = 0.0
+var _low_hp_sway_accum: float = 0.0
+var _low_hp_heartbeat_timer: float = 0.0
 
 static var _drop_seq_counter: int = 0
 
@@ -109,6 +139,8 @@ static var _drop_seq_counter: int = 0
 @onready var fp_camera: Camera3D = get_node_or_null("HeadPivot/FPCamera") as Camera3D
 @onready var fp_hands_root: Node3D = get_node_or_null("HeadPivot/FPCamera/FPHandsRoot") as Node3D
 @onready var equipped_model_anchor: Node3D = get_node_or_null("HeadPivot/FPCamera/FPHandsRoot/EquippedModelAnchor") as Node3D
+@onready var light_loot_cradle_anchor: Node3D = get_node_or_null("HeadPivot/FPCamera/FPHandsRoot/LightLootCradleAnchor") as Node3D
+@onready var light_carry_anchor: Marker3D = get_node_or_null("HeadPivot/FPCamera/LightCarryAnchor") as Marker3D
 @onready var heavy_carry_anchor: Marker3D = get_node_or_null("HeadPivot/FPCamera/HeavyCarryAnchor") as Marker3D
 @onready var interaction_ray: RayCast3D = get_node_or_null("HeadPivot/FPCamera/InteractionRay") as RayCast3D
 @onready var spring_arm_3p: SpringArm3D = get_node_or_null("SpringArm3P") as SpringArm3D
@@ -198,6 +230,8 @@ func _unhandled_input(event: InputEvent) -> void:
 		try_toggle_camera()
 	elif event.is_action_pressed("interact"):
 		try_interact()
+	elif InputMap.has_action("pocket_item") and event.is_action_pressed("pocket_item"):
+		try_pocket_carried_light_item()
 	elif event.is_action_pressed("drop_throw"):
 		drop_or_throw_active(true)
 	elif event.is_action_pressed("use_utility"):
@@ -224,22 +258,40 @@ func _physics_process(delta: float) -> void:
 	if being_carried_by != null and is_instance_valid(being_carried_by):
 		return
 
+	if not is_local_player_authority():
+		_apply_capsule_dimensions(is_crouching or state == State.DOWNED_CRAWLING)
+		if head_pivot != null:
+			head_pivot.rotation.x = head_pitch
+
+	_update_carry_spring_sway(delta)
+
 	if state == State.CARRYING_HEAVY:
 		if carried_heavy_node == null or not is_instance_valid(carried_heavy_node):
 			_set_carried_refs(null)
 			_set_state_internal(State.NORMAL)
 		else:
 			_sync_carried_object_transform()
+	elif state == State.CARRYING_LIGHT or (carried_light_item != null and is_instance_valid(carried_light_item)):
+		if carried_light_item == null or not is_instance_valid(carried_light_item):
+			_set_carried_light_refs(null)
+			if state == State.CARRYING_LIGHT:
+				_set_state_internal(State.NORMAL)
+		else:
+			_sync_carried_light_transform(delta)
 
 	if is_local_player_authority():
+		if (
+			state == State.CARRYING_LIGHT
+			and not _is_ui_blocking_gameplay_input()
+			and InputMap.has_action("pocket_item")
+			and Input.is_action_just_pressed("pocket_item")
+		):
+			try_pocket_carried_light_item()
 		_update_voice_speaker_position()
 		_update_interaction_prompt_scan()
 		_handle_continuous_auto_fire()
 		_physics_move_local(delta)
-	else:
-		_apply_capsule_dimensions(is_crouching or state == State.DOWNED_CRAWLING)
-		if head_pivot != null:
-			head_pivot.rotation.x = head_pitch
+		_update_visceral_camera_trauma_and_low_hp(delta)
 
 
 func _physics_move_local(delta: float) -> void:
@@ -275,7 +327,7 @@ func _physics_move_local(delta: float) -> void:
 	else:
 		if crouch_input:
 			_manual_crouch_override = false
-		var wants_crouch: bool = (state == State.NORMAL) and (crouch_input or _manual_crouch_override)
+		var wants_crouch: bool = (state in [State.NORMAL, State.CARRYING_LIGHT]) and (crouch_input or _manual_crouch_override)
 		if wants_crouch:
 			is_crouching = true
 			_apply_capsule_dimensions(true)
@@ -334,7 +386,7 @@ func _physics_move_local(delta: float) -> void:
 
 	if not is_on_floor():
 		velocity.y -= _gravity * delta
-	elif state == State.NORMAL and jump_input:
+	elif state in [State.NORMAL, State.CARRYING_LIGHT] and jump_input:
 		velocity.y = JUMP_VELOCITY * (0.85 if is_crouching else 1.0)
 
 	move_and_slide()
@@ -351,7 +403,7 @@ func _physics_move_local(delta: float) -> void:
 				_footstep_noise_timer = 0.33
 				ModelLoaderHelper.emit_world_noise(self, global_position, SPRINT_NOISE_RADIUS, "footstep_sprint", peer_id)
 				ModelLoaderHelper.play_sfx_3d(self, "step_sprint", global_position, -3.5, 0.08, false)
-		elif not is_crouching and state in [State.NORMAL, State.CARRYING_HEAVY]:
+		elif not is_crouching and state in [State.NORMAL, State.CARRYING_LIGHT, State.CARRYING_HEAVY]:
 			_walk_sfx_timer -= delta
 			if _walk_sfx_timer <= 0.0:
 				_walk_sfx_timer = 0.48
@@ -424,7 +476,7 @@ func _can_stand_up_safely() -> bool:
 func _can_sprint_now() -> bool:
 	if _sprint_exhausted_lock or stamina <= 0.5:
 		return false
-	if state == State.NORMAL:
+	if state in [State.NORMAL, State.CARRYING_LIGHT]:
 		return true
 	if state == State.CARRYING_HEAVY:
 		return can_sprint_while_carrying()
@@ -448,14 +500,39 @@ func _update_head_height(delta: float) -> void:
 func _update_viewmodel_walk_bob(delta: float, is_moving: bool) -> void:
 	if fp_hands_root == null or _vm_animating:
 		return
-	if is_moving and state in [State.NORMAL, State.CARRYING_HEAVY]:
+	var base_rest: Vector3 = FP_HANDS_LIGHT_CRADLE_POS if (state == State.CARRYING_LIGHT or _equipped_is_light_loot) else FP_HANDS_REST_POS
+	if is_moving and state in [State.NORMAL, State.CARRYING_LIGHT, State.CARRYING_HEAVY]:
 		var freq: float = 11.5 if is_sprinting else 7.2
 		_bob_accum += delta * freq
 		var bob_x: float = sin(_bob_accum * 0.5) * 0.012
 		var bob_y: float = absf(cos(_bob_accum)) * 0.014
-		fp_hands_root.position = fp_hands_root.position.lerp(FP_HANDS_REST_POS + Vector3(bob_x, -bob_y, 0.0), minf(1.0, delta * 12.0))
+		fp_hands_root.position = fp_hands_root.position.lerp(base_rest + Vector3(bob_x, -bob_y, 0.0), minf(1.0, delta * 12.0))
 	else:
-		fp_hands_root.position = fp_hands_root.position.lerp(FP_HANDS_REST_POS, minf(1.0, delta * 10.0))
+		_bob_accum += delta * 2.2
+		var breath_y: float = sin(_bob_accum) * 0.004
+		fp_hands_root.position = fp_hands_root.position.lerp(base_rest + Vector3(0.0, breath_y, 0.0), minf(1.0, delta * 10.0))
+
+	if light_loot_cradle_anchor != null and _equipped_is_light_loot and state == State.NORMAL:
+		light_loot_cradle_anchor.position = LIGHT_LOOT_HOTBAR_ANCHOR_POS + _carry_sway_offset * 0.85
+		light_loot_cradle_anchor.rotation = Vector3(
+			deg_to_rad(14.0) + _carry_sway_offset.y * 1.2,
+			deg_to_rad(-18.0) + _carry_sway_offset.x * 1.1,
+			-_carry_sway_offset.x * 1.4
+		)
+
+
+func play_viewmodel_pocket_anim() -> void:
+	if fp_hands_root == null or not is_inside_tree():
+		return
+	if _vm_tween != null and _vm_tween.is_valid():
+		_vm_tween.kill()
+	_vm_animating = true
+	_vm_tween = create_tween()
+	_vm_tween.tween_property(fp_hands_root, "position", FP_HANDS_REST_POS + Vector3(0.0, -0.15, 0.06), 0.11)
+	_vm_tween.parallel().tween_property(fp_hands_root, "rotation", Vector3(deg_to_rad(-24.0), 0.0, deg_to_rad(10.0)), 0.11)
+	_vm_tween.tween_property(fp_hands_root, "position", FP_HANDS_REST_POS, 0.14)
+	_vm_tween.parallel().tween_property(fp_hands_root, "rotation", Vector3.ZERO, 0.14)
+	_vm_tween.finished.connect(func() -> void: _vm_animating = false)
 
 
 ## Procedural Viewmodel Swing, Recoil & Reload Animations (P1.1 & P1.2)
@@ -650,7 +727,9 @@ func set_camera_third_person(enable_3p: bool) -> void:
 
 func _apply_camera_mode_visuals() -> void:
 	if equipped_model_anchor != null:
-		equipped_model_anchor.visible = (state == State.NORMAL)
+		equipped_model_anchor.visible = (state == State.NORMAL and not _equipped_is_light_loot)
+	if light_loot_cradle_anchor != null:
+		light_loot_cradle_anchor.visible = (state == State.NORMAL and _equipped_is_light_loot)
 
 	if not is_local_player_authority():
 		if visual_root_3p != null:
@@ -664,7 +743,7 @@ func _apply_camera_mode_visuals() -> void:
 	if tp_camera != null:
 		tp_camera.current = is_third_person
 	if fp_hands_root != null:
-		fp_hands_root.visible = (not is_third_person) and (state in [State.NORMAL, State.CARRYING_HEAVY])
+		fp_hands_root.visible = (not is_third_person) and (state in [State.NORMAL, State.CARRYING_LIGHT, State.CARRYING_HEAVY])
 	if visual_root_3p != null:
 		visual_root_3p.visible = is_third_person
 
@@ -746,11 +825,15 @@ func attach_synced_heavy_item(item_node: Node3D) -> void:
 	_sync_carried_object_transform()
 
 
-## Clears carried reference on remote peers when the carrier drops/throws the target.
+## Clears carried reference on remote peers when the carrier drops/throws/pockets the target.
 func detach_if_carrying_target(item_node: Node3D) -> void:
 	if item_node != null and carried_heavy_node == item_node:
 		_set_carried_refs(null)
 		if state == State.CARRYING_HEAVY:
+			_set_state_internal(State.NORMAL)
+	if item_node != null and carried_light_item == item_node:
+		_set_carried_light_refs(null)
+		if state == State.CARRYING_LIGHT:
 			_set_state_internal(State.NORMAL)
 
 
@@ -783,6 +866,9 @@ func release_heavy_carry() -> Node3D:
 
 
 func drop_carried_object(throw_forward: bool = false) -> Node3D:
+	if state == State.CARRYING_LIGHT or (carried_light_item != null and is_instance_valid(carried_light_item)):
+		return drop_carried_light_item(throw_forward)
+
 	if carried_heavy_node == null or not is_instance_valid(carried_heavy_node):
 		_set_carried_refs(null)
 		if state == State.CARRYING_HEAVY:
@@ -842,21 +928,263 @@ func _sync_carried_object_transform() -> void:
 		carried_heavy_node.global_position = global_position + Vector3(0.0, 0.92, 0.0) + fwd * 0.90
 
 
+## Tactile Full-Speed Light Loot Carry (CARRYING_LIGHT + Spring Sway + [B] Pocket)
+
+func is_carrying_light_loot() -> bool:
+	return state == State.CARRYING_LIGHT and carried_light_item != null and is_instance_valid(carried_light_item)
+
+
+func get_carried_light_item() -> Node3D:
+	return carried_light_item
+
+
+func get_carried_light_node() -> Node3D:
+	return carried_light_node
+
+
+func _set_carried_light_refs(node: Node3D) -> void:
+	carried_light_item = node
+	carried_light_node = node
+	is_carrying_light = (node != null)
+
+
+func try_start_light_carry(target: Node3D) -> bool:
+	if target == null or not is_instance_valid(target) or target == self:
+		return false
+	if not (target is WorldItem3D):
+		return false
+	if state != State.NORMAL:
+		if state == State.CARRYING_LIGHT:
+			notify_message("Đang cầm vật trên tay — Nhấn [B] cất vào túi hoặc [G] ném ra!")
+		return false
+
+	var wi: WorldItem3D = target as WorldItem3D
+	if wi.is_heavy_two_handed or wi.is_being_carried or wi.is_sold_or_consumed:
+		return false
+	if not wi.is_light_carryable_loot():
+		return false
+
+	wi.set_carried_state(true, peer_id)
+	_set_carried_light_refs(wi)
+	_carry_sway_offset = Vector3.ZERO
+	_carry_sway_vel = Vector3(0.0, -0.28, 0.12)
+	_light_pickup_lerp_t = 1.0
+	_set_state_internal(State.CARRYING_LIGHT)
+	_sync_carried_light_transform(0.0)
+	light_item_carried.emit(wi)
+	return true
+
+
+func try_lift_light(target: Node3D) -> bool:
+	return try_start_light_carry(target)
+
+
+func attach_synced_light_item(item_node: Node3D) -> void:
+	if item_node == null or not is_instance_valid(item_node):
+		return
+	if carried_light_item == item_node and state == State.CARRYING_LIGHT:
+		return
+	if item_node is WorldItem3D:
+		(item_node as WorldItem3D).set_carried_state(true, peer_id)
+	_set_carried_light_refs(item_node)
+	_carry_sway_offset = Vector3.ZERO
+	_carry_sway_vel = Vector3(0.0, -0.22, 0.10)
+	_set_state_internal(State.CARRYING_LIGHT)
+	_sync_carried_light_transform(0.0)
+	light_item_carried.emit(item_node)
+
+
+func _update_carry_spring_sway(delta: float) -> void:
+	var dt: float = clampf(delta, 0.0, 0.05)
+	if dt <= 0.0:
+		return
+	var cur_yaw: float = global_rotation.y if is_inside_tree() else rotation.y
+	var cur_pitch: float = head_pitch
+	if not _sway_initialized:
+		_prev_sway_yaw = cur_yaw
+		_prev_sway_pitch = cur_pitch
+		_sway_initialized = true
+		return
+
+	var dyaw: float = wrapf(cur_yaw - _prev_sway_yaw, -PI, PI)
+	var dpitch: float = cur_pitch - _prev_sway_pitch
+	_prev_sway_yaw = cur_yaw
+	_prev_sway_pitch = cur_pitch
+
+	# Mouse turn & pitch inertia + subtle movement sway
+	_carry_sway_vel.x += clampf(dyaw * 2.4, -1.5, 1.5)
+	_carry_sway_vel.y += clampf(-dpitch * 2.1, -1.3, 1.3)
+
+	if is_inside_tree():
+		var local_vel: Vector3 = global_transform.basis.inverse() * velocity
+		_carry_sway_vel.x += clampf(-local_vel.x * 0.035, -0.25, 0.25) * dt * 16.0
+		_carry_sway_vel.z += clampf(-local_vel.z * 0.030, -0.20, 0.20) * dt * 16.0
+
+	var stiffness: float = 135.0
+	var damping: float = 17.5
+	var spring_acc: Vector3 = -_carry_sway_offset * stiffness - _carry_sway_vel * damping
+	_carry_sway_vel += spring_acc * dt
+	_carry_sway_offset = (_carry_sway_offset + _carry_sway_vel * dt).limit_length(0.085)
+
+
+func _sync_carried_light_transform(_delta: float = 0.0) -> void:
+	if carried_light_item == null or not is_instance_valid(carried_light_item):
+		return
+
+	var item_id_str: String = ""
+	if carried_light_item is WorldItem3D:
+		item_id_str = (carried_light_item as WorldItem3D).item_id
+
+	var base_yaw_deg: float = 165.0 if item_id_str == "gold_watch" else -14.0
+	var local_tilt: Basis = Basis.from_euler(Vector3(
+		deg_to_rad(24.0) + _carry_sway_offset.y * 1.6,
+		deg_to_rad(base_yaw_deg) + _carry_sway_offset.x * 1.4,
+		-_carry_sway_offset.x * 1.8
+	))
+
+	if fp_camera != null and fp_camera.is_inside_tree():
+		var cam_local_pos: Vector3 = LIGHT_CARRY_CAM_LOCAL + _carry_sway_offset
+		carried_light_item.global_position = fp_camera.to_global(cam_local_pos)
+		carried_light_item.global_transform.basis = (fp_camera.global_transform.basis * local_tilt).orthonormalized()
+	elif light_carry_anchor != null and light_carry_anchor.is_inside_tree():
+		carried_light_item.global_position = light_carry_anchor.global_position + _carry_sway_offset
+		carried_light_item.global_transform.basis = (light_carry_anchor.global_transform.basis * local_tilt).orthonormalized()
+	else:
+		var basis_ref: Basis = global_transform.basis if is_inside_tree() else transform.basis
+		var origin_ref: Vector3 = global_position if is_inside_tree() else position
+		var fwd: Vector3 = -basis_ref.z
+		carried_light_item.position = origin_ref + Vector3(0.0, 1.28, 0.0) + fwd * 0.68
+		carried_light_item.transform.basis = (basis_ref * local_tilt).orthonormalized()
+
+
+func drop_carried_light_item(throw_forward: bool = true) -> Node3D:
+	if carried_light_item == null or not is_instance_valid(carried_light_item):
+		_set_carried_light_refs(null)
+		if state == State.CARRYING_LIGHT:
+			_set_state_internal(State.NORMAL)
+		return null
+
+	var dropped: Node3D = carried_light_item
+	_set_carried_light_refs(null)
+
+	var aim_origin: Vector3 = _get_aim_origin()
+	var aim_dir: Vector3 = _get_aim_direction().normalized()
+	if aim_dir.length_squared() < 0.001:
+		aim_dir = -global_transform.basis.z if is_inside_tree() else Vector3.FORWARD
+	var desired_pos: Vector3 = aim_origin + aim_dir * 0.78
+
+	# Prevent dropping/throwing a light item through an adjacent wall or closed door
+	if is_inside_tree() and get_world_3d() != null:
+		var q := PhysicsRayQueryParameters3D.create(
+			aim_origin,
+			desired_pos,
+			LAYER_WORLD_WALL | LAYER_DOOR_BREAKABLE
+		)
+		q.exclude = [get_rid()]
+		var wall_hit: Dictionary = get_world_3d().direct_space_state.intersect_ray(q)
+		if not wall_hit.is_empty():
+			var hit_pt: Vector3 = wall_hit["position"] as Vector3
+			desired_pos = aim_origin.lerp(hit_pt, 0.65)
+
+	var impulse: Vector3 = aim_dir * (5.8 if throw_forward else 1.6) + Vector3(0.0, 1.35, 0.0)
+	if dropped is WorldItem3D:
+		var wi: WorldItem3D = dropped as WorldItem3D
+		if wi.is_inside_tree():
+			wi.global_position = desired_pos
+		else:
+			wi.position = desired_pos
+		wi.arm_throw_or_drop(peer_id, impulse)
+	else:
+		if dropped.is_inside_tree():
+			dropped.global_position = desired_pos
+		else:
+			dropped.position = desired_pos
+
+	if state == State.CARRYING_LIGHT:
+		_set_state_internal(State.NORMAL)
+	return dropped
+
+
+func release_carried_light_item() -> Node3D:
+	return drop_carried_light_item(false)
+
+
+func try_pocket_carried_light_item(select_slot_after: int = -1) -> bool:
+	if state != State.CARRYING_LIGHT or carried_light_item == null or not is_instance_valid(carried_light_item):
+		return false
+	if not (carried_light_item is WorldItem3D):
+		return false
+
+	var pps: Node = ModelLoaderHelper.get_autoload(self, "PlayerProfileStore")
+	if pps != null and pps.has_method("has_hotbar_free_slot"):
+		if not bool(pps.call("has_hotbar_free_slot", peer_id)):
+			notify_message("Túi Hotbar đã đầy! Hãy nâng Skill Túi Đồ hoặc [G] ném đồ lên Xe Tải.")
+			return false
+
+	var wi: WorldItem3D = carried_light_item as WorldItem3D
+	return wi.request_authoritative_pocket(peer_id, select_slot_after, self)
+
+
+func pocket_carried_light_item(select_slot_after: int = -1) -> bool:
+	return try_pocket_carried_light_item(select_slot_after)
+
+
+func try_pocket_item(select_slot_after: int = -1) -> bool:
+	return try_pocket_carried_light_item(select_slot_after)
+
+
+func pocket_item(select_slot_after: int = -1) -> bool:
+	return try_pocket_carried_light_item(select_slot_after)
+
+
+func on_carried_light_pocketed_locally(
+	item_node: Node3D,
+	slot_idx: int = -1,
+	select_slot_after: int = -1
+) -> void:
+	var item_id_str: String = ""
+	if item_node is WorldItem3D:
+		var wi: WorldItem3D = item_node as WorldItem3D
+		item_id_str = wi.item_id
+		if slot_idx >= 0:
+			_slot_item_metadata[slot_idx] = wi.to_slot_dict()
+
+	if carried_light_item == item_node or state == State.CARRYING_LIGHT:
+		_set_carried_light_refs(null)
+		_set_state_internal(State.NORMAL)
+
+	if select_slot_after >= 0:
+		select_hotbar_slot(select_slot_after)
+	else:
+		refresh_from_profile()
+
+	if is_local_player_authority():
+		ModelLoaderHelper.play_sfx_ui(self, "pocket_stash", -2.5)
+		play_viewmodel_pocket_anim()
+
+	if not item_id_str.is_empty():
+		light_item_pocketed.emit(item_id_str, slot_idx)
+
+
 ## Hotbar & Co-op Synced Drop / Throw Helpers
 
-func try_add_world_item_to_hotbar(item: WorldItem3D) -> bool:
+func add_world_item_to_hotbar_slot(item: WorldItem3D) -> int:
 	if item == null:
-		return false
+		return -1
 	var pps: Node = ModelLoaderHelper.get_autoload(self, "PlayerProfileStore")
 	if pps != null and pps.has_method("add_hotbar_item"):
 		var slot_idx: int = int(pps.call("add_hotbar_item", peer_id, item.item_id))
 		if slot_idx >= 0:
 			_slot_item_metadata[slot_idx] = item.to_slot_dict()
 			refresh_from_profile()
-			return true
+			return slot_idx
 		notify_message("Túi Hotbar đã đầy! Hãy nâng Skill Túi Đồ hoặc cất bớt đồ lên Xe Tải.")
-		return false
-	return false
+		return -1
+	return -1
+
+
+func try_add_world_item_to_hotbar(item: WorldItem3D) -> bool:
+	return add_world_item_to_hotbar_slot(item) >= 0
 
 
 func add_ammo_reserve(ammo_type: String, amount: int) -> void:
@@ -868,6 +1196,8 @@ func add_ammo_reserve(ammo_type: String, amount: int) -> void:
 func drop_or_throw_active(throw_forward: bool = true) -> bool:
 	if state == State.CARRYING_HEAVY:
 		return drop_carried_object(throw_forward) != null
+	if state == State.CARRYING_LIGHT:
+		return drop_carried_light_item(throw_forward) != null
 	if state != State.NORMAL:
 		return false
 
@@ -957,36 +1287,98 @@ func get_armor_damage_reduction() -> float:
 	return clampf(float(clampi(armor_tier, 0, 3)) * 0.15, 0.0, 0.45)
 
 
-func apply_damage(raw_dmg: float, _attacker: Node = null) -> float:
+func apply_damage(
+	raw_dmg: float,
+	attacker: Node = null,
+	attacker_pos: Vector3 = Vector3.INF
+) -> float:
 	if raw_dmg <= 0.0 or state == State.CUFFED_JAILED or state == State.DOWNED_CRAWLING:
 		return 0.0
 
-	var final_dmg: float = _apply_damage_local(raw_dmg)
+	var resolved_pos: Vector3 = attacker_pos
+	if (resolved_pos == Vector3.INF or not resolved_pos.is_finite()) and attacker is Node3D and is_instance_valid(attacker):
+		var att_3d: Node3D = attacker as Node3D
+		resolved_pos = att_3d.global_position if att_3d.is_inside_tree() else att_3d.position
+
+	var final_dmg: float = _apply_damage_local(raw_dmg, resolved_pos)
 	if ModelLoaderHelper.is_online_multiplayer(self) and not is_local_player_authority():
-		_rpc_apply_damage.rpc_id(peer_id, raw_dmg)
+		_rpc_apply_damage.rpc_id(peer_id, raw_dmg, resolved_pos)
 	return final_dmg
 
 
 @rpc("any_peer", "call_local", "reliable")
-func _rpc_apply_damage(raw_dmg: float) -> void:
-	_apply_damage_local(raw_dmg)
+func _rpc_apply_damage(raw_dmg: float, attacker_pos: Vector3 = Vector3.INF) -> void:
+	_apply_damage_local(raw_dmg, attacker_pos)
 
 
-func _apply_damage_local(raw_dmg: float) -> float:
+func compute_directional_hit_angle(world_pos: Vector3) -> float:
+	if world_pos == Vector3.INF or not world_pos.is_finite():
+		return 0.0
+	var ref_pos: Vector3 = global_position if is_inside_tree() else position
+	var ref_basis: Basis = global_transform.basis if is_inside_tree() else transform.basis
+	if fp_camera != null and fp_camera.is_inside_tree():
+		ref_pos = fp_camera.global_position
+		ref_basis = fp_camera.global_transform.basis
+
+	var fwd: Vector3 = Vector3(-ref_basis.z.x, 0.0, -ref_basis.z.z)
+	if fwd.length_squared() < 0.0001:
+		var body_b: Basis = global_transform.basis if is_inside_tree() else transform.basis
+		fwd = Vector3(-body_b.z.x, 0.0, -body_b.z.z)
+	if fwd.length_squared() < 0.0001:
+		fwd = Vector3.FORWARD
+	fwd = fwd.normalized()
+
+	var right: Vector3 = Vector3(ref_basis.x.x, 0.0, ref_basis.x.z)
+	if right.length_squared() < 0.0001:
+		right = fwd.cross(Vector3.UP)
+	right = right.normalized()
+
+	var to_src: Vector3 = Vector3(world_pos.x - ref_pos.x, 0.0, world_pos.z - ref_pos.z)
+	if to_src.length_squared() < 0.0001:
+		return 0.0
+	var dir_to_src: Vector3 = to_src.normalized()
+	return atan2(right.dot(dir_to_src), fwd.dot(dir_to_src))
+
+
+func _apply_damage_local(raw_dmg: float, attacker_pos: Vector3 = Vector3.INF) -> float:
 	if raw_dmg <= 0.0 or state == State.CUFFED_JAILED or state == State.DOWNED_CRAWLING:
 		return 0.0
 
+	var was_above_low_hp: bool = hp > LOW_HP_THRESHOLD
 	var dr: float = get_armor_damage_reduction()
 	var final_dmg: float = maxf(0.0, raw_dmg * (1.0 - dr))
 	hp = maxf(0.0, hp - final_dmg)
 	current_hp = hp
-	ModelLoaderHelper.play_sfx_3d(self, "player_hurt", global_position, 0.0, 0.06, false)
+
+	var has_direction: bool = (attacker_pos != Vector3.INF) and attacker_pos.is_finite()
+	var hit_angle_rad: float = compute_directional_hit_angle(attacker_pos) if has_direction else 0.0
+	last_hit_angle_rad = hit_angle_rad
+	last_hit_has_direction = has_direction
+
+	var hurt_pos: Vector3 = global_position if is_inside_tree() else position
+	ModelLoaderHelper.play_sfx_3d(self, "player_hurt", hurt_pos, 0.0, 0.06, false)
+
+	if is_local_player_authority():
+		_trigger_camera_damage_punch(final_dmg, hit_angle_rad, has_direction)
+		if was_above_low_hp and hp > 0.0 and hp <= LOW_HP_THRESHOLD:
+			_low_hp_heartbeat_timer = 0.08
+
 	hp_changed.emit(hp, max_hp)
 	damage_taken.emit(final_dmg, hp)
+	player_damaged_directional.emit(final_dmg, hp, max_hp, hit_angle_rad, has_direction)
 
 	if is_inside_tree() and get_tree() != null and is_local_player_authority():
+		get_tree().call_group(
+			"hud",
+			"on_local_player_damaged",
+			final_dmg,
+			hp,
+			max_hp,
+			hit_angle_rad,
+			has_direction
+		)
 		var hud: Node = get_tree().get_first_node_in_group("hud")
-		if hud != null and hud.has_method("trigger_damage_flash"):
+		if hud != null and not hud.has_method("on_local_player_damaged") and hud.has_method("trigger_damage_flash"):
 			hud.call("trigger_damage_flash", final_dmg)
 
 	if hp <= 0.0:
@@ -995,13 +1387,60 @@ func _apply_damage_local(raw_dmg: float) -> float:
 	return final_dmg
 
 
-func take_damage(raw_dmg: float, attacker: Node = null) -> float:
-	return apply_damage(raw_dmg, attacker)
+func _trigger_camera_damage_punch(final_dmg: float, hit_angle_rad: float, has_direction: bool) -> void:
+	var strength: float = clampf(final_dmg / 32.0, 0.28, 1.35)
+	_damage_punch_timer = DAMAGE_PUNCH_DURATION
+	_damage_punch_pitch = deg_to_rad(2.8 * strength)
+	var side_sign: float = -sin(hit_angle_rad) if (has_direction and absf(sin(hit_angle_rad)) > 0.15) else (1.0 if int(Time.get_ticks_msec()) % 2 == 0 else -1.0)
+	_damage_punch_roll = deg_to_rad(3.5 * strength) * side_sign
+	if fp_camera != null:
+		fp_camera.rotation.x = _damage_punch_pitch
+		fp_camera.rotation.z = _damage_punch_roll
+
+
+func _update_visceral_camera_trauma_and_low_hp(delta: float) -> void:
+	var target_cam_pitch: float = 0.0
+	var target_cam_roll: float = 0.0
+
+	if _damage_punch_timer > 0.0:
+		_damage_punch_timer = maxf(0.0, _damage_punch_timer - delta)
+		var punch_ratio: float = clampf(_damage_punch_timer / DAMAGE_PUNCH_DURATION, 0.0, 1.0)
+		var smooth_ease: float = punch_ratio * punch_ratio
+		target_cam_pitch += _damage_punch_pitch * smooth_ease
+		target_cam_roll += _damage_punch_roll * smooth_ease
+
+	if hp > 0.0 and hp <= LOW_HP_THRESHOLD and state != State.CUFFED_JAILED:
+		_low_hp_sway_accum += delta
+		var severity: float = clampf(1.0 - (hp / LOW_HP_THRESHOLD), 0.30, 1.0)
+		target_cam_pitch += deg_to_rad(0.46 * severity) * sin(_low_hp_sway_accum * 4.2)
+		target_cam_roll += deg_to_rad(0.68 * severity) * cos(_low_hp_sway_accum * 2.7)
+
+		_low_hp_heartbeat_timer -= delta
+		if _low_hp_heartbeat_timer <= 0.0:
+			_low_hp_heartbeat_timer = LOW_HP_HEARTBEAT_INTERVAL
+			ModelLoaderHelper.play_sfx_ui(self, "heartbeat_low_hp", -3.0)
+			low_hp_heartbeat_pulsed.emit(hp, max_hp)
+	else:
+		_low_hp_heartbeat_timer = 0.0
+
+	if fp_camera != null:
+		if _damage_punch_timer > 0.0 or (hp > 0.0 and hp <= LOW_HP_THRESHOLD):
+			fp_camera.rotation.x = target_cam_pitch
+			fp_camera.rotation.z = target_cam_roll
+		else:
+			fp_camera.rotation.x = move_toward(fp_camera.rotation.x, 0.0, delta * 3.5)
+			fp_camera.rotation.z = move_toward(fp_camera.rotation.z, 0.0, delta * 3.5)
+
+
+func take_damage(raw_dmg: float, attacker: Node = null, attacker_pos: Vector3 = Vector3.INF) -> float:
+	return apply_damage(raw_dmg, attacker, attacker_pos)
 
 
 func _enter_downed_crawling() -> void:
 	if state == State.CARRYING_HEAVY:
 		drop_carried_object(false)
+	elif state == State.CARRYING_LIGHT:
+		drop_carried_light_item(false)
 	if state == State.DRIVING_CAR and current_vehicle != null and current_vehicle.has_method("exit_car"):
 		current_vehicle.call("exit_car")
 
@@ -1112,6 +1551,8 @@ func _rpc_set_cuffed_in_jail(jail_pos: Vector3) -> void:
 func _apply_set_cuffed_in_jail_local(jail_pos: Vector3) -> void:
 	if state == State.CARRYING_HEAVY:
 		drop_carried_object(false)
+	elif state == State.CARRYING_LIGHT:
+		drop_carried_light_item(false)
 	if state == State.DRIVING_CAR and current_vehicle != null and current_vehicle.has_method("exit_car"):
 		current_vehicle.call("exit_car")
 
@@ -1168,6 +1609,8 @@ func free_from_jail(release_pos: Vector3 = Vector3.INF) -> void:
 func on_entered_vehicle(vehicle: Node3D) -> void:
 	if state == State.CARRYING_HEAVY:
 		drop_carried_object(false)
+	elif state == State.CARRYING_LIGHT:
+		drop_carried_light_item(false)
 	current_vehicle = vehicle
 	collision_layer = 0
 	velocity = Vector3.ZERO
@@ -1284,6 +1727,9 @@ func try_primary_action() -> bool:
 		if get_equipped_item_id() == "medkit":
 			return try_use_medkit_self()
 		return false
+	if state == State.CARRYING_LIGHT:
+		notify_message("Đang cầm vật nhẹ — Nhấn [B] cất vào túi hoặc [G] ném ra để dùng vũ khí!")
+		return false
 	if not can_use_weapons() or weapon_system == null:
 		return false
 	var res: Dictionary = weapon_system.execute_primary_action(get_equipped_item_id(), _get_aim_origin(), _get_aim_direction())
@@ -1346,14 +1792,27 @@ func update_armor_visuals(tier: int) -> void:
 func _refresh_equipped_viewmodel() -> void:
 	if equipped_model_anchor == null:
 		return
-	equipped_model_anchor.visible = (state == State.NORMAL)
 	var eq_id: String = get_equipped_item_id()
-	if eq_id == _equipped_viewmodel_id:
+	var is_light_loot: bool = (not eq_id.is_empty()) and ModelLoaderHelper.is_light_carryable_loot(self, eq_id)
+
+	if eq_id == _equipped_viewmodel_id and is_light_loot == _equipped_is_light_loot:
+		equipped_model_anchor.visible = (state == State.NORMAL and not _equipped_is_light_loot)
+		if light_loot_cradle_anchor != null:
+			light_loot_cradle_anchor.visible = (state == State.NORMAL and _equipped_is_light_loot)
 		return
+
 	_equipped_viewmodel_id = eq_id
+	_equipped_is_light_loot = is_light_loot
 
 	for child in equipped_model_anchor.get_children():
 		child.queue_free()
+	if light_loot_cradle_anchor != null:
+		for child2 in light_loot_cradle_anchor.get_children():
+			child2.queue_free()
+
+	equipped_model_anchor.visible = (state == State.NORMAL and not _equipped_is_light_loot)
+	if light_loot_cradle_anchor != null:
+		light_loot_cradle_anchor.visible = (state == State.NORMAL and _equipped_is_light_loot)
 
 	if eq_id.is_empty() or eq_id == "fists":
 		return
@@ -1361,6 +1820,23 @@ func _refresh_equipped_viewmodel() -> void:
 	var meta: Dictionary = ModelLoaderHelper.resolve_item_metadata(self, eq_id)
 	var paths: Array = meta.get("glb_paths", [])
 	var inst: Node3D = ModelLoaderHelper.instantiate_glb_or_null(paths)
+
+	if _equipped_is_light_loot and light_loot_cradle_anchor != null:
+		if inst == null:
+			var fb_mesh := MeshInstance3D.new()
+			var bm := BoxMesh.new()
+			bm.size = meta.get("size", Vector3(0.18, 0.08, 0.14))
+			fb_mesh.mesh = bm
+			var col: Color = meta.get("color", Color(1.0, 0.80, 0.20))
+			fb_mesh.material_override = ModelLoaderHelper.make_flat_material(col, 0.75, 0.28)
+			inst = fb_mesh
+		inst.name = "CradledLootModel"
+		inst.position = Vector3.ZERO
+		inst.rotation = Vector3(0.0, deg_to_rad(180.0) if eq_id == "gold_watch" else 0.0, 0.0)
+		inst.scale = Vector3(0.95, 0.95, 0.95)
+		light_loot_cradle_anchor.add_child(inst)
+		return
+
 	if inst != null:
 		# Fix P1.2: Weapon GLBs have grip centered at (0,0,0) pointing forward -Z,
 		# and EquippedModelAnchor sits right on RightHand's grip pocket!
@@ -1377,9 +1853,12 @@ func _set_state_internal(new_state: int) -> void:
 	state = new_state
 	is_jailed = (state == State.CUFFED_JAILED)
 	is_carrying_heavy = (state == State.CARRYING_HEAVY)
+	is_carrying_light = (state == State.CARRYING_LIGHT)
 	_sync_collision_for_state()
 	if equipped_model_anchor != null:
-		equipped_model_anchor.visible = (state == State.NORMAL)
+		equipped_model_anchor.visible = (state == State.NORMAL and not _equipped_is_light_loot)
+	if light_loot_cradle_anchor != null:
+		light_loot_cradle_anchor.visible = (state == State.NORMAL and _equipped_is_light_loot)
 	if visual_root_3p != null:
 		visual_root_3p.rotation.x = deg_to_rad(-78.0) if state == State.DOWNED_CRAWLING else 0.0
 	if not can_use_third_person_camera() and is_third_person:
@@ -1450,6 +1929,23 @@ func _update_interaction_prompt_scan() -> void:
 				return
 		current_prompt_text = "[G] Thả / Ném vật nặng đang bê"
 		return
+	if state == State.CARRYING_LIGHT:
+		var light_tgt: Node = _get_raycast_interact_target()
+		if light_tgt != null:
+			if light_tgt is WorldItem3D:
+				var wi_tgt: WorldItem3D = light_tgt as WorldItem3D
+				if wi_tgt.is_heavy_two_handed or wi_tgt.is_light_carryable_loot():
+					current_prompt_text = "[B] Cất vật đang cầm vào túi  |  [G] Ném / Thả"
+					return
+			if light_tgt.has_method("get_interaction_prompt"):
+				var l_mlist: Array[Dictionary] = light_tgt.get_method_list()
+				for l_md: Dictionary in l_mlist:
+					if str(l_md.get("name", "")) == "get_interaction_prompt":
+						var l_argc: int = (l_md.get("args", []) as Array).size()
+						current_prompt_text = str(light_tgt.call("get_interaction_prompt", self) if l_argc >= 1 else light_tgt.call("get_interaction_prompt"))
+						return
+		current_prompt_text = "[G] Ném / Thả  |  [B] Cất vào túi"
+		return
 	if state == State.DOWNED_CRAWLING:
 		var dtgt: Node = _get_raycast_interact_target()
 		if dtgt != null and dtgt.has_method("get_interaction_prompt") and (dtgt is TeamVan3D or dtgt.is_in_group("team_van")):
@@ -1482,7 +1978,10 @@ func _check_hotbar_slot_hotkeys(event: InputEvent) -> void:
 	]
 	for i: int in range(slot_actions.size()):
 		if InputMap.has_action(slot_actions[i]) and event.is_action_pressed(slot_actions[i]):
-			select_hotbar_slot(i)
+			if state == State.CARRYING_LIGHT:
+				try_pocket_carried_light_item(i)
+			else:
+				select_hotbar_slot(i)
 			return
 
 
@@ -1581,6 +2080,18 @@ func _ensure_hierarchy() -> void:
 		equipped_model_anchor.name = "EquippedModelAnchor"
 		fp_hands_root.add_child(equipped_model_anchor)
 	equipped_model_anchor.position = Vector3(0.16, -0.04, 0.0)
+
+	if light_loot_cradle_anchor == null:
+		light_loot_cradle_anchor = Node3D.new()
+		light_loot_cradle_anchor.name = "LightLootCradleAnchor"
+		fp_hands_root.add_child(light_loot_cradle_anchor)
+	light_loot_cradle_anchor.position = LIGHT_LOOT_HOTBAR_ANCHOR_POS
+
+	if light_carry_anchor == null:
+		light_carry_anchor = Marker3D.new()
+		light_carry_anchor.name = "LightCarryAnchor"
+		fp_camera.add_child(light_carry_anchor)
+	light_carry_anchor.position = LIGHT_CARRY_CAM_LOCAL
 
 	if heavy_carry_anchor == null:
 		heavy_carry_anchor = Marker3D.new()
