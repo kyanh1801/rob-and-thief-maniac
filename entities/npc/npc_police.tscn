@@ -38,13 +38,23 @@ script = ExtResource("1_brain")
 role = 2
 npc_display_name_vi = "Cảnh Sát Tuần Tra"
 model_glb_path = "res://assets/models/characters/npc_police.glb"
+max_hp = 150.0
+max_ko_hp = 105.0
 vision_range = 20.0
 patrol_speed = 3.0
-chase_speed = 5.3
+chase_speed = 5.05
+arrest_range = 1.65
+handcuff_windup_duration = 1.8
 
 [node name="BodyCollider" type="CollisionShape3D" parent="."]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.62, 0)
 shape = SubResource("CapsuleShape3D_body_phys")
+
+[node name="NavigationAgent3D" type="NavigationAgent3D" parent="."]
+path_desired_distance = 0.55
+target_desired_distance = 0.6
+radius = 0.36
+height = 1.72
 
 [node name="HeadHitbox" type="Area3D" parent="."]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.58, 0)

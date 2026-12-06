@@ -7,7 +7,7 @@ signal swat_units_spawned(units: Array[NPCBrain3D])
 @export var police_scene_path: String = "res://entities/npc/npc_police.tscn"
 @export var swat_scene_path: String = "res://entities/npc/npc_swat.tscn"
 @export var max_spawned_police: int = 4
-@export var max_spawned_swat: int = 4
+@export var max_spawned_swat: int = 2
 @export var spawn_offsets: PackedVector3Array = PackedVector3Array([
 	Vector3(-2.2, 0.0, 3.0),
 	Vector3(2.2, 0.0, 3.0),
@@ -20,6 +20,7 @@ var spawned_swat_units: Array[NPCBrain3D] = []
 var _last_seen_wanted_stars: int = 0
 var _last_incident_pos: Vector3 = Vector3.ZERO
 var _has_incident_pos: bool = false
+var _spawn_serial: int = 0
 
 
 func _ready() -> void:
@@ -89,8 +90,9 @@ func _handle_wanted_escalation(wanted_stars: int, target_pos: Vector3) -> void:
 		return
 	_prune_invalid_units()
 	if wanted_stars >= 3:
-		var needed_swat: int = maxi(0, mini(3, max_spawned_swat) - spawned_swat_units.size())
+		var needed_swat: int = maxi(0, mini(2, max_spawned_swat) - spawned_swat_units.size())
 		if needed_swat > 0:
+			_play_siren_sfx()
 			spawn_swat_squad(target_pos, needed_swat)
 		for swat: NPCBrain3D in spawned_swat_units:
 			if not swat.is_incapacitated():
@@ -100,6 +102,7 @@ func _handle_wanted_escalation(wanted_stars: int, target_pos: Vector3) -> void:
 		var target_count: int = mini(wanted_stars * 2, max_spawned_police)
 		var needed_police: int = maxi(0, target_count - spawned_police_units.size())
 		if needed_police > 0:
+			_play_siren_sfx()
 			spawn_police_patrol(target_pos, needed_police)
 		for cop: NPCBrain3D in spawned_police_units:
 			if not cop.is_incapacitated():
@@ -155,6 +158,11 @@ func _instantiate_unit(scene_path: String, fallback_role: NPCBrain3D.NPCRole, sl
 		npc = NPCBrain3D.new()
 		npc.role = fallback_role
 
+	_spawn_serial += 1
+	var prefix: String = "SpawnedSWAT" if fallback_role == NPCBrain3D.NPCRole.SWAT else "SpawnedPolice"
+	npc.name = "%s_%d" % [prefix, _spawn_serial]
+	npc.dispatched_by_spawner = true
+
 	var offset: Vector3 = Vector3(float(slot_idx) * 1.5, 0.0, 2.5)
 	if not spawn_offsets.is_empty():
 		offset = spawn_offsets[slot_idx % spawn_offsets.size()]
@@ -164,6 +172,14 @@ func _instantiate_unit(scene_path: String, fallback_role: NPCBrain3D.NPCRole, sl
 	if is_inside_tree() and npc.is_inside_tree():
 		npc.global_position = global_position + offset
 	return npc
+
+
+func _play_siren_sfx() -> void:
+	if not is_inside_tree():
+		return
+	var sfx: Node = get_tree().root.get_node_or_null("SfxManager")
+	if sfx != null and sfx.has_method("play_3d"):
+		sfx.call("play_3d", "police_siren", _safe_world_pos(), -1.0, 0.03, false)
 
 
 func _safe_world_pos() -> Vector3:

@@ -1,7 +1,7 @@
 class_name JailCellDoor3D
 extends StaticBody3D
 
-## Locked Police Station JailCell door.
+## Locked Police Station JailCell door with open iron prison bars.
 ## Unlockable from OUTSIDE by free teammates via Lockpick, Crowbar pry, weapon breach,
 ## or automatically when all Police Station guards are incapacitated!
 
@@ -24,7 +24,7 @@ signal cell_door_broken(peer_id: int, weapon_id: String)
 @export var is_open: bool = false
 @export var is_broken: bool = false
 @export var base_lockpick_duration: float = 3.5
-@export var base_lockpick_noise_radius: float = 10.0
+@export var base_lockpick_noise_radius: float = 4.8
 @export var max_door_hp: float = 100.0
 
 var door_hp: float = 100.0
@@ -67,20 +67,56 @@ func _ensure_structure() -> void:
 		_hinge_pivot.name = "HingePivot"
 		_hinge_pivot.position = Vector3(-0.6, 0.0, 0.0)
 		add_child(_hinge_pivot)
+	else:
+		for ch: Node in _hinge_pivot.get_children():
+			ch.queue_free()
 
-		var frame_mat := StandardMaterial3D.new()
-		frame_mat.albedo_color = Color(0.24, 0.27, 0.32, 1.0)
-		frame_mat.metallic = 0.85
-		frame_mat.roughness = 0.30
+	# Build genuine iron prison bars door with visible open gaps!
+	var steel_mat := StandardMaterial3D.new()
+	steel_mat.albedo_color = Color(0.50, 0.55, 0.62, 1.0)
+	steel_mat.metallic = 0.84
+	steel_mat.roughness = 0.28
 
-		var bar_door := MeshInstance3D.new()
-		bar_door.name = "JailBarsMesh"
-		var dm := BoxMesh.new()
-		dm.size = Vector3(1.2, 2.3, 0.10)
-		bar_door.mesh = dm
-		bar_door.position = Vector3(0.6, 1.15, 0.0)
-		bar_door.material_override = frame_mat
-		_hinge_pivot.add_child(bar_door)
+	var lock_mat := StandardMaterial3D.new()
+	lock_mat.albedo_color = Color(0.82, 0.64, 0.20, 1.0)
+	lock_mat.metallic = 0.88
+	lock_mat.roughness = 0.24
+
+	# Top & bottom horizontal rails
+	for ry: float in [0.06, 1.15, 2.26]:
+		var rail := MeshInstance3D.new()
+		var rbox := BoxMesh.new()
+		rbox.size = Vector3(1.20, 0.06, 0.07)
+		rail.mesh = rbox
+		rail.position = Vector3(0.60, ry, 0.0)
+		rail.material_override = steel_mat
+		_hinge_pivot.add_child(rail)
+
+	# Outer stiles + 4 vertical prison bars with clear ~0.19m open gaps
+	var bar_x_positions: Array[float] = [0.04, 0.26, 0.48, 0.72, 0.94, 1.16]
+	for i: int in range(bar_x_positions.size()):
+		var bar := MeshInstance3D.new()
+		bar.name = "DoorBar_%d" % i
+		var cyl := CylinderMesh.new()
+		var is_stile: bool = (i == 0 or i == bar_x_positions.size() - 1)
+		cyl.top_radius = 0.032 if is_stile else 0.022
+		cyl.bottom_radius = cyl.top_radius
+		cyl.height = 2.28
+		cyl.radial_segments = 8
+		bar.mesh = cyl
+		bar.position = Vector3(bar_x_positions[i], 1.15, 0.0)
+		bar.material_override = steel_mat
+		_hinge_pivot.add_child(bar)
+
+	# Brass lock box on latch side
+	var lock_box := MeshInstance3D.new()
+	lock_box.name = "LockPlate"
+	var lbm := BoxMesh.new()
+	lbm.size = Vector3(0.14, 0.22, 0.11)
+	lock_box.mesh = lbm
+	lock_box.position = Vector3(1.10, 1.15, 0.0)
+	lock_box.material_override = lock_mat
+	_hinge_pivot.add_child(lock_box)
 
 
 func lock_cell_door() -> void:
@@ -89,12 +125,15 @@ func lock_cell_door() -> void:
 	is_locked = true
 	is_open = false
 	_sync_visuals()
+	_broadcast_door_state()
 
 
 func unlock_and_open(peer_id: int = 0, method: String = "station_clear") -> void:
 	is_locked = false
 	is_open = true
 	_sync_visuals()
+	_play_sfx_3d("door_open", -2.0)
+	_broadcast_door_state()
 	cell_door_unlocked.emit(peer_id, method)
 	if police_station != null and police_station.has_method("on_jail_cell_opened"):
 		police_station.call("on_jail_cell_opened", method, peer_id)
@@ -120,6 +159,8 @@ func interact(player: Node) -> bool:
 
 	is_open = not is_open
 	_sync_visuals()
+	_play_sfx_3d("door_open", -3.0)
+	_broadcast_door_state()
 	if is_open and police_station != null and police_station.has_method("on_jail_cell_opened"):
 		police_station.call("on_jail_cell_opened", "manual", peer_id)
 	return true
@@ -146,10 +187,17 @@ func try_lockpick(peer_id: int = 1) -> Dictionary:
 	var lv: int = _get_lockpick_lv(peer_id)
 	var speed_mult: float = 1.5 if lv >= 1 else 1.0
 	var duration: float = base_lockpick_duration / speed_mult
-	var noise: float = 0.0 if lv >= 2 else (base_lockpick_noise_radius * (0.7 if lv == 1 else 1.0))
+	var noise: float = 0.0
+	if lv == 0:
+		noise = base_lockpick_noise_radius
+	elif lv == 1:
+		noise = 2.5
 	if noise > 0.0:
 		_emit_noise(noise, "jail_lockpick", peer_id)
 
+	_play_sfx_3d("lockpick_tick", -2.5)
+	if _can_send_rpc() and not multiplayer.is_server():
+		_rpc_client_request_unlock.rpc_id(1, peer_id, "lockpick")
 	unlock_and_open(peer_id, "lockpick")
 	return {
 		"ok": true,
@@ -162,7 +210,10 @@ func try_lockpick(peer_id: int = 1) -> Dictionary:
 func try_pry_with_crowbar(peer_id: int = 1) -> bool:
 	if is_broken or _is_peer_jailed(peer_id):
 		return false
-	_emit_noise(22.0, "jail_crowbar_pry", peer_id)
+	_emit_noise(20.0, "jail_crowbar_pry", peer_id)
+	_play_sfx_3d("door_smash", -1.5)
+	if _can_send_rpc() and not multiplayer.is_server():
+		_rpc_client_request_unlock.rpc_id(1, peer_id, "crowbar")
 	unlock_and_open(peer_id, "crowbar")
 	return true
 
@@ -179,21 +230,28 @@ func take_weapon_hit(hit_info: Dictionary) -> bool:
 	if _is_peer_jailed(peer_id):
 		return false
 
+	if _can_send_rpc() and not multiplayer.is_server() and not bool(hit_info.get("_from_rpc", false)):
+		_rpc_client_weapon_breach_hit.rpc_id(1, weapon_id, peer_id)
+		return true
+
 	var dmg: float = max_door_hp / float(hits_needed)
 	door_hp = maxf(0.0, door_hp - dmg - 0.01)
 	if police_station != null and police_station.has_method("on_station_attacked"):
-		police_station.call("on_station_attacked", global_position, false)
+		police_station.call("on_station_attacked", _safe_world_pos(), false)
 
 	if door_hp <= 0.0:
 		is_broken = true
 		is_locked = false
 		is_open = true
+		_play_sfx_3d("door_smash", -1.0)
 		_emit_noise(25.0, "jail_door_breach", peer_id)
 		_sync_visuals()
+		_broadcast_door_state()
 		cell_door_broken.emit(peer_id, weapon_id)
 		if police_station != null and police_station.has_method("on_jail_cell_opened"):
 			police_station.call("on_jail_cell_opened", "weapon_breach", peer_id)
 	else:
+		_play_sfx_3d("hit_ko_thud", -2.5)
 		_emit_noise(16.0, "jail_door_hit", peer_id)
 	return true
 
@@ -218,6 +276,55 @@ func _sync_visuals() -> void:
 		else:
 			_hinge_pivot.visible = true
 			_hinge_pivot.rotation.y = deg_to_rad(-95.0) if is_open else 0.0
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _rpc_client_request_unlock(peer_id: int, method: String) -> void:
+	if multiplayer.is_server():
+		unlock_and_open(peer_id, method)
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _rpc_client_weapon_breach_hit(weapon_id: String, peer_id: int) -> void:
+	if multiplayer.is_server():
+		take_weapon_hit({"weapon_id": weapon_id, "peer_id": peer_id, "_from_rpc": true})
+
+
+func _broadcast_door_state() -> void:
+	if _can_send_rpc() and multiplayer.is_server():
+		_rpc_sync_door_state.rpc(is_locked, is_open, is_broken, door_hp)
+
+
+@rpc("authority", "call_remote", "reliable")
+func _rpc_sync_door_state(locked_now: bool, open_now: bool, broken_now: bool, hp_now: float) -> void:
+	is_locked = locked_now
+	is_open = open_now
+	is_broken = broken_now
+	door_hp = hp_now
+	_sync_visuals()
+
+
+func _can_send_rpc() -> bool:
+	if not is_inside_tree() or multiplayer == null or multiplayer.multiplayer_peer == null:
+		return false
+	if multiplayer.multiplayer_peer.get_connection_status() != MultiplayerPeer.CONNECTION_CONNECTED:
+		return false
+	var nm: Node = get_tree().root.get_node_or_null("NetworkManager")
+	if nm != null and "is_online_multiplayer" in nm:
+		return bool(nm.get("is_online_multiplayer"))
+	return false
+
+
+func _safe_world_pos() -> Vector3:
+	return global_position if is_inside_tree() else position
+
+
+func _play_sfx_3d(sfx_id: String, vol_db: float = -2.0) -> void:
+	if not is_inside_tree():
+		return
+	var sfx: Node = get_tree().root.get_node_or_null("SfxManager")
+	if sfx != null and sfx.has_method("play_3d"):
+		sfx.call("play_3d", sfx_id, _safe_world_pos(), vol_db, 0.05, false)
 
 
 func _is_peer_jailed(peer_id: int) -> bool:
@@ -249,7 +356,7 @@ func _emit_noise(radius: float, src: String, peer_id: int) -> void:
 		return
 	var nb: Node = get_tree().root.get_node_or_null("NoiseBus")
 	if nb != null and nb.has_method("emit_noise"):
-		nb.call("emit_noise", global_position, radius, src, peer_id)
+		nb.call("emit_noise", _safe_world_pos(), radius, src, peer_id)
 
 
 func _extract_peer_id(player: Node) -> int:

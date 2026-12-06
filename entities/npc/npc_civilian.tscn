@@ -38,13 +38,22 @@ script = ExtResource("1_brain")
 role = 0
 npc_display_name_vi = "Dân Thường"
 model_glb_path = "res://assets/models/characters/npc_civilian.glb"
+max_hp = 100.0
+max_ko_hp = 100.0
 vision_range = 14.0
-patrol_speed = 2.3
+patrol_speed = 2.35
 panic_run_speed = 4.5
+chase_speed = 4.2
 
 [node name="BodyCollider" type="CollisionShape3D" parent="."]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.62, 0)
 shape = SubResource("CapsuleShape3D_body_phys")
+
+[node name="NavigationAgent3D" type="NavigationAgent3D" parent="."]
+path_desired_distance = 0.55
+target_desired_distance = 0.6
+radius = 0.36
+height = 1.72
 
 [node name="HeadHitbox" type="Area3D" parent="."]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.58, 0)

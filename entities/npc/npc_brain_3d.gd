@@ -27,6 +27,8 @@ const LAYER_NPC_HITBOX: int = 1 << 3
 const LAYER_CARRYABLE_HEAVY: int = 1 << 4
 const LAYER_ZONE_TRIGGER: int = 1 << 7
 
+const WALL_SOUND_OCCLUSION_FACTOR: float = 0.45
+
 signal state_changed(old_state: int, new_state: int)
 signal woke_up_from_noise(noise_pos: Vector3, source_type: String)
 signal police_call_started(caller: NPCBrain3D, is_lethal: bool, target_body: NPCBrain3D)
@@ -35,12 +37,17 @@ signal police_call_completed(caller: NPCBrain3D, wanted_stars: int, is_lethal: b
 signal npc_knocked_out(npc: NPCBrain3D, duration: float)
 signal npc_zip_tied(npc: NPCBrain3D)
 signal npc_eliminated(npc: NPCBrain3D, weapon_id: String)
+signal handcuff_windup_started(officer: NPCBrain3D, player: Node3D)
+signal handcuff_windup_canceled(officer: NPCBrain3D)
 signal player_handcuffed(officer: NPCBrain3D, player: Node3D)
 
 @export var role: NPCRole = NPCRole.CIVILIAN
 @export var npc_display_name_vi: String = "Dân Thường"
 @export var model_glb_path: String = "res://assets/models/characters/npc_civilian.glb"
 @export var max_hp: float = 100.0
+@export var max_ko_hp: float = 100.0
+@export var immune_to_cheap_melee_ko: bool = false
+@export var has_riot_helmet: bool = false
 @export var ko_duration_seconds: float = 60.0
 @export var call_duration_seconds: float = 5.0
 @export var vision_range: float = 15.0
@@ -48,9 +55,11 @@ signal player_handcuffed(officer: NPCBrain3D, player: Node3D)
 @export var hearing_sensitivity: float = 1.0
 @export var noise_wake_threshold: float = 0.5
 @export var patrol_speed: float = 2.4
-@export var panic_run_speed: float = 4.6
-@export var chase_speed: float = 5.0
-@export var arrest_range: float = 2.25
+@export var panic_run_speed: float = 4.5
+@export var chase_speed: float = 4.65
+@export var arrest_range: float = 1.65
+@export var handcuff_windup_duration: float = 1.8
+@export var swat_aim_delay_duration: float = 0.45
 @export var patrol_waypoints: PackedVector3Array = PackedVector3Array()
 @export var patrol_waypoint_nodes: Array[NodePath] = []
 @export var is_station_officer: bool = false
@@ -73,6 +82,7 @@ var is_zip_tied: bool = false
 var is_hidden_in_cover: bool = false
 var is_being_carried: bool = false
 var is_heavy_carryable: bool = false
+var dispatched_by_spawner: bool = false
 var weight_class: String = "HEAVY_TWO_HAND"
 
 ## Active Police Call Tracking
@@ -81,7 +91,14 @@ var pending_report_lethal: bool = false
 var pending_report_self_wakeup: bool = false
 var pending_report_intruder: bool = false
 
-## Combat & Navigation State
+## Handcuff 1.8s Windup & SWAT Aim Delay
+var is_handcuffing: bool = false
+var handcuff_windup_timer: float = 0.0
+var handcuff_target_player: Node3D = null
+var swat_aim_timer: float = 0.45
+var _had_swat_los: bool = false
+
+## Combat, Hearing & Navigation State
 var current_target_player: Node3D = null
 var last_known_threat_pos: Vector3 = Vector3.ZERO
 var has_threat_pos: bool = false
@@ -91,16 +108,21 @@ var attack_cooldown_timer: float = 0.0
 var vision_scan_timer: float = 0.0
 var ping_highlight_timer: float = 0.0
 var is_ping_highlighted: bool = false
+var last_effective_noise_radius: float = 0.0
+var last_noise_was_wall_occluded: bool = false
 var carrier_node: Node3D = null
 
 var head_hitbox: NPCHitbox3D = null
 var body_hitbox: NPCHitbox3D = null
 var body_collider: CollisionShape3D = null
+var nav_agent: NavigationAgent3D = null
 var visual_root: Node3D = null
 var ziptie_visual: MeshInstance3D = null
 var call_billboard_root: Node3D = null
 var call_label_3d: Label3D = null
 var call_bar_fill_pivot: Node3D = null
+var sleep_indicator_label: Label3D = null
+var _sleep_bob_time: float = 0.0
 
 var _resolved_waypoints: Array[Vector3] = []
 var _waypoint_index: int = 0
@@ -111,6 +133,14 @@ var _recent_shot_ids: Array[int] = []
 var _ping_overlay_material: StandardMaterial3D = null
 var _rng: RandomNumberGenerator = RandomNumberGenerator.new()
 
+## Navigation & Anti-Wall-Rubbing State
+var _nav_repath_timer: float = 0.0
+var _last_nav_target: Vector3 = Vector3.INF
+var _stuck_check_timer: float = 0.0
+var _stuck_anchor_pos: Vector3 = Vector3.ZERO
+var _wall_rub_frames: int = 0
+var _net_sync_timer: float = 0.0
+
 
 func _init() -> void:
 	collision_layer = 0
@@ -120,18 +150,20 @@ func _init() -> void:
 
 func _ready() -> void:
 	_spawn_origin = _safe_world_pos()
-	hp = max_hp
-	ko_hp = max_hp
+	_stuck_anchor_pos = _spawn_origin
 	add_to_group("npc")
 	add_to_group("npcs")
 	add_to_group("pingable")
 	add_to_group("interactable")
 	_apply_role_defaults()
+	hp = max_hp
+	ko_hp = max_ko_hp
 	_ensure_structure()
 	_build_default_waypoints()
 	_connect_noise_bus()
 	_initialize_starting_state()
 	_update_physics_layers_for_state()
+	_update_sleep_visuals()
 	_update_call_billboard()
 
 
@@ -142,49 +174,69 @@ func _apply_role_defaults() -> void:
 				npc_display_name_vi = "Dân Thường"
 			if model_glb_path.is_empty():
 				model_glb_path = "res://assets/models/characters/npc_civilian.glb"
+			max_hp = 100.0 if is_equal_approx(max_hp, 100.0) else max_hp
+			max_ko_hp = 100.0 if is_equal_approx(max_ko_hp, 100.0) else max_ko_hp
+			patrol_speed = 2.35
+			chase_speed = 4.20
+			add_to_group("npc_civilian")
 		NPCRole.GUARD:
 			if npc_display_name_vi == "Dân Thường" or npc_display_name_vi.is_empty():
-				npc_display_name_vi = "Bảo Vệ"
+				npc_display_name_vi = "Bảo Vệ Nhà Giàu"
 			if model_glb_path.ends_with("npc_civilian.glb") or model_glb_path.is_empty():
 				model_glb_path = "res://assets/models/characters/npc_guard.glb"
+			if is_equal_approx(max_hp, 100.0):
+				max_hp = 130.0
+			if is_equal_approx(max_ko_hp, 100.0):
+				max_ko_hp = 100.0
 			vision_range = maxf(vision_range, 18.0)
-			patrol_speed = maxf(patrol_speed, 2.8)
-			chase_speed = maxf(chase_speed, 4.9)
+			patrol_speed = 2.80
+			chase_speed = 4.65
 			add_to_group("npc_guard")
 		NPCRole.POLICE:
 			if npc_display_name_vi == "Dân Thường" or npc_display_name_vi.is_empty():
-				npc_display_name_vi = "Cảnh Sát"
+				npc_display_name_vi = "Cảnh Sát Tuần Tra"
 			if model_glb_path.ends_with("npc_civilian.glb") or model_glb_path.is_empty():
 				model_glb_path = "res://assets/models/characters/npc_police.glb"
+			if is_equal_approx(max_hp, 100.0):
+				max_hp = 150.0
+			if is_equal_approx(max_ko_hp, 100.0):
+				max_ko_hp = 105.0
 			vision_range = maxf(vision_range, 20.0)
-			patrol_speed = maxf(patrol_speed, 3.0)
-			chase_speed = maxf(chase_speed, 5.3)
+			patrol_speed = 3.00
+			chase_speed = 5.05
 			add_to_group("npc_police")
 		NPCRole.SWAT:
 			if npc_display_name_vi == "Dân Thường" or npc_display_name_vi.is_empty():
 				npc_display_name_vi = "Đặc Nhiệm SWAT"
 			if model_glb_path.ends_with("npc_civilian.glb") or model_glb_path.is_empty():
 				model_glb_path = "res://assets/models/characters/npc_swat.glb"
-			vision_range = maxf(vision_range, 28.0)
-			patrol_speed = maxf(patrol_speed, 3.6)
-			chase_speed = maxf(chase_speed, 5.8)
+			if is_equal_approx(max_hp, 100.0):
+				max_hp = 240.0
+			if is_equal_approx(max_ko_hp, 100.0):
+				max_ko_hp = 240.0
+			immune_to_cheap_melee_ko = true
+			has_riot_helmet = true
+			vision_range = maxf(vision_range, 24.0)
+			patrol_speed = 3.50
+			chase_speed = 5.35
+			swat_aim_timer = swat_aim_delay_duration
 			add_to_group("npc_swat")
 
 
 func _initialize_starting_state() -> void:
 	if role == NPCRole.CIVILIAN and not has_woken_permanently:
 		_set_state(State.SLEEPING)
-	elif role == NPCRole.SWAT:
+	elif role == NPCRole.SWAT and (dispatched_by_spawner or _get_wanted_stars() >= 3):
 		has_woken_permanently = true
 		_set_state(State.COMBAT_CHASE)
 	else:
-		# Guards and Street/Station Police start awake patrolling from 21:00
+		# Guards, Street/Station Police, and pre-placed Vault Sentinel SWAT start awake patrolling
 		has_woken_permanently = true
 		_set_state(State.ALERT_PATROL)
 
 
 func _ensure_structure() -> void:
-	# 1. Inner CharacterBody3D physics capsule (strictly inside BodyHitbox so Area3D hitboxes intercept rays first)
+	# 1. Inner CharacterBody3D physics capsule
 	var existing_col: Node = get_node_or_null("BodyCollider")
 	if existing_col is CollisionShape3D:
 		body_collider = existing_col as CollisionShape3D
@@ -198,7 +250,20 @@ func _ensure_structure() -> void:
 		body_collider.position = Vector3(0.0, 0.62, 0.0)
 		add_child(body_collider)
 
-	# 2. HeadHitbox (Layer 4 NPC_Hitbox, is_head = true)
+	# 2. NavigationAgent3D for doorway & corridor pathing
+	var existing_nav: Node = get_node_or_null("NavigationAgent3D")
+	if existing_nav is NavigationAgent3D:
+		nav_agent = existing_nav as NavigationAgent3D
+	else:
+		nav_agent = NavigationAgent3D.new()
+		nav_agent.name = "NavigationAgent3D"
+		nav_agent.path_desired_distance = 0.55
+		nav_agent.target_desired_distance = 0.60
+		nav_agent.radius = 0.36
+		nav_agent.height = 1.72
+		add_child(nav_agent)
+
+	# 3. HeadHitbox (Layer 4 NPC_Hitbox, is_head = true)
 	var existing_head: Node = get_node_or_null("HeadHitbox")
 	if existing_head is NPCHitbox3D:
 		head_hitbox = existing_head as NPCHitbox3D
@@ -216,7 +281,7 @@ func _ensure_structure() -> void:
 	head_hitbox.is_head = true
 	head_hitbox.npc_brain = self
 
-	# 3. BodyHitbox (Layer 4 NPC_Hitbox, is_head = false)
+	# 4. BodyHitbox (Layer 4 NPC_Hitbox, is_head = false)
 	var existing_body: Node = get_node_or_null("BodyHitbox")
 	if existing_body is NPCHitbox3D:
 		body_hitbox = existing_body as NPCHitbox3D
@@ -235,7 +300,7 @@ func _ensure_structure() -> void:
 	body_hitbox.is_head = false
 	body_hitbox.npc_brain = self
 
-	# 4. VisualRoot (.glb model if imported, otherwise procedural low-poly character mesh)
+	# 5. VisualRoot (.glb model if imported, otherwise procedural low-poly character mesh)
 	var existing_vis: Node = get_node_or_null("VisualRoot")
 	if existing_vis is Node3D:
 		visual_root = existing_vis as Node3D
@@ -246,7 +311,7 @@ func _ensure_structure() -> void:
 	if visual_root.get_child_count() == 0:
 		_populate_visual_model()
 
-	# 5. Zip-tie visual indicator on back/wrists
+	# 6. Zip-tie visual indicator on back/wrists
 	var existing_zt: Node = visual_root.get_node_or_null("ZiptieVisual")
 	if existing_zt is MeshInstance3D:
 		ziptie_visual = existing_zt as MeshInstance3D
@@ -264,7 +329,7 @@ func _ensure_structure() -> void:
 		ziptie_visual.visible = false
 		visual_root.add_child(ziptie_visual)
 
-	# 6. 3D Billboard Progress Bar (0.0 -> 5.0s) above NPC head
+	# 7. 3D Billboard Progress Bar (5s Police Call & 1.8s Handcuff Windup)
 	var existing_bb: Node = get_node_or_null("CallProgressBillboard")
 	if existing_bb is Node3D:
 		call_billboard_root = existing_bb as Node3D
@@ -318,6 +383,22 @@ func _ensure_structure() -> void:
 
 		call_billboard_root.visible = false
 
+	# 8. Sleeping Civilian "💤" Indicator Billboard
+	var existing_sleep_lbl: Node = get_node_or_null("SleepZzzLabel")
+	if existing_sleep_lbl is Label3D:
+		sleep_indicator_label = existing_sleep_lbl as Label3D
+	else:
+		sleep_indicator_label = Label3D.new()
+		sleep_indicator_label.name = "SleepZzzLabel"
+		sleep_indicator_label.position = Vector3(0.0, 1.48, 0.0)
+		sleep_indicator_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+		sleep_indicator_label.font_size = 32
+		sleep_indicator_label.outline_size = 8
+		sleep_indicator_label.modulate = Color(0.58, 0.85, 1.0, 0.96)
+		sleep_indicator_label.text = "💤 Đang ngủ say..."
+		sleep_indicator_label.visible = false
+		add_child(sleep_indicator_label)
+
 
 func _populate_visual_model() -> void:
 	var loaded_model: bool = false
@@ -332,8 +413,7 @@ func _populate_visual_model() -> void:
 	if loaded_model:
 		return
 
-	# Procedural flat-shaded PBR fallback matching Head/Torso/Arms/Legs structure
-	var outfit_color: Color = Color(0.45, 0.55, 0.65, 1.0)
+	var outfit_color: Color = Color(0.46, 0.58, 0.72, 1.0)
 	var head_color: Color = Color(0.88, 0.73, 0.60, 1.0)
 	var emissive_visor: bool = false
 	var visor_color: Color = Color(1.0, 0.2, 0.1, 1.0)
@@ -427,12 +507,14 @@ func _build_default_waypoints() -> void:
 	if _resolved_waypoints.is_empty():
 		var o: Vector3 = _spawn_origin
 		_resolved_waypoints = [
-			o + Vector3(2.8, 0.0, 0.0),
-			o + Vector3(2.8, 0.0, 2.8),
-			o + Vector3(-2.8, 0.0, 2.8),
-			o + Vector3(-2.8, 0.0, -2.2),
+			o + Vector3(2.2, 0.0, 0.0),
+			o + Vector3(2.2, 0.0, 2.2),
+			o + Vector3(-2.2, 0.0, 2.2),
+			o + Vector3(-2.2, 0.0, -1.8),
 		]
 
+
+## NoiseBus & Wall Sound Occlusion (0.45x through LAYER_WORLD_WALL)
 
 func _connect_noise_bus() -> void:
 	if not is_inside_tree():
@@ -451,6 +533,8 @@ func _on_noise_bus_emitted(
 	arg3: Variant = -1,
 	_arg4: Variant = null
 ) -> void:
+	if not is_network_authority():
+		return
 	if arg0 is Dictionary:
 		var d: Dictionary = arg0 as Dictionary
 		var d_pos: Vector3 = d.get("position", d.get("pos", Vector3.ZERO)) as Vector3
@@ -467,6 +551,52 @@ func _on_noise_bus_emitted(
 		hear_noise(n_pos, n_rad, n_src, n_pid)
 
 
+func is_noise_occluded_by_wall(noise_pos: Vector3) -> bool:
+	if not is_inside_tree() or get_world_3d() == null:
+		return false
+	var space: PhysicsDirectSpaceState3D = get_world_3d().direct_space_state
+	if space == null:
+		return false
+
+	var self_pos: Vector3 = _safe_world_pos()
+	var ear_pos: Vector3 = self_pos + Vector3(0.0, 1.45, 0.0)
+	var src_y: float = maxf(noise_pos.y + 0.75, self_pos.y + 0.75)
+	var src_pos: Vector3 = Vector3(noise_pos.x, src_y, noise_pos.z)
+	if src_pos.distance_squared_to(ear_pos) < 0.04:
+		return false
+
+	var query: PhysicsRayQueryParameters3D = PhysicsRayQueryParameters3D.create(
+		src_pos,
+		ear_pos,
+		LAYER_WORLD_WALL
+	)
+	query.collide_with_areas = false
+	query.collide_with_bodies = true
+	query.exclude = [get_rid()]
+	var hit: Dictionary = space.intersect_ray(query)
+	if hit.is_empty():
+		return false
+	var hit_normal: Vector3 = hit.get("normal", Vector3.ZERO) as Vector3
+	# Only attenuate on vertical/sloped architectural walls, never horizontal floor slabs
+	return absf(hit_normal.y) < 0.75
+
+
+func compute_effective_noise_radius(noise_pos: Vector3, base_radius: float, source_type: String = "") -> float:
+	if base_radius <= 0.0:
+		last_noise_was_wall_occluded = false
+		last_effective_noise_radius = 0.0
+		return 0.0
+	var src_lower: String = source_type.to_lower()
+	# Fake camera alarms broadcast electronically on security feed, otherwise apply 0.45x wall occlusion
+	var occluded: bool = false
+	if not src_lower.contains("fake_camera"):
+		occluded = is_noise_occluded_by_wall(noise_pos)
+	last_noise_was_wall_occluded = occluded
+	var wall_mult: float = WALL_SOUND_OCCLUSION_FACTOR if occluded else 1.0
+	last_effective_noise_radius = base_radius * wall_mult * hearing_sensitivity
+	return last_effective_noise_radius
+
+
 func hear_noise(noise_pos: Vector3, radius: float, source_type: String = "", _peer_id: int = -1) -> bool:
 	if is_incapacitated():
 		return false
@@ -476,9 +606,9 @@ func hear_noise(noise_pos: Vector3, radius: float, source_type: String = "", _pe
 	if src_lower == "npc_footstep" or src_lower == "ambient":
 		return false
 
-	var effective_radius: float = radius * hearing_sensitivity
-	var dist: float = global_position.distance_to(noise_pos)
-	if dist > effective_radius or radius < noise_wake_threshold:
+	var effective_radius: float = compute_effective_noise_radius(noise_pos, radius, source_type)
+	var dist: float = _safe_world_pos().distance_to(noise_pos)
+	if dist > effective_radius or effective_radius < noise_wake_threshold:
 		return false
 
 	# Civilian asleep at 21:00 -> wakes up permanently for the night & continuously patrols rooms!
@@ -505,12 +635,20 @@ func wake_up_permanently(first_check_pos: Vector3 = Vector3.INF, source_type: St
 	has_woken_permanently = true
 	var self_pos: Vector3 = _safe_world_pos()
 	var check_pt: Vector3 = self_pos if first_check_pos == Vector3.INF else first_check_pos
+	if _resolved_waypoints.is_empty():
+		_build_default_waypoints()
+
+	# Only prepend first_check_pos if unobstructed by wall/closed door, else pick a clear interior room point!
 	if first_check_pos != Vector3.INF:
-		# Prepend noise origin so civilian checks where the sound came from while continuously patrolling
-		if _resolved_waypoints.is_empty():
-			_build_default_waypoints()
-		_resolved_waypoints.insert(0, Vector3(check_pt.x, self_pos.y, check_pt.z))
-		_waypoint_index = 0
+		var flat_check: Vector3 = Vector3(check_pt.x, self_pos.y, check_pt.z)
+		if _ray_unobstructed_by_wall(self_pos + Vector3(0.0, 0.9, 0.0), flat_check + Vector3(0.0, 0.9, 0.0)):
+			_resolved_waypoints.insert(0, flat_check)
+			_waypoint_index = 0
+		else:
+			var interior_pt: Vector3 = _pick_unobstructed_escape_point()
+			_resolved_waypoints.insert(0, interior_pt)
+			_waypoint_index = 0
+
 	_set_state(State.ALERT_PATROL)
 	_set_ragdoll_pose(false)
 	woke_up_from_noise.emit(check_pt, source_type)
@@ -526,6 +664,8 @@ func investigate_point(target_pos: Vector3, duration: float = 6.0) -> void:
 	_set_state(State.INVESTIGATING)
 
 
+## Physics Process, NavigationAgent3D + 5-Ray Jolt Wall Avoidance & Co-op Sync
+
 func _physics_process(delta: float) -> void:
 	if ping_highlight_timer > 0.0:
 		ping_highlight_timer = maxf(0.0, ping_highlight_timer - delta)
@@ -538,11 +678,22 @@ func _physics_process(delta: float) -> void:
 	if is_being_carried:
 		if carrier_node != null and is_instance_valid(carrier_node):
 			var forward_dir: Vector3 = -carrier_node.global_transform.basis.z.normalized()
-			global_position = carrier_node.global_position + Vector3(0.0, 1.05, 0.0) + forward_dir * 0.85
+			global_position = carrier_node.global_position + Vector3(0.0, 0.72, 0.0) + forward_dir * 0.88
+		return
+
+	# Remote Co-op clients mirror Host's authoritative NPC state & billboard updates
+	if not is_network_authority():
+		if state == State.SLEEPING and sleep_indicator_label != null and sleep_indicator_label.visible:
+			_sleep_bob_time += delta
+			sleep_indicator_label.position.y = 1.48 + sin(_sleep_bob_time * 2.2) * 0.07
+		_update_call_billboard()
 		return
 
 	match state:
 		State.SLEEPING:
+			_sleep_bob_time += delta
+			if sleep_indicator_label != null and sleep_indicator_label.visible:
+				sleep_indicator_label.position.y = 1.48 + sin(_sleep_bob_time * 2.2) * 0.07
 			_apply_gravity_and_friction(delta)
 		State.IDLE_PATROL, State.ALERT_PATROL:
 			_process_patrol(delta)
@@ -564,13 +715,14 @@ func _physics_process(delta: float) -> void:
 		State.ZIP_TIED, State.ELIMINATED:
 			_apply_gravity_and_friction(delta)
 
+	_broadcast_npc_net_tick(delta)
+
 
 func _apply_gravity_and_friction(delta: float) -> void:
 	if not is_on_floor():
 		velocity.y -= 18.0 * delta
-	else:
-		if velocity.y < 0.0:
-			velocity.y = 0.0
+	elif velocity.y < 0.0:
+		velocity.y = 0.0
 	velocity.x = move_toward(velocity.x, 0.0, 14.0 * delta)
 	velocity.z = move_toward(velocity.z, 0.0, 14.0 * delta)
 	if velocity.length_squared() > 0.0004:
@@ -579,17 +731,26 @@ func _apply_gravity_and_friction(delta: float) -> void:
 
 func _move_toward_point(target_pos: Vector3, move_spd: float, delta: float) -> float:
 	var flat_delta: Vector3 = Vector3(target_pos.x - global_position.x, 0.0, target_pos.z - global_position.z)
-	var dist: float = flat_delta.length()
-	if dist > 0.15:
-		var dir: Vector3 = flat_delta / dist
-		velocity.x = dir.x * move_spd
-		velocity.z = dir.z * move_spd
-		if visual_root != null and not is_incapacitated():
-			var target_yaw: float = atan2(-dir.x, -dir.z)
-			visual_root.rotation.y = lerp_angle(visual_root.rotation.y, target_yaw, minf(1.0, 10.0 * delta))
-	else:
+	var direct_dist: float = flat_delta.length()
+
+	if move_spd <= 0.01 or direct_dist <= 0.16:
 		velocity.x = 0.0
 		velocity.z = 0.0
+		_wall_rub_frames = 0
+		if not is_on_floor():
+			velocity.y -= 18.0 * delta
+		elif velocity.y < 0.0:
+			velocity.y = 0.0
+		move_and_slide()
+		return direct_dist
+
+	var desired_dir: Vector3 = _compute_nav_and_steered_dir(target_pos, flat_delta / direct_dist, delta)
+	velocity.x = desired_dir.x * move_spd
+	velocity.z = desired_dir.z * move_spd
+
+	if visual_root != null and not is_incapacitated() and desired_dir.length_squared() > 0.001:
+		var target_yaw: float = atan2(-desired_dir.x, -desired_dir.z)
+		visual_root.rotation.y = lerp_angle(visual_root.rotation.y, target_yaw, minf(1.0, 10.0 * delta))
 
 	if not is_on_floor():
 		velocity.y -= 18.0 * delta
@@ -597,20 +758,158 @@ func _move_toward_point(target_pos: Vector3, move_spd: float, delta: float) -> f
 		velocity.y = 0.0
 
 	move_and_slide()
-	return dist
+
+	# Anti-wall-rubbing telemetry & stuck recovery
+	if is_on_wall():
+		_wall_rub_frames += 1
+	else:
+		_wall_rub_frames = 0
+
+	_stuck_check_timer += delta
+	if _stuck_check_timer >= 0.36:
+		var moved_dist: float = Vector2(global_position.x - _stuck_anchor_pos.x, global_position.z - _stuck_anchor_pos.z).length()
+		_stuck_anchor_pos = global_position
+		_stuck_check_timer = 0.0
+		if moved_dist < 0.14 or _wall_rub_frames >= 4:
+			_handle_stuck_against_obstacle()
+
+	return direct_dist
+
+
+func _compute_nav_and_steered_dir(target_pos: Vector3, fallback_dir: Vector3, delta: float) -> Vector3:
+	var steer_dir: Vector3 = fallback_dir
+
+	# 1. Query NavigationAgent3D whenever a baked NavigationMesh exists on the map
+	if nav_agent != null and is_inside_tree():
+		var nav_map: RID = nav_agent.get_navigation_map()
+		if nav_map.is_valid() and NavigationServer3D.map_get_iteration_id(nav_map) > 0:
+			_nav_repath_timer -= delta
+			if _nav_repath_timer <= 0.0 or _last_nav_target.distance_squared_to(target_pos) > 0.36:
+				_nav_repath_timer = 0.18
+				_last_nav_target = target_pos
+				nav_agent.target_position = target_pos
+			if not nav_agent.is_navigation_finished():
+				var next_pt: Vector3 = nav_agent.get_next_path_position()
+				var nav_vec: Vector3 = Vector3(next_pt.x - global_position.x, 0.0, next_pt.z - global_position.z)
+				if nav_vec.length_squared() > 0.0025:
+					steer_dir = nav_vec.normalized()
+
+	# 2. 5-Ray Jolt Wall-Avoidance & Doorway Steering (0°, +32°, -32°, +68°, -68°)
+	if not is_inside_tree() or get_world_3d() == null:
+		return steer_dir
+	var space: PhysicsDirectSpaceState3D = get_world_3d().direct_space_state
+	if space == null:
+		return steer_dir
+
+	var ray_origin: Vector3 = global_position + Vector3(0.0, 0.85, 0.0)
+	var mask: int = LAYER_WORLD_WALL | LAYER_DOOR_BREAKABLE
+	var excl: Array[RID] = [get_rid()]
+
+	var fwd_hit: Dictionary = _cast_steer_ray(space, ray_origin, steer_dir, 1.25, mask, excl)
+	if fwd_hit.is_empty():
+		return steer_dir
+
+	var angles_deg: Array[float] = [32.0, -32.0, 68.0, -68.0, 105.0, -105.0]
+	var best_dir: Vector3 = Vector3.ZERO
+	var best_clearance: float = -1.0
+
+	for ang: float in angles_deg:
+		var cand_dir: Vector3 = steer_dir.rotated(Vector3.UP, deg_to_rad(ang)).normalized()
+		var probe_len: float = 1.45
+		var hit: Dictionary = _cast_steer_ray(space, ray_origin, cand_dir, probe_len, mask, excl)
+		var clearance: float = probe_len
+		if not hit.is_empty():
+			clearance = ray_origin.distance_to(hit["position"] as Vector3)
+		# Reward wide clearance plus alignment with desired path
+		var score: float = clearance + 0.25 * maxf(0.0, cand_dir.dot(steer_dir))
+		if clearance > 0.72 and score > best_clearance:
+			best_clearance = score
+			best_dir = cand_dir
+			if clearance >= probe_len - 0.05:
+				break
+
+	if best_clearance > 0.0:
+		return best_dir
+
+	# Tangential wall slide fallback
+	var nrm: Vector3 = fwd_hit.get("normal", Vector3.ZERO) as Vector3
+	nrm.y = 0.0
+	if nrm.length_squared() > 0.001:
+		nrm = nrm.normalized()
+		var tangent: Vector3 = steer_dir - nrm * steer_dir.dot(nrm)
+		if tangent.length_squared() > 0.01:
+			return tangent.normalized()
+	return -steer_dir
+
+
+func _cast_steer_ray(
+	space: PhysicsDirectSpaceState3D,
+	origin: Vector3,
+	dir: Vector3,
+	length: float,
+	mask: int,
+	excl: Array[RID]
+) -> Dictionary:
+	var q: PhysicsRayQueryParameters3D = PhysicsRayQueryParameters3D.create(origin, origin + dir * length, mask)
+	q.collide_with_areas = false
+	q.collide_with_bodies = true
+	q.exclude = excl
+	return space.intersect_ray(q)
+
+
+func _handle_stuck_against_obstacle() -> void:
+	_wall_rub_frames = 0
+	var escape_pt: Vector3 = _pick_unobstructed_escape_point()
+	match state:
+		State.IDLE_PATROL, State.ALERT_PATROL:
+			if not _resolved_waypoints.is_empty():
+				_resolved_waypoints[_waypoint_index % _resolved_waypoints.size()] = escape_pt
+				_waypoint_index = (_waypoint_index + 1) % _resolved_waypoints.size()
+		State.INVESTIGATING:
+			investigation_target = escape_pt
+			investigate_timer = minf(investigate_timer, 1.4)
+		State.CALLING_POLICE_5S:
+			_panic_target_pos = escape_pt
+			_panic_retarget_timer = 0.8
+
+
+func _pick_unobstructed_escape_point() -> Vector3:
+	var origin: Vector3 = _safe_world_pos()
+	if not is_inside_tree() or get_world_3d() == null:
+		return origin + Vector3(_rng.randf_range(-2.2, 2.2), 0.0, _rng.randf_range(-2.2, 2.2))
+
+	var space: PhysicsDirectSpaceState3D = get_world_3d().direct_space_state
+	var probe_origin: Vector3 = origin + Vector3(0.0, 0.85, 0.0)
+	var mask: int = LAYER_WORLD_WALL | LAYER_DOOR_BREAKABLE
+	var excl: Array[RID] = [get_rid()]
+
+	var best_pt: Vector3 = origin
+	var best_dist: float = 0.0
+	var base_yaw: float = _rng.randf_range(0.0, TAU)
+	for i: int in range(8):
+		var yaw: float = base_yaw + float(i) * (TAU / 8.0)
+		var dir: Vector3 = Vector3(sin(yaw), 0.0, cos(yaw))
+		var hit: Dictionary = _cast_steer_ray(space, probe_origin, dir, 3.6, mask, excl)
+		var free_d: float = 3.6 if hit.is_empty() else maxf(0.0, probe_origin.distance_to(hit["position"] as Vector3) - 0.55)
+		if free_d > best_dist:
+			best_dist = free_d
+			best_pt = origin + dir * minf(free_d, 2.8)
+	return best_pt
 
 
 func _process_patrol(delta: float) -> void:
-	# Police & SWAT automatically transition into pursuit when Wanted Stars >= 1 (or >= 3 for SWAT)
-	if role == NPCRole.POLICE and _get_wanted_stars() >= 1:
-		var wanted_target: Node3D = _find_nearest_active_player(38.0)
-		if wanted_target != null:
-			current_target_player = wanted_target
+	# Police & SWAT only lock onto a visible player (never through solid walls!)
+	if role in [NPCRole.POLICE, NPCRole.SWAT] and _get_wanted_stars() >= (3 if role == NPCRole.SWAT else 1):
+		var visible_target: Node3D = _find_nearest_visible_active_player(vision_range)
+		if visible_target != null:
+			current_target_player = visible_target
 			_set_state(State.COMBAT_CHASE)
 			return
-	elif role == NPCRole.SWAT:
-		_set_state(State.COMBAT_CHASE)
-		return
+		if has_threat_pos:
+			var dist_inc: float = _move_toward_point(last_known_threat_pos, chase_speed * 0.9, delta)
+			if dist_inc <= 1.2:
+				has_threat_pos = false
+			return
 
 	if _resolved_waypoints.is_empty():
 		_build_default_waypoints()
@@ -620,19 +919,21 @@ func _process_patrol(delta: float) -> void:
 
 	var wp: Vector3 = _resolved_waypoints[_waypoint_index % _resolved_waypoints.size()]
 	var dist: float = _move_toward_point(wp, patrol_speed, delta)
-	if dist <= 0.55 or is_on_wall():
+	if dist <= 0.60:
 		_waypoint_index = (_waypoint_index + 1) % _resolved_waypoints.size()
 
 
 func _process_investigating(delta: float) -> void:
 	investigate_timer -= delta
 	var dist: float = _move_toward_point(investigation_target, patrol_speed * 1.18, delta)
-	if dist <= 0.75:
+	if dist <= 0.80:
 		if visual_root != null:
 			visual_root.rotation.y += 2.2 * delta
 	if investigate_timer <= 0.0:
 		_set_state(State.ALERT_PATROL)
 
+
+## Vision Scans (Strictly Wall-Occluded via LAYER_WORLD_WALL | LAYER_DOOR_BREAKABLE)
 
 func _process_vision_checks(delta: float) -> void:
 	vision_scan_timer -= delta
@@ -654,7 +955,7 @@ func _process_vision_checks(delta: float) -> void:
 			if state == State.CALLING_POLICE_5S:
 				return
 
-	# 2. Check for intruding players
+	# 2. Check for intruding players with strict line-of-sight wall check
 	var players: Array[Node3D] = _get_all_player_nodes()
 	for p: Node3D in players:
 		if _is_player_jailed(p):
@@ -716,6 +1017,8 @@ func spot_player(player: Node3D) -> void:
 		_set_state(State.COMBAT_CHASE)
 
 
+## 5-Second Police Call & Strict Anti-Infinite-Loop
+
 func try_trigger_police_call(reason_is_lethal: bool, target_body: NPCBrain3D = null) -> bool:
 	if state in [State.KNOCKED_OUT, State.ZIP_TIED, State.ELIMINATED]:
 		return false
@@ -727,7 +1030,6 @@ func try_trigger_police_call(reason_is_lethal: bool, target_body: NPCBrain3D = n
 
 	var incoming_is_lethal: bool = reason_is_lethal or (target_body != null and target_body.state == State.ELIMINATED)
 	if state == State.CALLING_POLICE_5S:
-		# Allow upgrading an in-progress non-lethal call to 3-star SWAT if an unreported ELIMINATED corpse is spotted!
 		if incoming_is_lethal and not pending_report_lethal:
 			pending_report_lethal = true
 			pending_report_target = target_body
@@ -735,6 +1037,7 @@ func try_trigger_police_call(reason_is_lethal: bool, target_body: NPCBrain3D = n
 			return true
 		return false
 
+	cancel_handcuff_windup()
 	has_woken_permanently = true
 	pending_report_target = target_body
 	pending_report_lethal = incoming_is_lethal
@@ -749,14 +1052,12 @@ func try_trigger_police_call(reason_is_lethal: bool, target_body: NPCBrain3D = n
 
 
 func _process_calling_police_5s(delta: float) -> void:
-	# If another witness already reported this exact body while we were dialing, stop cleanly
 	if pending_report_target != null and is_instance_valid(pending_report_target):
 		if pending_report_target.incident_reported_once:
 			_cancel_police_call(false)
 			_set_state(State.ALERT_PATROL)
 			return
 
-	# Upgrade an in-progress non-lethal call to lethal SWAT if running past an unreported dead corpse
 	if not pending_report_lethal and is_inside_tree():
 		for node: Node in get_tree().get_nodes_in_group("npc"):
 			if node != self and node is NPCBrain3D:
@@ -765,10 +1066,9 @@ func _process_calling_police_5s(delta: float) -> void:
 					try_trigger_police_call(true, other_npc)
 					break
 
-	# Run erratically around interior waypoints while calling police
 	_panic_retarget_timer -= delta
 	var dist: float = _move_toward_point(_panic_target_pos, panic_run_speed, delta)
-	if dist <= 0.65 or _panic_retarget_timer <= 0.0 or is_on_wall():
+	if dist <= 0.65 or _panic_retarget_timer <= 0.0:
 		_pick_next_erratic_panic_point()
 
 	advance_police_call(delta)
@@ -790,17 +1090,8 @@ func get_call_progress_ratio() -> float:
 
 
 func _pick_next_erratic_panic_point() -> void:
-	_panic_retarget_timer = _rng.randf_range(0.55, 1.25)
-	if not _resolved_waypoints.is_empty() and _rng.randf() < 0.65:
-		var idx: int = _rng.randi_range(0, _resolved_waypoints.size() - 1)
-		_panic_target_pos = _resolved_waypoints[idx] + Vector3(_rng.randf_range(-1.4, 1.4), 0.0, _rng.randf_range(-1.4, 1.4))
-	else:
-		var origin_pt: Vector3 = _safe_world_pos()
-		_panic_target_pos = origin_pt + Vector3(_rng.randf_range(-4.0, 4.0), 0.0, _rng.randf_range(-4.0, 4.0))
-
-
-func _safe_world_pos() -> Vector3:
-	return global_position if is_inside_tree() else position
+	_panic_retarget_timer = _rng.randf_range(0.65, 1.35)
+	_panic_target_pos = _pick_unobstructed_escape_point()
 
 
 func _cancel_police_call(emit_cancel_sig: bool = true) -> void:
@@ -819,7 +1110,6 @@ func _complete_police_call() -> void:
 	var reported_body: NPCBrain3D = pending_report_target
 	var was_lethal: bool = pending_report_lethal
 
-	# Mark strict one-time anti-infinite-loop flags ONLY after full 5.0s completion!
 	if reported_body != null and is_instance_valid(reported_body):
 		reported_body.incident_reported_once = true
 		if reported_body.state == State.ELIMINATED:
@@ -843,7 +1133,9 @@ func _complete_police_call() -> void:
 	pending_report_intruder = false
 	_update_call_billboard()
 
-	_broadcast_police_dispatch(global_position, final_stars, was_lethal)
+	var pos_now: Vector3 = _safe_world_pos()
+	_play_sfx_3d("police_siren", pos_now, -2.0)
+	_broadcast_police_dispatch(pos_now, final_stars, was_lethal)
 	police_call_completed.emit(self, final_stars, was_lethal, reported_body)
 
 	if role in [NPCRole.GUARD, NPCRole.POLICE, NPCRole.SWAT] and current_target_player != null and is_instance_valid(current_target_player):
@@ -855,25 +1147,44 @@ func _complete_police_call() -> void:
 func _update_call_billboard() -> void:
 	if call_billboard_root == null:
 		return
-	var active: bool = (state == State.CALLING_POLICE_5S)
+	var show_call: bool = (state == State.CALLING_POLICE_5S)
+	var show_cuff: bool = is_handcuffing and not is_incapacitated()
+	var active: bool = show_call or show_cuff
 	call_billboard_root.visible = active
 	if not active:
 		return
-	var ratio: float = get_call_progress_ratio()
+
+	var ratio: float = 0.0
+	if show_call:
+		ratio = get_call_progress_ratio()
+		if call_label_3d != null:
+			var remain: float = maxf(0.0, call_duration_seconds - call_timer)
+			call_label_3d.modulate = Color(1.0, 0.28, 0.20, 1.0)
+			call_label_3d.text = "GỌI CẢNH SÁT %.1fs" % remain
+	elif show_cuff:
+		ratio = get_handcuff_progress_ratio()
+		if call_label_3d != null:
+			var cuff_remain: float = maxf(0.0, handcuff_windup_duration - handcuff_windup_timer)
+			call_label_3d.modulate = Color(0.35, 0.78, 1.0, 1.0)
+			call_label_3d.text = "ĐANG TRA CÒNG %.1fs" % cuff_remain
+
 	if call_bar_fill_pivot != null:
 		call_bar_fill_pivot.scale.x = maxf(ratio, 0.001)
 		call_bar_fill_pivot.position.x = -0.5 * (1.0 - ratio)
-	if call_label_3d != null:
-		var remain: float = maxf(0.0, call_duration_seconds - call_timer)
-		call_label_3d.text = "GỌI CẢNH SÁT %.1fs" % remain
 
+
+## Combat Chase, SWAT 0.45s Aim Delay, Taser Slow & 1.8s Handcuff Windup at 1.65m
 
 func _process_combat_chase(delta: float) -> void:
+	# Validate current target; re-acquire ONLY visible active players (never through solid walls!)
 	if current_target_player == null or not is_instance_valid(current_target_player) or _is_player_jailed(current_target_player):
-		current_target_player = _find_nearest_active_player(45.0 if role == NPCRole.SWAT else 28.0)
+		cancel_handcuff_windup()
+		current_target_player = _find_nearest_visible_active_player(vision_range)
 
 	if current_target_player == null:
-		if role == NPCRole.SWAT and has_threat_pos:
+		_had_swat_los = false
+		swat_aim_timer = swat_aim_delay_duration
+		if has_threat_pos:
 			var dist_last: float = _move_toward_point(last_known_threat_pos, chase_speed, delta)
 			if dist_last <= 1.2:
 				has_threat_pos = false
@@ -881,66 +1192,164 @@ func _process_combat_chase(delta: float) -> void:
 			_set_state(State.ALERT_PATROL)
 		return
 
+	var has_los: bool = _has_clear_line_of_fire(current_target_player)
+	if has_los:
+		last_known_threat_pos = current_target_player.global_position
+		has_threat_pos = true
+	else:
+		cancel_handcuff_windup()
+		_had_swat_los = false
+		swat_aim_timer = swat_aim_delay_duration
+		# Navigate around walls/doorways toward last known position instead of shooting through walls!
+		if has_threat_pos:
+			var d_last: float = _move_toward_point(last_known_threat_pos, chase_speed, delta)
+			if d_last <= 1.0:
+				has_threat_pos = false
+				current_target_player = null
+		else:
+			current_target_player = null
+			_set_state(State.ALERT_PATROL)
+		return
+
 	var target_pos: Vector3 = current_target_player.global_position
-	last_known_threat_pos = target_pos
-	has_threat_pos = true
 	var dist_to_player: float = global_position.distance_to(target_pos)
 	var player_downed: bool = _is_player_downed_crawling(current_target_player)
 
-	# Police (and SWAT closing in) handcuff DOWNED_CRAWLING players and send them to JailCell!
+	# Police & SWAT use a 1.8s Handcuff Windup at <= 1.65m so Solo players can Medkit self-revive!
 	if player_downed:
 		if role in [NPCRole.POLICE, NPCRole.SWAT]:
 			if dist_to_player <= arrest_range:
-				if try_handcuff_player(current_target_player):
+				_move_toward_point(global_position, 0.0, delta)
+				if not is_handcuffing or handcuff_target_player != current_target_player:
+					start_handcuff_windup(current_target_player)
+				if advance_handcuff_windup(delta):
 					current_target_player = null
-					return
-			_move_toward_point(target_pos, chase_speed, delta)
-			return
+				return
+			else:
+				if is_handcuffing and dist_to_player > arrest_range + 0.25:
+					cancel_handcuff_windup()
+				_move_toward_point(target_pos, chase_speed, delta)
+				return
 		else:
-			# Guard switches to another standing intruder if current one is downed
-			var next_standing: Node3D = _find_nearest_standing_player(22.0)
+			cancel_handcuff_windup()
+			var next_standing: Node3D = _find_nearest_visible_standing_player(vision_range)
 			if next_standing != null:
 				current_target_player = next_standing
 			else:
 				_set_state(State.ALERT_PATROL)
 			return
 
-	# Combat vs Standing Player
+	# Target is standing -> ensure any active handcuff windup is canceled!
+	if is_handcuffing:
+		cancel_handcuff_windup()
+
 	match role:
 		NPCRole.SWAT:
-			if dist_to_player <= 18.0 and _has_clear_line_of_fire(current_target_player):
+			if not _had_swat_los:
+				_had_swat_los = true
+				swat_aim_timer = swat_aim_delay_duration
+			if swat_aim_timer > 0.0:
+				swat_aim_timer = maxf(0.0, swat_aim_timer - delta)
+
+			if dist_to_player <= 18.0:
 				if dist_to_player > 8.5:
 					_move_toward_point(target_pos, chase_speed * 0.65, delta)
 				else:
 					_move_toward_point(global_position, 0.0, delta)
-				if attack_cooldown_timer <= 0.0:
-					attack_cooldown_timer = 0.55
-					_damage_player(current_target_player, 30.0, "swat_rifle")
+				if swat_aim_timer <= 0.0 and attack_cooldown_timer <= 0.0:
+					attack_cooldown_timer = 0.70
+					_play_sfx_3d("shot_ak47", _safe_world_pos(), -2.5)
+					_damage_player(current_target_player, 22.0, "swat_rifle")
 			else:
 				_move_toward_point(target_pos, chase_speed, delta)
 		NPCRole.POLICE:
-			if dist_to_player <= 2.1:
-				_move_toward_point(target_pos, chase_speed * 0.4, delta)
+			if dist_to_player <= 2.05:
+				_move_toward_point(target_pos, chase_speed * 0.35, delta)
 				if attack_cooldown_timer <= 0.0:
-					attack_cooldown_timer = 1.05
-					_damage_player(current_target_player, 28.0, "police_baton")
-			elif dist_to_player <= 6.8 and _has_clear_line_of_fire(current_target_player):
+					attack_cooldown_timer = 1.10
+					_play_sfx_3d("melee_swing", _safe_world_pos(), -3.0)
+					_damage_player(current_target_player, 24.0, "police_baton")
+			elif dist_to_player <= 6.8:
 				_move_toward_point(target_pos, chase_speed * 0.85, delta)
 				if attack_cooldown_timer <= 0.0:
-					attack_cooldown_timer = 2.1
-					_damage_player(current_target_player, 22.0, "police_taser")
+					attack_cooldown_timer = 2.20
+					_play_sfx_3d("taser_zap", _safe_world_pos(), -2.0)
+					_damage_player(current_target_player, 16.0, "police_taser")
+					_apply_taser_slow_to_player(current_target_player, 0.35, 1.5)
 			else:
 				_move_toward_point(target_pos, chase_speed, delta)
 		NPCRole.GUARD:
-			if dist_to_player <= 2.15:
-				_move_toward_point(target_pos, chase_speed * 0.4, delta)
+			if dist_to_player <= 2.05:
+				_move_toward_point(target_pos, chase_speed * 0.35, delta)
 				if attack_cooldown_timer <= 0.0:
 					attack_cooldown_timer = 1.15
+					_play_sfx_3d("melee_swing", _safe_world_pos(), -3.0)
 					_damage_player(current_target_player, 24.0, "guard_baton")
 			else:
 				_move_toward_point(target_pos, chase_speed, delta)
 		_:
 			_set_state(State.ALERT_PATROL)
+
+
+func start_handcuff_windup(player: Node3D) -> bool:
+	if player == null or not is_instance_valid(player) or is_incapacitated():
+		return false
+	if role not in [NPCRole.POLICE, NPCRole.SWAT]:
+		return false
+	if not _is_player_downed_crawling(player) or _is_player_jailed(player):
+		return false
+	is_handcuffing = true
+	handcuff_target_player = player
+	handcuff_windup_timer = 0.0
+	_play_sfx_3d("cuff_ratchet", _safe_world_pos(), -2.5)
+	_update_call_billboard()
+	handcuff_windup_started.emit(self, player)
+	return true
+
+
+func advance_handcuff_windup(delta: float) -> bool:
+	if not is_handcuffing:
+		return false
+	if is_incapacitated() or handcuff_target_player == null or not is_instance_valid(handcuff_target_player):
+		cancel_handcuff_windup()
+		return false
+	# Cancel immediately if player used Medkit to self-revive or escaped range!
+	if not _is_player_downed_crawling(handcuff_target_player) or _is_player_jailed(handcuff_target_player):
+		cancel_handcuff_windup()
+		return false
+	if is_inside_tree() and handcuff_target_player.is_inside_tree():
+		if global_position.distance_to(handcuff_target_player.global_position) > arrest_range + 0.35:
+			cancel_handcuff_windup()
+			return false
+
+	handcuff_windup_timer += maxf(delta, 0.0)
+	_update_call_billboard()
+	if handcuff_windup_timer >= handcuff_windup_duration:
+		var target_to_arrest: Node3D = handcuff_target_player
+		is_handcuffing = false
+		handcuff_windup_timer = 0.0
+		handcuff_target_player = null
+		_update_call_billboard()
+		return try_handcuff_player(target_to_arrest)
+	return false
+
+
+func cancel_handcuff_windup() -> void:
+	if not is_handcuffing and handcuff_windup_timer <= 0.0:
+		return
+	var was_active: bool = is_handcuffing
+	is_handcuffing = false
+	handcuff_windup_timer = 0.0
+	handcuff_target_player = null
+	_update_call_billboard()
+	if was_active:
+		handcuff_windup_canceled.emit(self)
+
+
+func get_handcuff_progress_ratio() -> float:
+	if handcuff_windup_duration <= 0.001:
+		return 1.0
+	return clampf(handcuff_windup_timer / handcuff_windup_duration, 0.0, 1.0)
 
 
 func try_handcuff_player(player: Node3D) -> bool:
@@ -955,19 +1364,24 @@ func try_handcuff_player(player: Node3D) -> bool:
 	if _is_player_jailed(player):
 		return false
 
+	is_handcuffing = false
+	handcuff_windup_timer = 0.0
+	handcuff_target_player = null
+	_update_call_billboard()
+	_play_sfx_3d("cuff_ratchet", _safe_world_pos(), -1.5)
+
 	var station: Node = _find_police_station()
 	if station != null and station.has_method("arrest_player"):
 		station.call("arrest_player", player)
 		player_handcuffed.emit(self, player)
 		return true
 
-	# Fallback if tested without a PoliceStationController node in tree
 	var peer_id: int = _extract_player_peer_id(player)
 	var pps: Node = get_tree().root.get_node_or_null("PlayerProfileStore") if is_inside_tree() else null
 	if pps != null and pps.has_method("confiscate_all_player_gear"):
 		pps.call("confiscate_all_player_gear", peer_id)
 	if player.has_method("set_cuffed_in_jail"):
-		player.call("set_cuffed_in_jail", global_position)
+		player.call("set_cuffed_in_jail", _safe_world_pos())
 	player_handcuffed.emit(self, player)
 	return true
 
@@ -979,28 +1393,41 @@ func take_weapon_hit(hit_info: Dictionary = {}) -> Dictionary:
 	var hit_pos_var: Variant = hit_info.get("position", hit_info.get("hit_pos", null))
 	if hit_pos_var is Vector3 and not is_incapacitated():
 		var hp_vec: Vector3 = hit_pos_var as Vector3
-		if hp_vec.y >= global_position.y + 1.38 and head_hitbox != null:
+		if hp_vec.y >= _safe_world_pos().y + 1.38 and head_hitbox != null:
 			return head_hitbox.take_weapon_hit(hit_info)
 	if body_hitbox != null:
 		return body_hitbox.take_weapon_hit(hit_info)
 	return {"handled": false}
 
 
+func on_cheap_melee_deflected(impulse: Vector3, attacker_peer_id: int) -> void:
+	_check_station_attack_escalation(false)
+	_play_sfx_3d("hit_ko_thud", _safe_world_pos(), -4.0)
+	apply_ragdoll_impulse(impulse * 0.15)
+	if not is_incapacitated():
+		_react_to_non_fatal_attack(attacker_peer_id)
+
+
 func apply_non_lethal_stun_damage(
 	stun_amount: float,
 	impulse: Vector3 = Vector3.ZERO,
 	attacker_peer_id: int = -1,
-	weapon_id: String = ""
+	weapon_id: String = "",
+	bypass_cheap_melee_immunity: bool = false
 ) -> void:
 	if state == State.ELIMINATED:
 		return
+	if immune_to_cheap_melee_ko and not bypass_cheap_melee_immunity:
+		on_cheap_melee_deflected(impulse, attacker_peer_id)
+		return
+
 	_check_station_attack_escalation(false)
+	_play_sfx_3d("hit_ko_thud", _safe_world_pos(), -2.5)
 
 	if state == State.ZIP_TIED:
 		apply_ragdoll_impulse(impulse * 0.5)
 		return
 	if state == State.KNOCKED_OUT:
-		# Non-lethal hits NEVER kill an already knocked-out NPC; just refresh KO timer & jolt
 		ko_recovery_timer = maxf(ko_recovery_timer, ko_duration_seconds)
 		apply_ragdoll_impulse(impulse * 0.55)
 		return
@@ -1023,6 +1450,7 @@ func apply_lethal_damage(
 	if state == State.ELIMINATED:
 		return
 	_check_station_attack_escalation(true)
+	_play_sfx_3d("hit_blade", _safe_world_pos(), -2.5)
 
 	has_woken_permanently = true
 	hp = maxf(0.0, hp - maxf(dmg_amount, 0.0))
@@ -1038,11 +1466,12 @@ func knockout_npc(
 	impulse: Vector3 = Vector3.ZERO,
 	duration: float = 60.0,
 	_attacker_peer_id: int = -1,
-	_weapon_id: String = ""
+	weapon_id: String = ""
 ) -> void:
 	if state == State.ELIMINATED:
 		return
 	_check_station_attack_escalation(false)
+	cancel_handcuff_windup()
 	if state == State.CALLING_POLICE_5S:
 		_cancel_police_call(true)
 
@@ -1052,6 +1481,7 @@ func knockout_npc(
 		apply_ragdoll_impulse(impulse * 0.5)
 		return
 
+	_play_sfx_3d("hit_ko_thud", _safe_world_pos(), -1.5)
 	ko_recovery_timer = maxf(duration, 0.1)
 	is_heavy_carryable = true
 	add_to_group("carryable_corpse")
@@ -1059,6 +1489,7 @@ func knockout_npc(
 	_set_ragdoll_pose(true)
 	apply_ragdoll_impulse(impulse)
 	_update_physics_layers_for_state()
+	_sync_major_state_to_peers(weapon_id)
 	npc_knocked_out.emit(self, ko_recovery_timer)
 
 
@@ -1072,13 +1503,14 @@ func eliminate_npc(
 		return
 
 	_check_station_attack_escalation(true)
+	cancel_handcuff_windup()
 	if state == State.CALLING_POLICE_5S:
 		_cancel_police_call(true)
 
-	# If previously reported only as non-lethal KO, allow one corpse discovery escalation to 3-star SWAT
 	if incident_reported_once and not was_reported_as_corpse:
 		incident_reported_once = false
 
+	_play_sfx_3d("hit_blade", _safe_world_pos(), -1.5)
 	hp = 0.0
 	ko_hp = 0.0
 	ko_recovery_timer = 0.0
@@ -1088,6 +1520,7 @@ func eliminate_npc(
 	_set_ragdoll_pose(true)
 	apply_ragdoll_impulse(impulse)
 	_update_physics_layers_for_state()
+	_sync_major_state_to_peers(weapon_id)
 	npc_eliminated.emit(self, weapon_id)
 
 
@@ -1097,14 +1530,13 @@ func _recover_from_knockout() -> void:
 	if is_being_carried:
 		end_carry(Vector3.ZERO)
 
-	ko_hp = max_hp
+	ko_hp = max_ko_hp
 	is_heavy_carryable = false
 	is_hidden_in_cover = false
 	remove_from_group("carryable_corpse")
 	_set_ragdoll_pose(false)
 	_update_physics_layers_for_state()
 
-	# Waking up from KO without being zip-tied triggers 5s police call (strictly once via self_wakeup_reported_once!)
 	if not self_wakeup_reported_once:
 		pending_report_target = null
 		pending_report_lethal = false
@@ -1117,6 +1549,7 @@ func _recover_from_knockout() -> void:
 		police_call_started.emit(self, false, null)
 	else:
 		_set_state(State.ALERT_PATROL)
+	_sync_major_state_to_peers("")
 
 
 func apply_ziptie(consume_from_peer_id: int = -1) -> bool:
@@ -1126,13 +1559,18 @@ func apply_ziptie(consume_from_peer_id: int = -1) -> bool:
 		if not _try_consume_player_ziptie(consume_from_peer_id):
 			return false
 
+	if should_forward_client_action_to_host():
+		_rpc_request_ziptie_on_host.rpc_id(1)
+
 	is_zip_tied = true
 	ko_recovery_timer = 0.0
 	is_heavy_carryable = true
 	_set_state(State.ZIP_TIED)
 	if ziptie_visual != null:
 		ziptie_visual.visible = true
+	_play_sfx_3d("cuff_ratchet", _safe_world_pos(), -3.0)
 	_update_physics_layers_for_state()
+	_sync_major_state_to_peers("")
 	npc_zip_tied.emit(self)
 	return true
 
@@ -1168,8 +1606,11 @@ func try_pickup_body(peer_id: int, holder: Node3D = null) -> bool:
 	is_being_carried = true
 	carrier_node = holder
 	set_hidden_in_cover(false)
-	collision_layer = 0
 	velocity = Vector3.ZERO
+	_update_physics_layers_for_state()
+	_play_sfx_3d("item_pickup", _safe_world_pos(), -3.0)
+	if _can_send_rpc():
+		_rpc_sync_carry_and_cover.rpc(true, false, _safe_world_pos())
 	return true
 
 
@@ -1185,17 +1626,24 @@ func on_picked_up(holder: Node3D) -> bool:
 func drop_body(drop_pos: Vector3, throw_impulse: Vector3 = Vector3.ZERO, hide_in_cover: bool = false) -> void:
 	is_being_carried = false
 	carrier_node = null
-	global_position = drop_pos
+	if is_inside_tree():
+		global_position = drop_pos
+	else:
+		position = drop_pos
 	_update_physics_layers_for_state()
 	apply_ragdoll_impulse(throw_impulse)
 	if throw_impulse.length() >= 4.5:
+		_play_sfx_3d("heavy_thud", drop_pos, -2.0)
 		_emit_body_drop_noise(drop_pos, clampf(throw_impulse.length() * 1.15, 5.0, 14.0))
-	if hide_in_cover or _is_overlapping_hiding_spot():
+	var now_hidden: bool = hide_in_cover or _is_overlapping_hiding_spot()
+	if now_hidden:
 		set_hidden_in_cover(true)
+	if _can_send_rpc():
+		_rpc_sync_carry_and_cover.rpc(false, is_hidden_in_cover, drop_pos)
 
 
 func end_carry(throw_impulse: Vector3 = Vector3.ZERO) -> void:
-	drop_body(global_position, throw_impulse, false)
+	drop_body(_safe_world_pos(), throw_impulse, false)
 
 
 func on_dropped(throw_impulse: Vector3 = Vector3.ZERO) -> void:
@@ -1210,16 +1658,22 @@ func hide_body_in_cover(peer_id: int, cover_pos: Vector3 = Vector3.INF) -> bool:
 	is_being_carried = false
 	carrier_node = null
 	if cover_pos != Vector3.INF:
-		global_position = cover_pos
+		if is_inside_tree():
+			global_position = cover_pos
+		else:
+			position = cover_pos
+	velocity = Vector3.ZERO
 	_update_physics_layers_for_state()
 	set_hidden_in_cover(true)
+	if _can_send_rpc():
+		_rpc_sync_carry_and_cover.rpc(false, true, _safe_world_pos())
 	return true
 
 
 func set_hidden_in_cover(hidden: bool) -> void:
 	is_hidden_in_cover = hidden
 	if visual_root != null:
-		visual_root.scale = Vector3(0.88, 0.88, 0.88) if hidden else Vector3.ONE
+		visual_root.scale = Vector3(0.75, 0.75, 0.75) if hidden else Vector3.ONE
 
 
 func interact(player: Node) -> bool:
@@ -1274,7 +1728,7 @@ func _apply_material_overlay_recursive(node: Node, mat: Material) -> void:
 		_apply_material_overlay_recursive(child, mat)
 
 
-## State & Ragdoll Visual Helpers
+## State, Hitbox Masking & Ragdoll Helpers
 
 func is_knocked_out() -> bool:
 	return state == State.KNOCKED_OUT
@@ -1311,18 +1765,27 @@ func apply_ragdoll_impulse(impulse: Vector3) -> void:
 
 
 func _set_ragdoll_pose(downed: bool) -> void:
+	if sleep_indicator_label != null and downed:
+		sleep_indicator_label.visible = false
 	if visual_root == null:
 		return
 	if downed:
 		visual_root.rotation.x = deg_to_rad(-86.0)
+		visual_root.rotation.z = 0.0
 		visual_root.position.y = 0.22
 		if head_hitbox != null:
 			head_hitbox.position = Vector3(0.0, 0.35, -0.78)
 		if body_hitbox != null:
 			body_hitbox.position = Vector3(0.0, 0.48, 0.0)
 	else:
-		visual_root.rotation.x = 0.0
-		visual_root.position.y = 0.0
+		if state == State.SLEEPING and not has_woken_permanently:
+			visual_root.rotation.x = deg_to_rad(-72.0)
+			visual_root.rotation.z = deg_to_rad(6.0)
+			visual_root.position.y = 0.46
+		else:
+			visual_root.rotation.x = 0.0
+			visual_root.rotation.z = 0.0
+			visual_root.position.y = 0.0
 		if ziptie_visual != null:
 			ziptie_visual.visible = is_zip_tied
 		if head_hitbox != null:
@@ -1331,48 +1794,262 @@ func _set_ragdoll_pose(downed: bool) -> void:
 			body_hitbox.position = Vector3(0.0, 0.68, 0.0)
 
 
+func _update_sleep_visuals() -> void:
+	var sleeping_now: bool = (state == State.SLEEPING and not has_woken_permanently and not is_incapacitated())
+	if sleep_indicator_label != null:
+		sleep_indicator_label.visible = sleeping_now
+	if visual_root != null and not is_incapacitated():
+		if sleeping_now:
+			visual_root.rotation.x = deg_to_rad(-72.0)
+			visual_root.rotation.z = deg_to_rad(6.0)
+			visual_root.position.y = 0.46
+		else:
+			visual_root.rotation.x = 0.0
+			visual_root.rotation.z = 0.0
+			visual_root.position.y = 0.0
+
+
 func _update_physics_layers_for_state() -> void:
 	if is_being_carried:
 		collision_layer = 0
-	elif is_incapacitated():
-		# Layer 5 Carryable_Heavy enabled when knocked out / zip-tied / eliminated
-		collision_layer = LAYER_CARRYABLE_HEAVY
+		# Temporarily unmask Area3D hitboxes while held so player's InteractionRay hits HidingSpot3D / Van!
+		if head_hitbox != null:
+			head_hitbox.collision_layer = 0
+		if body_hitbox != null:
+			body_hitbox.collision_layer = 0
 	else:
-		collision_layer = 0
+		if head_hitbox != null:
+			head_hitbox.collision_layer = LAYER_NPC_HITBOX
+		if body_hitbox != null:
+			body_hitbox.collision_layer = LAYER_NPC_HITBOX
+		if is_incapacitated():
+			collision_layer = LAYER_CARRYABLE_HEAVY
+		else:
+			collision_layer = 0
 
 
 func _set_state(new_state: State) -> void:
 	if state == new_state:
+		_update_sleep_visuals()
 		return
 	var prev: int = int(state)
 	state = new_state
 	_update_physics_layers_for_state()
+	_update_sleep_visuals()
 	_update_call_billboard()
 	state_changed.emit(prev, int(new_state))
 
 
 func _react_to_non_fatal_attack(attacker_peer_id: int) -> void:
 	var attacker_node: Node3D = _find_player_by_peer_id(attacker_peer_id)
-	if attacker_node != null:
+	if attacker_node != null and _has_vision_to_node(attacker_node):
 		spot_player(attacker_node)
+	elif attacker_node != null:
+		investigate_point(attacker_node.global_position, 7.0)
 	elif state == State.SLEEPING:
-		wake_up_permanently(global_position, "attack")
+		wake_up_permanently(_safe_world_pos(), "attack")
 
 
 func _check_station_attack_escalation(is_lethal_attack: bool) -> void:
 	var station: Node = _find_police_station()
 	var near_station: bool = is_station_officer
-	if not near_station and role == NPCRole.POLICE and station is Node3D:
+	if not near_station and role == NPCRole.POLICE and station is Node3D and is_inside_tree():
 		if global_position.distance_to((station as Node3D).global_position) <= 26.0:
 			near_station = true
 	if near_station:
 		if station != null and station.has_method("on_station_attacked"):
-			station.call("on_station_attacked", global_position, is_lethal_attack)
+			station.call("on_station_attacked", _safe_world_pos(), is_lethal_attack)
 		else:
 			_set_wanted_stars_to_swat()
 
 
-## Autoload & Player Integration Bridges
+func _safe_world_pos() -> Vector3:
+	return global_position if is_inside_tree() else position
+
+
+## Co-op Multiplayer Synchronization (Host-Authoritative AI + Client Action RPCs)
+
+func is_network_authority() -> bool:
+	if not _can_send_rpc():
+		return true
+	return multiplayer.is_server()
+
+
+func should_forward_client_action_to_host() -> bool:
+	return _can_send_rpc() and not multiplayer.is_server()
+
+
+func _can_send_rpc() -> bool:
+	if not is_inside_tree() or multiplayer == null or multiplayer.multiplayer_peer == null:
+		return false
+	if multiplayer.multiplayer_peer.get_connection_status() != MultiplayerPeer.CONNECTION_CONNECTED:
+		return false
+	var nm: Node = get_tree().root.get_node_or_null("NetworkManager")
+	if nm != null and "is_online_multiplayer" in nm:
+		return bool(nm.get("is_online_multiplayer"))
+	return false
+
+
+func request_weapon_hit_on_host(
+	weapon_id: String,
+	is_headshot: bool,
+	attacker_peer_id: int,
+	impulse: Vector3,
+	shot_id: int
+) -> void:
+	if _can_send_rpc():
+		_rpc_apply_client_weapon_hit.rpc_id(1, weapon_id, is_headshot, attacker_peer_id, impulse, shot_id)
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _rpc_apply_client_weapon_hit(
+	weapon_id: String,
+	is_headshot: bool,
+	attacker_peer_id: int,
+	impulse: Vector3,
+	shot_id: int
+) -> void:
+	if not is_network_authority():
+		return
+	var box: NPCHitbox3D = head_hitbox if is_headshot else body_hitbox
+	if box != null:
+		box.take_weapon_hit({
+			"weapon_id": weapon_id,
+			"is_headshot": is_headshot,
+			"peer_id": attacker_peer_id,
+			"impulse": impulse,
+			"shot_id": shot_id,
+			"_from_network_rpc": true,
+		})
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _rpc_request_ziptie_on_host() -> void:
+	if is_network_authority() and state == State.KNOCKED_OUT:
+		apply_ziptie(-1)
+
+
+func _sync_major_state_to_peers(weapon_id: String) -> void:
+	if _can_send_rpc() and multiplayer.is_server():
+		_rpc_apply_major_state.rpc(
+			int(state),
+			hp,
+			ko_hp,
+			is_zip_tied,
+			is_hidden_in_cover,
+			incident_reported_once,
+			_safe_world_pos(),
+			weapon_id
+		)
+
+
+@rpc("authority", "call_remote", "reliable")
+func _rpc_apply_major_state(
+	new_state_int: int,
+	new_hp: float,
+	new_ko_hp: float,
+	zip_flag: bool,
+	hidden_flag: bool,
+	reported_flag: bool,
+	sync_pos: Vector3,
+	_weapon_id: String
+) -> void:
+	hp = new_hp
+	ko_hp = new_ko_hp
+	is_zip_tied = zip_flag
+	incident_reported_once = reported_flag
+	if is_inside_tree():
+		global_position = sync_pos
+	if ziptie_visual != null:
+		ziptie_visual.visible = is_zip_tied
+	var target_st: State = int(new_state_int) as State
+	_set_state(target_st)
+	_set_ragdoll_pose(is_incapacitated())
+	set_hidden_in_cover(hidden_flag)
+	if is_incapacitated():
+		is_heavy_carryable = true
+		add_to_group("carryable_corpse")
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _rpc_sync_carry_and_cover(carried_now: bool, hidden_now: bool, world_pos: Vector3) -> void:
+	is_being_carried = carried_now
+	if not carried_now and is_inside_tree():
+		global_position = world_pos
+	set_hidden_in_cover(hidden_now)
+	_update_physics_layers_for_state()
+
+
+func _broadcast_npc_net_tick(delta: float) -> void:
+	if not _can_send_rpc() or not multiplayer.is_server():
+		return
+	_net_sync_timer -= delta
+	if _net_sync_timer > 0.0:
+		return
+	_net_sync_timer = 0.075
+	var yaw: float = visual_root.rotation.y if visual_root != null else 0.0
+	_rpc_sync_npc_tick.rpc(
+		global_position,
+		yaw,
+		int(state),
+		call_timer,
+		is_handcuffing,
+		handcuff_windup_timer
+	)
+
+
+@rpc("authority", "call_remote", "unreliable_ordered")
+func _rpc_sync_npc_tick(
+	sync_pos: Vector3,
+	sync_yaw: float,
+	sync_state_int: int,
+	sync_call_t: float,
+	sync_cuff_active: bool,
+	sync_cuff_t: float
+) -> void:
+	if not is_being_carried and is_inside_tree():
+		global_position = global_position.lerp(sync_pos, 0.5)
+	if visual_root != null and not is_incapacitated():
+		visual_root.rotation.y = sync_yaw
+	call_timer = sync_call_t
+	is_handcuffing = sync_cuff_active
+	handcuff_windup_timer = sync_cuff_t
+	var st: State = int(sync_state_int) as State
+	if state != st:
+		_set_state(st)
+		_set_ragdoll_pose(is_incapacitated())
+	_update_call_billboard()
+
+
+## Autoload, SFX, Taser Slow & Player Integration Bridges
+
+func _play_sfx_3d(sfx_id: String, pos: Vector3, vol_db: float = 0.0) -> void:
+	if not is_inside_tree():
+		return
+	var sfx: Node = get_tree().root.get_node_or_null("SfxManager")
+	if sfx != null and sfx.has_method("play_3d"):
+		sfx.call("play_3d", sfx_id, pos, vol_db, 0.06, false)
+
+
+func _apply_taser_slow_to_player(player: Node3D, slow_ratio: float = 0.35, duration: float = 1.5) -> void:
+	if player == null or not is_instance_valid(player):
+		return
+	var clamped_slow: float = clampf(slow_ratio, 0.05, 0.75)
+	if player.has_method("apply_movement_slow"):
+		player.call("apply_movement_slow", clamped_slow, duration)
+		return
+	if player.has_method("apply_taser_slow"):
+		player.call("apply_taser_slow", clamped_slow, duration)
+		return
+
+	var speed_mult: float = 1.0 - clamped_slow
+	player.set_meta("taser_slow_multiplier", speed_mult)
+	player.set_meta("taser_slow_until_msec", Time.get_ticks_msec() + int(duration * 1000.0))
+	if player is CharacterBody3D:
+		var cb: CharacterBody3D = player as CharacterBody3D
+		cb.velocity.x *= speed_mult
+		cb.velocity.z *= speed_mult
+
 
 func _check_can_lift_heavy(peer_id: int) -> bool:
 	if not is_inside_tree():
@@ -1384,15 +2061,6 @@ func _check_can_lift_heavy(peer_id: int) -> bool:
 		return bool(pps.call("can_lift_heavy", peer_id))
 	if pps.has_method("get_skill_level"):
 		return int(pps.call("get_skill_level", peer_id, "heavy_lift_lv")) >= 1
-	var profiles_var: Variant = pps.get("profiles")
-	if profiles_var is Dictionary and (profiles_var as Dictionary).has(peer_id):
-		var prof: Variant = (profiles_var as Dictionary)[peer_id]
-		if prof is Dictionary:
-			return int((prof as Dictionary).get("heavy_lift_lv", 0)) >= 1
-		if prof is Object:
-			var lv: Variant = (prof as Object).get("heavy_lift_lv")
-			if lv != null:
-				return int(lv) >= 1
 	return false
 
 
@@ -1406,22 +2074,6 @@ func _try_consume_player_ziptie(peer_id: int) -> bool:
 		return bool(pps.call("consume_ziptie", peer_id))
 	if pps.has_method("use_ziptie"):
 		return bool(pps.call("use_ziptie", peer_id))
-	if pps.has_method("get_ziptie_count") and pps.has_method("add_zipties"):
-		var cnt: int = int(pps.call("get_ziptie_count", peer_id))
-		if cnt <= 0:
-			return false
-		pps.call("add_zipties", peer_id, -1)
-		return true
-	var profiles_var: Variant = pps.get("profiles")
-	if profiles_var is Dictionary and (profiles_var as Dictionary).has(peer_id):
-		var prof: Variant = (profiles_var as Dictionary)[peer_id]
-		if prof is Dictionary:
-			var pdict: Dictionary = prof as Dictionary
-			var zc: int = int(pdict.get("ziptie_count", 0))
-			if zc <= 0:
-				return false
-			pdict["ziptie_count"] = zc - 1
-			return true
 	return false
 
 
@@ -1536,27 +2188,27 @@ func _find_player_by_peer_id(peer_id: int) -> Node3D:
 	return null
 
 
-func _find_nearest_active_player(max_dist: float) -> Node3D:
+func _find_nearest_visible_active_player(max_dist: float) -> Node3D:
 	var best: Node3D = null
 	var best_d: float = max_dist
 	for p: Node3D in _get_all_player_nodes():
 		if _is_player_jailed(p):
 			continue
-		var d: float = global_position.distance_to(p.global_position)
-		if d <= best_d:
+		var d: float = _safe_world_pos().distance_to(p.global_position)
+		if d <= best_d and _has_vision_to_node(p):
 			best_d = d
 			best = p
 	return best
 
 
-func _find_nearest_standing_player(max_dist: float) -> Node3D:
+func _find_nearest_visible_standing_player(max_dist: float) -> Node3D:
 	var best: Node3D = null
 	var best_d: float = max_dist
 	for p: Node3D in _get_all_player_nodes():
 		if _is_player_jailed(p) or _is_player_downed_crawling(p):
 			continue
-		var d: float = global_position.distance_to(p.global_position)
-		if d <= best_d:
+		var d: float = _safe_world_pos().distance_to(p.global_position)
+		if d <= best_d and _has_vision_to_node(p):
 			best_d = d
 			best = p
 	return best
@@ -1619,6 +2271,8 @@ func _is_player_jailed(player: Node3D) -> bool:
 		return bool(player.call("is_cuffed_or_jailed"))
 	if player.has_method("is_cuffed_in_jail"):
 		return bool(player.call("is_cuffed_in_jail"))
+	if player.has_method("is_cuffed"):
+		return bool(player.call("is_cuffed"))
 	if player.has_method("is_jailed"):
 		return bool(player.call("is_jailed"))
 	var jailed_flag: Variant = player.get("is_jailed")
@@ -1656,6 +2310,7 @@ func _is_player_jailed(player: Node3D) -> bool:
 func _damage_player(player: Node3D, raw_dmg: float, _attack_id: String) -> void:
 	if player == null or not is_instance_valid(player):
 		return
+	_play_sfx_3d("player_hurt", player.global_position if player.is_inside_tree() else _safe_world_pos(), -3.0)
 	if player.has_method("apply_damage"):
 		player.call("apply_damage", raw_dmg)
 	elif player.has_method("take_damage"):
@@ -1665,13 +2320,14 @@ func _damage_player(player: Node3D, raw_dmg: float, _attack_id: String) -> void:
 func _has_vision_to_node(target: Node3D) -> bool:
 	if target == null or not is_instance_valid(target):
 		return false
-	var eye_pos: Vector3 = global_position + Vector3(0.0, 1.55, 0.0)
-	var target_pos: Vector3 = target.global_position + Vector3(0.0, 0.75, 0.0)
+	var eye_pos: Vector3 = _safe_world_pos() + Vector3(0.0, 1.55, 0.0)
+	var tgt_base: Vector3 = target.global_position if target.is_inside_tree() else target.position
+	var target_pos: Vector3 = tgt_base + Vector3(0.0, 0.75, 0.0)
 	var to_target: Vector3 = target_pos - eye_pos
 	var dist: float = to_target.length()
 	if dist > vision_range:
 		return false
-	if dist > 2.0 and visual_root != null:
+	if dist > 2.2 and visual_root != null and role in [NPCRole.CIVILIAN, NPCRole.GUARD]:
 		var forward: Vector3 = -visual_root.global_transform.basis.z.normalized()
 		var flat_to: Vector3 = Vector3(to_target.x, 0.0, to_target.z).normalized()
 		var flat_fwd: Vector3 = Vector3(forward.x, 0.0, forward.z).normalized()
@@ -1685,8 +2341,9 @@ func _has_vision_to_node(target: Node3D) -> bool:
 func _has_clear_line_of_fire(target: Node3D) -> bool:
 	if target == null or not is_instance_valid(target):
 		return false
-	var muzzle: Vector3 = global_position + Vector3(0.0, 1.45, 0.0)
-	var chest: Vector3 = target.global_position + Vector3(0.0, 0.95, 0.0)
+	var muzzle: Vector3 = _safe_world_pos() + Vector3(0.0, 1.45, 0.0)
+	var tgt_base: Vector3 = target.global_position if target.is_inside_tree() else target.position
+	var chest: Vector3 = tgt_base + Vector3(0.0, 0.85, 0.0)
 	return _ray_unobstructed_by_wall(muzzle, chest)
 
 

@@ -20,7 +20,8 @@ func _init() -> void:
 
 
 func _ready() -> void:
-	collision_layer = LAYER_NPC_HITBOX
+	if npc_brain == null or not npc_brain.is_being_carried:
+		collision_layer = LAYER_NPC_HITBOX
 	collision_mask = 0
 	monitoring = true
 	monitorable = true
@@ -56,7 +57,6 @@ func take_weapon_hit(hit_info: Dictionary = {}) -> Dictionary:
 		return {"handled": false, "reason": "no_npc_brain"}
 
 	var weapon_id: String = _extract_weapon_id(hit_info)
-	var weapon_def: Object = _lookup_weapon_def(weapon_id, hit_info)
 	var effective_is_head: bool = (
 		is_head
 		or bool(hit_info.get("is_head", false))
@@ -66,6 +66,18 @@ func take_weapon_hit(hit_info: Dictionary = {}) -> Dictionary:
 	var attacker_peer_id: int = _extract_attacker_peer_id(hit_info)
 	var impulse: Vector3 = _extract_impulse(hit_info, brain)
 	var shot_id: int = int(hit_info.get("shot_id", -1))
+
+	# If invoked on a remote Co-op client, forward authoritative hit calculation to Host!
+	if not bool(hit_info.get("_from_network_rpc", false)) and brain.should_forward_client_action_to_host():
+		brain.request_weapon_hit_on_host(weapon_id, effective_is_head, attacker_peer_id, impulse, shot_id)
+		return {
+			"handled": true,
+			"forwarded_to_host": true,
+			"weapon_id": weapon_id,
+			"is_head": effective_is_head,
+		}
+
+	var weapon_def: Object = _lookup_weapon_def(weapon_id, hit_info)
 
 	if shot_id >= 0 and brain.was_hit_by_shot_id(shot_id):
 		return {
@@ -97,64 +109,88 @@ func take_weapon_hit(hit_info: Dictionary = {}) -> Dictionary:
 
 	var was_incapacitated: bool = brain.is_incapacitated_non_lethal()
 
-	# Read explicit or WeaponDef flags
 	var knockout_on_standing: bool = _read_bool_prop(hit_info, weapon_def, "knockout_on_standing", false)
 	var lethal_on_knocked_out: bool = _read_bool_prop(hit_info, weapon_def, "lethal_on_knocked_out", false)
 	var is_lethal: bool = _read_bool_prop(hit_info, weapon_def, "is_lethal", false)
 	var headshot_oneshot: bool = _read_bool_prop(hit_info, weapon_def, "headshot_oneshot", false)
 	var raw_damage: float = _read_damage_prop(hit_info, weapon_def, 25.0)
+	var blocked_by_armor: bool = false
 
-	# Enforce exact canonical GDD weapon rules by weapon_id
+	# Canonical GDD + Wave 1 Tiered Balance Rules:
+	# Civilian (100 HP / 100 KO), Guard (130 HP / 100 KO), Police (150 HP / 105 KO),
+	# SWAT (240 HP / 240 KO + riot helmet immune_to_cheap_melee_ko = true)
 	match weapon_id:
 		"hammer":
-			# GDD: Standing -> 1-hit KO; Knocked-out / Zip-tied -> 1-hit instant lethal ("khử thẳng")
+			# Standing -> 110 KO damage (1-hit KO on Civilian 100, Guard 100, Police 105; multi-hit on 240 KO SWAT)
+			# Already Knocked-out / Zip-tied -> 1-hit instant lethal ("khử thẳng")!
 			if was_incapacitated:
 				brain.eliminate_npc(impulse, attacker_peer_id, weapon_id)
 			else:
-				brain.knockout_npc(impulse, brain.ko_duration_seconds, attacker_peer_id, weapon_id)
-		"barrett_50cal", "katana":
-			# GDD: 1 hit anywhere = instant lethal oneshot
+				var hammer_ko_dmg: float = maxf(raw_damage, 110.0)
+				brain.apply_non_lethal_stun_damage(hammer_ko_dmg, impulse, attacker_peer_id, weapon_id, true)
+		"barrett_50cal":
+			# .50 BMG oneshots EVERY target including 240 HP SWAT through walls!
 			brain.eliminate_npc(impulse, attacker_peer_id, weapon_id)
-		"silenced_pistol", "ak47":
-			# GDD: 1 headshot = instant lethal; 2 body hits = lethal (50.0 * 2 = 100.0)
-			if effective_is_head:
+		"katana":
+			# 1-hit lethal on Civilian/Guard/Police (<= 150 HP); 2 slashes on armored 240 HP SWAT
+			if brain.has_riot_helmet:
+				var kat_swat_dmg: float = 150.0 if effective_is_head else 125.0
+				brain.apply_lethal_damage(kat_swat_dmg, impulse, attacker_peer_id, weapon_id)
+			else:
 				brain.eliminate_npc(impulse, attacker_peer_id, weapon_id)
+		"silenced_pistol", "ak47":
+			# 1 headshot lethal on Civilian/Guard/Police; 2 headshots (120*2=240) on riot-helmet SWAT; 50 body dmg
+			if effective_is_head:
+				if brain.has_riot_helmet:
+					brain.apply_lethal_damage(120.0, impulse, attacker_peer_id, weapon_id)
+				else:
+					brain.eliminate_npc(impulse, attacker_peer_id, weapon_id)
 			else:
 				brain.apply_lethal_damage(50.0, impulse, attacker_peer_id, weapon_id)
 		"axe":
-			# GDD: 2 hits = lethal (50.0 * 2 = 100.0)
-			brain.apply_lethal_damage(50.0, impulse, attacker_peer_id, weapon_id)
+			# 75 dmg -> 2 hits kill Civilian (100), Guard (130), and Police (150); 4 hits kill SWAT (240)
+			var axe_dmg: float = maxf(raw_damage, 75.0)
+			brain.apply_lethal_damage(axe_dmg, impulse, attacker_peer_id, weapon_id)
 		"knife":
-			# GDD: 3 hits = lethal (34.0 * 3 = 102.0 >= 100.0)
-			brain.apply_lethal_damage(34.0, impulse, attacker_peer_id, weapon_id)
+			# 34 body dmg (3 hits Civilian); 2.0x headshot multiplier = 68 dmg (2 headshots kill Civilian & Guard!)
+			var knife_dmg: float = 68.0 if effective_is_head else 34.0
+			brain.apply_lethal_damage(knife_dmg, impulse, attacker_peer_id, weapon_id)
 		"fists":
-			# GDD: Weak non-lethal KO (multiple punches to knock out ~60s, never lethal)
-			var fist_dmg: float = 34.0 if effective_is_head else 25.0
-			brain.apply_non_lethal_stun_damage(fist_dmg, impulse, attacker_peer_id, weapon_id)
+			if brain.immune_to_cheap_melee_ko:
+				blocked_by_armor = true
+				brain.on_cheap_melee_deflected(impulse, attacker_peer_id)
+			else:
+				var fist_dmg: float = 34.0 if effective_is_head else 25.0
+				brain.apply_non_lethal_stun_damage(fist_dmg, impulse, attacker_peer_id, weapon_id)
 		"bat", "pan", "crowbar":
-			# GDD: Non-lethal KO (~60s ragdoll, 2 hits base, never lethal even on downed targets)
-			if knockout_on_standing:
+			if brain.immune_to_cheap_melee_ko:
+				blocked_by_armor = true
+				brain.on_cheap_melee_deflected(impulse, attacker_peer_id)
+			elif knockout_on_standing:
 				brain.knockout_npc(impulse, brain.ko_duration_seconds, attacker_peer_id, weapon_id)
 			else:
-				var blunt_dmg: float = maxf(raw_damage, 50.0)
+				var base_blunt: float = maxf(raw_damage, 50.0)
+				var blunt_dmg: float = maxf(base_blunt, 62.5) if effective_is_head else base_blunt
 				brain.apply_non_lethal_stun_damage(blunt_dmg, impulse, attacker_peer_id, weapon_id)
 		_:
-			# Fallback for custom WeaponDef or synthetic test dictionaries
 			if knockout_on_standing and lethal_on_knocked_out:
 				if was_incapacitated:
 					brain.eliminate_npc(impulse, attacker_peer_id, weapon_id)
 				else:
-					brain.knockout_npc(impulse, brain.ko_duration_seconds, attacker_peer_id, weapon_id)
+					brain.apply_non_lethal_stun_damage(maxf(raw_damage, 110.0), impulse, attacker_peer_id, weapon_id, true)
 			elif is_lethal:
-				if effective_is_head and headshot_oneshot:
+				if effective_is_head and headshot_oneshot and not brain.has_riot_helmet:
 					brain.eliminate_npc(impulse, attacker_peer_id, weapon_id)
 				else:
 					brain.apply_lethal_damage(raw_damage, impulse, attacker_peer_id, weapon_id)
 			else:
-				if knockout_on_standing:
+				if brain.immune_to_cheap_melee_ko:
+					blocked_by_armor = true
+					brain.on_cheap_melee_deflected(impulse, attacker_peer_id)
+				elif knockout_on_standing:
 					brain.knockout_npc(impulse, brain.ko_duration_seconds, attacker_peer_id, weapon_id)
 				else:
-					var stun_dmg: float = raw_damage * (1.5 if effective_is_head else 1.0)
+					var stun_dmg: float = raw_damage * (1.25 if effective_is_head else 1.0)
 					brain.apply_non_lethal_stun_damage(stun_dmg, impulse, attacker_peer_id, weapon_id)
 
 	var result: Dictionary = {
@@ -164,6 +200,7 @@ func take_weapon_hit(hit_info: Dictionary = {}) -> Dictionary:
 		"state": brain.state,
 		"hp": brain.hp,
 		"ko_hp": brain.ko_hp,
+		"blocked_by_armor": blocked_by_armor,
 		"eliminated": brain.is_eliminated(),
 		"knocked_out": brain.is_knocked_out(),
 	}
@@ -255,10 +292,10 @@ func _read_bool_prop(hit_info: Dictionary, weapon_def: Object, prop_name: String
 
 
 func _read_damage_prop(hit_info: Dictionary, weapon_def: Object, default_val: float) -> float:
-	if hit_info.has("standing_damage"):
-		return float(hit_info["standing_damage"])
 	if hit_info.has("damage"):
 		return float(hit_info["damage"])
+	if hit_info.has("standing_damage"):
+		return float(hit_info["standing_damage"])
 	if weapon_def != null:
 		var sd: Variant = weapon_def.get("standing_damage")
 		if sd != null:

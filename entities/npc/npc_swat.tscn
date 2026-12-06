@@ -38,13 +38,26 @@ script = ExtResource("1_brain")
 role = 3
 npc_display_name_vi = "Đặc Nhiệm SWAT"
 model_glb_path = "res://assets/models/characters/npc_swat.glb"
-vision_range = 28.0
-patrol_speed = 3.6
-chase_speed = 5.8
+max_hp = 240.0
+max_ko_hp = 240.0
+immune_to_cheap_melee_ko = true
+has_riot_helmet = true
+vision_range = 24.0
+patrol_speed = 3.5
+chase_speed = 5.35
+arrest_range = 1.65
+handcuff_windup_duration = 1.8
+swat_aim_delay_duration = 0.45
 
 [node name="BodyCollider" type="CollisionShape3D" parent="."]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.62, 0)
 shape = SubResource("CapsuleShape3D_body_phys")
+
+[node name="NavigationAgent3D" type="NavigationAgent3D" parent="."]
+path_desired_distance = 0.55
+target_desired_distance = 0.6
+radius = 0.36
+height = 1.72
 
 [node name="HeadHitbox" type="Area3D" parent="."]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.58, 0)
