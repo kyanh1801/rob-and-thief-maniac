@@ -34,9 +34,45 @@ var _guards_cleared_unlocked_once: bool = false
 func _ready() -> void:
 	add_to_group("police_station")
 	_ensure_station_nodes()
+	_apply_station_textures()
 	_build_iron_cell_bars_visuals()
 	_register_station_officers()
 	_connect_game_session()
+
+
+func _apply_station_textures() -> void:
+	var shell: Node3D = get_node_or_null("BuildingShell") as Node3D
+	if shell == null:
+		return
+	var floor_tex_path: String = "res://assets/textures/concrete_floor.png"
+	if ResourceLoader.exists(floor_tex_path):
+		var floor_tex: Texture2D = load(floor_tex_path) as Texture2D
+		var floor_mesh: MeshInstance3D = shell.get_node_or_null("FloorMesh") as MeshInstance3D
+		if floor_tex != null and floor_mesh != null:
+			var fmat := StandardMaterial3D.new()
+			fmat.albedo_color = Color(0.76, 0.80, 0.88, 1.0)
+			fmat.albedo_texture = floor_tex
+			fmat.roughness = 0.86
+			fmat.uv1_triplanar = true
+			fmat.uv1_world_triplanar = true
+			fmat.uv1_scale = Vector3(0.42, 0.42, 0.42)
+			floor_mesh.material_override = fmat
+
+	var wall_tex_path: String = "res://assets/textures/plaster_siding.png"
+	if ResourceLoader.exists(wall_tex_path):
+		var wall_tex: Texture2D = load(wall_tex_path) as Texture2D
+		if wall_tex != null:
+			var wmat := StandardMaterial3D.new()
+			wmat.albedo_color = Color(0.58, 0.68, 0.86, 1.0)
+			wmat.albedo_texture = wall_tex
+			wmat.roughness = 0.84
+			wmat.uv1_triplanar = true
+			wmat.uv1_world_triplanar = true
+			wmat.uv1_scale = Vector3(0.45, 0.45, 0.45)
+			for wname: String in ["BackWallMesh", "LeftWallMesh", "RightWallMesh", "FrontWallLeftMesh", "FrontWallRightMesh"]:
+				var wm: MeshInstance3D = shell.get_node_or_null(wname) as MeshInstance3D
+				if wm != null:
+					wm.material_override = wmat
 
 
 func _ensure_station_nodes() -> void:

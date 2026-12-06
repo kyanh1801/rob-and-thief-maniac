@@ -25,7 +25,15 @@ const LAYER_DOOR_BREAKABLE: int = 1 << 1
 const LAYER_PLAYER_BODY: int = 1 << 2
 const LAYER_NPC_HITBOX: int = 1 << 3
 const LAYER_CARRYABLE_HEAVY: int = 1 << 4
+const LAYER_VEHICLE_BODY: int = 1 << 6
 const LAYER_ZONE_TRIGGER: int = 1 << 7
+
+const MASK_VISION_AND_COVER: int = LAYER_WORLD_WALL | LAYER_DOOR_BREAKABLE | LAYER_VEHICLE_BODY
+
+const NPC_BATON_GLB_PATH: String = "res://assets/models/weapons/npc_baton.glb"
+const NPC_TASER_GLB_PATH: String = "res://assets/models/weapons/npc_taser.glb"
+const NPC_SWAT_RIFLE_GLB_PATH: String = "res://assets/models/weapons/npc_swat_rifle.glb"
+const NPC_FLASHLIGHT_GLB_PATH: String = "res://assets/models/weapons/npc_flashlight.glb"
 
 const WALL_SOUND_OCCLUSION_FACTOR: float = 0.45
 
@@ -122,7 +130,33 @@ var call_billboard_root: Node3D = null
 var call_label_3d: Label3D = null
 var call_bar_fill_pivot: Node3D = null
 var sleep_indicator_label: Label3D = null
+var _sleep_z_small_1: Label3D = null
+var _sleep_z_small_2: Label3D = null
 var _sleep_bob_time: float = 0.0
+
+## Rig Limb Nodes, Visible Held Weapons, Flashlight SpotLight3D & SWAT Laser Sight
+var _head_node: Node3D = null
+var _torso_node: Node3D = null
+var _left_arm_node: Node3D = null
+var _right_arm_node: Node3D = null
+var _left_leg_node: Node3D = null
+var _right_leg_node: Node3D = null
+var weapon_grip_socket: Node3D = null
+var weapon_muzzle_marker: Marker3D = null
+var _held_baton_visual: Node3D = null
+var _held_taser_visual: Node3D = null
+var _held_rifle_visual: Node3D = null
+var flashlight_socket: Node3D = null
+var flashlight_spotlight: SpotLight3D = null
+var laser_sight_beam: MeshInstance3D = null
+
+var _walk_cycle_phase: float = 0.0
+var _melee_swing_timer: float = 0.0
+var _recoil_kick_timer: float = 0.0
+var _hit_flinch_timer: float = 0.0
+var _hit_flinch_head: bool = false
+var _client_prev_pos: Vector3 = Vector3.ZERO
+var _client_horiz_speed: float = 0.0
 
 var _resolved_waypoints: Array[Vector3] = []
 var _waypoint_index: int = 0
@@ -165,6 +199,9 @@ func _ready() -> void:
 	_update_physics_layers_for_state()
 	_update_sleep_visuals()
 	_update_call_billboard()
+	_update_equipment_visibility()
+	_client_prev_pos = _safe_world_pos()
+	sync_hitboxes_to_visuals()
 
 
 func _apply_role_defaults() -> void:
@@ -176,6 +213,8 @@ func _apply_role_defaults() -> void:
 				model_glb_path = "res://assets/models/characters/npc_civilian.glb"
 			max_hp = 100.0 if is_equal_approx(max_hp, 100.0) else max_hp
 			max_ko_hp = 100.0 if is_equal_approx(max_ko_hp, 100.0) else max_ko_hp
+			if is_equal_approx(vision_fov_deg, 125.0):
+				vision_fov_deg = 120.0
 			patrol_speed = 2.35
 			chase_speed = 4.20
 			add_to_group("npc_civilian")
@@ -189,6 +228,8 @@ func _apply_role_defaults() -> void:
 			if is_equal_approx(max_ko_hp, 100.0):
 				max_ko_hp = 100.0
 			vision_range = maxf(vision_range, 18.0)
+			if is_equal_approx(vision_fov_deg, 125.0):
+				vision_fov_deg = 115.0
 			patrol_speed = 2.80
 			chase_speed = 4.65
 			add_to_group("npc_guard")
@@ -202,6 +243,8 @@ func _apply_role_defaults() -> void:
 			if is_equal_approx(max_ko_hp, 100.0):
 				max_ko_hp = 105.0
 			vision_range = maxf(vision_range, 20.0)
+			if is_equal_approx(vision_fov_deg, 125.0):
+				vision_fov_deg = 125.0
 			patrol_speed = 3.00
 			chase_speed = 5.05
 			add_to_group("npc_police")
@@ -217,6 +260,8 @@ func _apply_role_defaults() -> void:
 			immune_to_cheap_melee_ko = true
 			has_riot_helmet = true
 			vision_range = maxf(vision_range, 24.0)
+			if is_equal_approx(vision_fov_deg, 125.0):
+				vision_fov_deg = 135.0
 			patrol_speed = 3.50
 			chase_speed = 5.35
 			swat_aim_timer = swat_aim_delay_duration
@@ -263,37 +308,52 @@ func _ensure_structure() -> void:
 		nav_agent.height = 1.72
 		add_child(nav_agent)
 
-	# 3. HeadHitbox (Layer 4 NPC_Hitbox, is_head = true)
+	# 3. HeadHitbox (Layer 4 NPC_Hitbox, tight 0.20m sphere locked 1:1 to 3D Head mesh)
 	var existing_head: Node = get_node_or_null("HeadHitbox")
 	if existing_head is NPCHitbox3D:
 		head_hitbox = existing_head as NPCHitbox3D
+		var exist_hcs: CollisionShape3D = head_hitbox.get_node_or_null("CollisionShape3D") as CollisionShape3D
+		if exist_hcs != null and exist_hcs.shape is SphereShape3D:
+			var hs: SphereShape3D = exist_hcs.shape as SphereShape3D
+			if hs.radius > 0.21:
+				var tight_hs := SphereShape3D.new()
+				tight_hs.radius = 0.20
+				exist_hcs.shape = tight_hs
 	else:
 		head_hitbox = NPCHitbox3D.new()
 		head_hitbox.name = "HeadHitbox"
-		head_hitbox.position = Vector3(0.0, 1.58, 0.0)
+		head_hitbox.position = Vector3(0.0, 1.51, 0.0)
 		var head_shape := CollisionShape3D.new()
 		head_shape.name = "CollisionShape3D"
 		var sphere := SphereShape3D.new()
-		sphere.radius = 0.26
+		sphere.radius = 0.20
 		head_shape.shape = sphere
 		head_hitbox.add_child(head_shape)
 		add_child(head_hitbox)
 	head_hitbox.is_head = true
 	head_hitbox.npc_brain = self
 
-	# 4. BodyHitbox (Layer 4 NPC_Hitbox, is_head = false)
+	# 4. BodyHitbox (Layer 4 NPC_Hitbox, tight 0.26x1.05m capsule locked 1:1 to 3D Torso mesh)
 	var existing_body: Node = get_node_or_null("BodyHitbox")
 	if existing_body is NPCHitbox3D:
 		body_hitbox = existing_body as NPCHitbox3D
+		var exist_bcs: CollisionShape3D = body_hitbox.get_node_or_null("CollisionShape3D") as CollisionShape3D
+		if exist_bcs != null and exist_bcs.shape is CapsuleShape3D:
+			var bc: CapsuleShape3D = exist_bcs.shape as CapsuleShape3D
+			if bc.radius > 0.27 or bc.height > 1.08:
+				var tight_bc := CapsuleShape3D.new()
+				tight_bc.radius = 0.26
+				tight_bc.height = 1.05
+				exist_bcs.shape = tight_bc
 	else:
 		body_hitbox = NPCHitbox3D.new()
 		body_hitbox.name = "BodyHitbox"
-		body_hitbox.position = Vector3(0.0, 0.68, 0.0)
+		body_hitbox.position = Vector3(0.0, 0.88, 0.0)
 		var body_shape := CollisionShape3D.new()
 		body_shape.name = "CollisionShape3D"
 		var torso_cap := CapsuleShape3D.new()
-		torso_cap.radius = 0.38
-		torso_cap.height = 1.34
+		torso_cap.radius = 0.26
+		torso_cap.height = 1.05
 		body_shape.shape = torso_cap
 		body_hitbox.add_child(body_shape)
 		add_child(body_hitbox)
@@ -310,6 +370,8 @@ func _ensure_structure() -> void:
 		add_child(visual_root)
 	if visual_root.get_child_count() == 0:
 		_populate_visual_model()
+	_cache_rig_nodes()
+	_setup_held_equipment()
 
 	# 6. Zip-tie visual indicator on back/wrists
 	var existing_zt: Node = visual_root.get_node_or_null("ZiptieVisual")
@@ -383,21 +445,44 @@ func _ensure_structure() -> void:
 
 		call_billboard_root.visible = false
 
-	# 8. Sleeping Civilian "💤" Indicator Billboard
+	# 8. Sleeping Civilian minimal floating "Z" "z" "z" glyph letters (zero emojis!)
 	var existing_sleep_lbl: Node = get_node_or_null("SleepZzzLabel")
 	if existing_sleep_lbl is Label3D:
 		sleep_indicator_label = existing_sleep_lbl as Label3D
+		sleep_indicator_label.text = "Z"
+		_sleep_z_small_1 = sleep_indicator_label.get_node_or_null("SleepZSmall1") as Label3D
+		_sleep_z_small_2 = sleep_indicator_label.get_node_or_null("SleepZSmall2") as Label3D
 	else:
 		sleep_indicator_label = Label3D.new()
 		sleep_indicator_label.name = "SleepZzzLabel"
-		sleep_indicator_label.position = Vector3(0.0, 1.48, 0.0)
+		sleep_indicator_label.position = Vector3(0.0, 1.34, -0.42)
 		sleep_indicator_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-		sleep_indicator_label.font_size = 32
-		sleep_indicator_label.outline_size = 8
-		sleep_indicator_label.modulate = Color(0.58, 0.85, 1.0, 0.96)
-		sleep_indicator_label.text = "💤 Đang ngủ say..."
+		sleep_indicator_label.font_size = 24
+		sleep_indicator_label.outline_size = 5
+		sleep_indicator_label.modulate = Color(0.70, 0.88, 1.0, 0.86)
+		sleep_indicator_label.text = "Z"
 		sleep_indicator_label.visible = false
 		add_child(sleep_indicator_label)
+
+		_sleep_z_small_1 = Label3D.new()
+		_sleep_z_small_1.name = "SleepZSmall1"
+		_sleep_z_small_1.position = Vector3(0.14, 0.16, 0.0)
+		_sleep_z_small_1.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+		_sleep_z_small_1.font_size = 18
+		_sleep_z_small_1.outline_size = 4
+		_sleep_z_small_1.modulate = Color(0.70, 0.88, 1.0, 0.72)
+		_sleep_z_small_1.text = "z"
+		sleep_indicator_label.add_child(_sleep_z_small_1)
+
+		_sleep_z_small_2 = Label3D.new()
+		_sleep_z_small_2.name = "SleepZSmall2"
+		_sleep_z_small_2.position = Vector3(0.26, 0.30, 0.0)
+		_sleep_z_small_2.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+		_sleep_z_small_2.font_size = 13
+		_sleep_z_small_2.outline_size = 3
+		_sleep_z_small_2.modulate = Color(0.70, 0.88, 1.0, 0.56)
+		_sleep_z_small_2.text = "z"
+		sleep_indicator_label.add_child(_sleep_z_small_2)
 
 
 func _populate_visual_model() -> void:
@@ -441,24 +526,30 @@ func _populate_visual_model() -> void:
 	skin_mat.albedo_color = head_color
 	skin_mat.roughness = 0.85
 
-	var torso := MeshInstance3D.new()
+	var torso := Node3D.new()
 	torso.name = "Torso"
-	var torso_box := BoxMesh.new()
-	torso_box.size = Vector3(0.48, 0.62, 0.28)
-	torso.mesh = torso_box
-	torso.material_override = cloth_mat
-	torso.position = Vector3(0.0, 1.02, 0.0)
+	torso.position = Vector3(0.0, 0.96, 0.0)
 	visual_root.add_child(torso)
+	var torso_mesh := MeshInstance3D.new()
+	var torso_box := BoxMesh.new()
+	torso_box.size = Vector3(0.46, 0.54, 0.28)
+	torso_mesh.mesh = torso_box
+	torso_mesh.material_override = cloth_mat
+	torso_mesh.position = Vector3(0.0, 0.04, 0.0)
+	torso.add_child(torso_mesh)
 
-	var head := MeshInstance3D.new()
+	var head := Node3D.new()
 	head.name = "Head"
-	var head_cap := CapsuleMesh.new()
-	head_cap.radius = 0.17
-	head_cap.height = 0.40
-	head.mesh = head_cap
-	head.material_override = skin_mat
-	head.position = Vector3(0.0, 1.56, 0.0)
+	head.position = Vector3(0.0, 1.30, 0.0)
 	visual_root.add_child(head)
+	var head_mesh := MeshInstance3D.new()
+	var head_cap := CapsuleMesh.new()
+	head_cap.radius = 0.165
+	head_cap.height = 0.38
+	head_mesh.mesh = head_cap
+	head_mesh.material_override = skin_mat
+	head_mesh.position = Vector3(0.0, 0.21, 0.0)
+	head.add_child(head_mesh)
 
 	if emissive_visor:
 		var visor := MeshInstance3D.new()
@@ -472,27 +563,207 @@ func _populate_visual_model() -> void:
 		v_mat.emission = visor_color
 		v_mat.emission_energy_multiplier = 2.4
 		visor.material_override = v_mat
-		visor.position = Vector3(0.0, 0.03, -0.15)
+		visor.position = Vector3(0.0, 0.22, -0.15)
 		head.add_child(visor)
 
+	var arm_x: float = 0.33 if role == NPCRole.SWAT else 0.31
 	for side_idx: int in [-1, 1]:
-		var arm := MeshInstance3D.new()
-		arm.name = "LeftArm" if side_idx < 0 else "RightArm"
+		var arm_pivot := Node3D.new()
+		arm_pivot.name = "LeftArm" if side_idx < 0 else "RightArm"
+		arm_pivot.position = Vector3(float(side_idx) * arm_x, 1.24, 0.0)
+		visual_root.add_child(arm_pivot)
+		var arm_mesh := MeshInstance3D.new()
 		var arm_box := BoxMesh.new()
-		arm_box.size = Vector3(0.14, 0.56, 0.14)
-		arm.mesh = arm_box
-		arm.material_override = cloth_mat
-		arm.position = Vector3(float(side_idx) * 0.33, 1.00, 0.0)
-		visual_root.add_child(arm)
+		arm_box.size = Vector3(0.14, 0.50, 0.14)
+		arm_mesh.mesh = arm_box
+		arm_mesh.material_override = cloth_mat
+		arm_mesh.position = Vector3(0.0, -0.24, 0.0)
+		arm_pivot.add_child(arm_mesh)
 
-		var leg := MeshInstance3D.new()
-		leg.name = "LeftLeg" if side_idx < 0 else "RightLeg"
+		var leg_pivot := Node3D.new()
+		leg_pivot.name = "LeftLeg" if side_idx < 0 else "RightLeg"
+		leg_pivot.position = Vector3(float(side_idx) * 0.13, 0.72, 0.0)
+		visual_root.add_child(leg_pivot)
+		var leg_mesh := MeshInstance3D.new()
 		var leg_box := BoxMesh.new()
 		leg_box.size = Vector3(0.17, 0.68, 0.18)
-		leg.mesh = leg_box
-		leg.material_override = cloth_mat
-		leg.position = Vector3(float(side_idx) * 0.14, 0.34, 0.0)
-		visual_root.add_child(leg)
+		leg_mesh.mesh = leg_box
+		leg_mesh.material_override = cloth_mat
+		leg_mesh.position = Vector3(0.0, -0.34, 0.0)
+		leg_pivot.add_child(leg_mesh)
+
+
+func _cache_rig_nodes() -> void:
+	if visual_root == null:
+		return
+	_head_node = visual_root.find_child("Head", true, false) as Node3D
+	_torso_node = visual_root.find_child("Torso", true, false) as Node3D
+	_left_arm_node = visual_root.find_child("LeftArm", true, false) as Node3D
+	_right_arm_node = visual_root.find_child("RightArm", true, false) as Node3D
+	_left_leg_node = visual_root.find_child("LeftLeg", true, false) as Node3D
+	_right_leg_node = visual_root.find_child("RightLeg", true, false) as Node3D
+
+
+func _setup_held_equipment() -> void:
+	# 1. RightArm Held Weapons (Baton, Taser, SWAT Rifle)
+	if _right_arm_node != null and weapon_grip_socket == null:
+		var existing_grip: Node = _right_arm_node.get_node_or_null("WeaponGripSocket")
+		if existing_grip is Node3D:
+			weapon_grip_socket = existing_grip as Node3D
+		else:
+			weapon_grip_socket = Node3D.new()
+			weapon_grip_socket.name = "WeaponGripSocket"
+			weapon_grip_socket.position = Vector3(0.0, -0.43, -0.02)
+			weapon_grip_socket.rotation.x = deg_to_rad(-82.0)
+			_right_arm_node.add_child(weapon_grip_socket)
+
+			weapon_muzzle_marker = Marker3D.new()
+			weapon_muzzle_marker.name = "MuzzlePoint"
+			weapon_muzzle_marker.position = Vector3(0.0, 0.08, -0.56) if role == NPCRole.SWAT else Vector3(0.0, 0.06, -0.26)
+			weapon_grip_socket.add_child(weapon_muzzle_marker)
+
+			match role:
+				NPCRole.GUARD:
+					_held_baton_visual = _build_or_load_npc_weapon(NPC_BATON_GLB_PATH, "baton")
+					_held_baton_visual.name = "HeldBaton"
+					weapon_grip_socket.add_child(_held_baton_visual)
+				NPCRole.POLICE:
+					_held_taser_visual = _build_or_load_npc_weapon(NPC_TASER_GLB_PATH, "taser")
+					_held_taser_visual.name = "HeldTaser"
+					weapon_grip_socket.add_child(_held_taser_visual)
+					_held_baton_visual = _build_or_load_npc_weapon(NPC_BATON_GLB_PATH, "baton")
+					_held_baton_visual.name = "HeldBaton"
+					_held_baton_visual.visible = false
+					weapon_grip_socket.add_child(_held_baton_visual)
+				NPCRole.SWAT:
+					_held_rifle_visual = _build_or_load_npc_weapon(NPC_SWAT_RIFLE_GLB_PATH, "swat_rifle")
+					_held_rifle_visual.name = "HeldSwatRifle"
+					weapon_grip_socket.add_child(_held_rifle_visual)
+
+	# 2. LeftArm Held Tactical Flashlight + Real SpotLight3D Cone on Guard & Police
+	if _left_arm_node != null and flashlight_socket == null and role in [NPCRole.GUARD, NPCRole.POLICE]:
+		var existing_fl: Node = _left_arm_node.get_node_or_null("FlashlightSocket")
+		if existing_fl is Node3D:
+			flashlight_socket = existing_fl as Node3D
+			flashlight_spotlight = flashlight_socket.get_node_or_null("FlashlightCone") as SpotLight3D
+		else:
+			flashlight_socket = Node3D.new()
+			flashlight_socket.name = "FlashlightSocket"
+			flashlight_socket.position = Vector3(0.0, -0.43, -0.02)
+			flashlight_socket.rotation.x = deg_to_rad(-74.0)
+			_left_arm_node.add_child(flashlight_socket)
+
+			var fl_vis: Node3D = _build_or_load_npc_weapon(NPC_FLASHLIGHT_GLB_PATH, "flashlight")
+			fl_vis.name = "HeldFlashlight"
+			flashlight_socket.add_child(fl_vis)
+
+			flashlight_spotlight = SpotLight3D.new()
+			flashlight_spotlight.name = "FlashlightCone"
+			flashlight_spotlight.position = Vector3(0.0, 0.0, -0.15)
+			flashlight_spotlight.shadow_enabled = false
+			flashlight_spotlight.spot_range = 13.0
+			flashlight_spotlight.spot_angle = 32.0
+			flashlight_spotlight.spot_attenuation = 1.25
+			flashlight_spotlight.light_energy = 2.15
+			flashlight_spotlight.light_color = Color(1.0, 0.95, 0.82, 1.0)
+			flashlight_socket.add_child(flashlight_spotlight)
+
+	# 3. SWAT Red Laser Sight Telegraph Beam (unshaded red line stretched to first hit point)
+	if role == NPCRole.SWAT and laser_sight_beam == null:
+		var existing_laser: Node = get_node_or_null("LaserSightBeam")
+		if existing_laser is MeshInstance3D:
+			laser_sight_beam = existing_laser as MeshInstance3D
+		else:
+			laser_sight_beam = MeshInstance3D.new()
+			laser_sight_beam.name = "LaserSightBeam"
+			laser_sight_beam.top_level = true
+			var lbox := BoxMesh.new()
+			lbox.size = Vector3(0.016, 0.016, 1.0)
+			laser_sight_beam.mesh = lbox
+			var lmat := StandardMaterial3D.new()
+			lmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+			lmat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+			lmat.albedo_color = Color(1.0, 0.10, 0.10, 0.88)
+			laser_sight_beam.material_override = lmat
+			laser_sight_beam.visible = false
+			add_child(laser_sight_beam)
+
+
+func _build_or_load_npc_weapon(glb_path: String, fallback_kind: String) -> Node3D:
+	var holder := Node3D.new()
+	if not glb_path.is_empty() and ResourceLoader.exists(glb_path):
+		var res: Resource = load(glb_path)
+		if res is PackedScene:
+			var inst: Node = (res as PackedScene).instantiate()
+			if inst is Node3D:
+				holder.add_child(inst)
+				return holder
+
+	var dark_mat := StandardMaterial3D.new()
+	dark_mat.albedo_color = Color(0.14, 0.16, 0.19, 1.0)
+	dark_mat.metallic = 0.55
+	dark_mat.roughness = 0.42
+
+	match fallback_kind:
+		"baton":
+			var shaft := MeshInstance3D.new()
+			var b_box := BoxMesh.new()
+			b_box.size = Vector3(0.042, 0.042, 0.52)
+			shaft.mesh = b_box
+			shaft.position = Vector3(0.0, 0.02, -0.22)
+			shaft.material_override = dark_mat
+			holder.add_child(shaft)
+		"taser":
+			var yellow_mat := StandardMaterial3D.new()
+			yellow_mat.albedo_color = Color(0.96, 0.80, 0.12, 1.0)
+			yellow_mat.roughness = 0.35
+			var body := MeshInstance3D.new()
+			var t_box := BoxMesh.new()
+			t_box.size = Vector3(0.048, 0.075, 0.22)
+			body.mesh = t_box
+			body.position = Vector3(0.0, 0.05, -0.09)
+			body.material_override = yellow_mat
+			holder.add_child(body)
+			var grip := MeshInstance3D.new()
+			var g_box := BoxMesh.new()
+			g_box.size = Vector3(0.038, 0.11, 0.05)
+			grip.mesh = g_box
+			grip.material_override = dark_mat
+			holder.add_child(grip)
+		"swat_rifle":
+			var rec := MeshInstance3D.new()
+			var r_box := BoxMesh.new()
+			r_box.size = Vector3(0.052, 0.095, 0.46)
+			rec.mesh = r_box
+			rec.position = Vector3(0.0, 0.07, -0.16)
+			rec.material_override = dark_mat
+			holder.add_child(rec)
+			var brl := MeshInstance3D.new()
+			var brl_box := BoxMesh.new()
+			brl_box.size = Vector3(0.028, 0.028, 0.24)
+			brl.mesh = brl_box
+			brl.position = Vector3(0.0, 0.08, -0.48)
+			brl.material_override = dark_mat
+			holder.add_child(brl)
+		"flashlight":
+			var tube := MeshInstance3D.new()
+			var f_box := BoxMesh.new()
+			f_box.size = Vector3(0.045, 0.045, 0.20)
+			tube.mesh = f_box
+			tube.position = Vector3(0.0, 0.0, -0.06)
+			tube.material_override = dark_mat
+			holder.add_child(tube)
+			var lens_mat := StandardMaterial3D.new()
+			lens_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+			lens_mat.albedo_color = Color(1.0, 0.96, 0.84, 1.0)
+			var lens := MeshInstance3D.new()
+			var l_box := BoxMesh.new()
+			l_box.size = Vector3(0.052, 0.052, 0.02)
+			lens.mesh = l_box
+			lens.position = Vector3(0.0, 0.0, -0.165)
+			lens.material_override = lens_mat
+			holder.add_child(lens)
+	return holder
 
 
 func _build_default_waypoints() -> void:
@@ -674,26 +945,42 @@ func _physics_process(delta: float) -> void:
 
 	if attack_cooldown_timer > 0.0:
 		attack_cooldown_timer = maxf(0.0, attack_cooldown_timer - delta)
+	if _melee_swing_timer > 0.0:
+		_melee_swing_timer = maxf(0.0, _melee_swing_timer - delta)
+	if _recoil_kick_timer > 0.0:
+		_recoil_kick_timer = maxf(0.0, _recoil_kick_timer - delta)
+	if _hit_flinch_timer > 0.0:
+		_hit_flinch_timer = maxf(0.0, _hit_flinch_timer - delta)
 
 	if is_being_carried:
 		if carrier_node != null and is_instance_valid(carrier_node):
 			var forward_dir: Vector3 = -carrier_node.global_transform.basis.z.normalized()
 			global_position = carrier_node.global_position + Vector3(0.0, 0.72, 0.0) + forward_dir * 0.88
+		_update_equipment_visibility()
+		if laser_sight_beam != null:
+			laser_sight_beam.visible = false
+		sync_hitboxes_to_visuals()
 		return
 
-	# Remote Co-op clients mirror Host's authoritative NPC state & billboard updates
+	# Remote Co-op clients mirror Host's authoritative NPC state, animations & billboard updates
 	if not is_network_authority():
-		if state == State.SLEEPING and sleep_indicator_label != null and sleep_indicator_label.visible:
-			_sleep_bob_time += delta
-			sleep_indicator_label.position.y = 1.48 + sin(_sleep_bob_time * 2.2) * 0.07
+		var cur_pos: Vector3 = _safe_world_pos()
+		if delta > 0.0001:
+			var step_h: float = Vector2(cur_pos.x - _client_prev_pos.x, cur_pos.z - _client_prev_pos.z).length() / delta
+			_client_horiz_speed = lerpf(_client_horiz_speed, clampf(step_h, 0.0, 8.0), minf(1.0, 12.0 * delta))
+		_client_prev_pos = cur_pos
+		if state == State.SLEEPING:
+			_animate_sleep_glyphs(delta)
+		_update_procedural_limb_poses(delta, _client_horiz_speed)
+		_update_equipment_visibility()
+		_update_swat_laser_sight()
 		_update_call_billboard()
+		sync_hitboxes_to_visuals()
 		return
 
 	match state:
 		State.SLEEPING:
-			_sleep_bob_time += delta
-			if sleep_indicator_label != null and sleep_indicator_label.visible:
-				sleep_indicator_label.position.y = 1.48 + sin(_sleep_bob_time * 2.2) * 0.07
+			_animate_sleep_glyphs(delta)
 			_apply_gravity_and_friction(delta)
 		State.IDLE_PATROL, State.ALERT_PATROL:
 			_process_patrol(delta)
@@ -715,6 +1002,11 @@ func _physics_process(delta: float) -> void:
 		State.ZIP_TIED, State.ELIMINATED:
 			_apply_gravity_and_friction(delta)
 
+	var horiz_spd: float = Vector2(velocity.x, velocity.z).length()
+	_update_procedural_limb_poses(delta, horiz_spd)
+	_update_equipment_visibility()
+	_update_swat_laser_sight()
+	sync_hitboxes_to_visuals()
 	_broadcast_npc_net_tick(delta)
 
 
@@ -749,7 +1041,7 @@ func _move_toward_point(target_pos: Vector3, move_spd: float, delta: float) -> f
 	velocity.z = desired_dir.z * move_spd
 
 	if visual_root != null and not is_incapacitated() and desired_dir.length_squared() > 0.001:
-		var target_yaw: float = atan2(-desired_dir.x, -desired_dir.z)
+		var target_yaw: float = atan2(-desired_dir.x, -desired_dir.z) - rotation.y
 		visual_root.rotation.y = lerp_angle(visual_root.rotation.y, target_yaw, minf(1.0, 10.0 * delta))
 
 	if not is_on_floor():
@@ -802,7 +1094,7 @@ func _compute_nav_and_steered_dir(target_pos: Vector3, fallback_dir: Vector3, de
 		return steer_dir
 
 	var ray_origin: Vector3 = global_position + Vector3(0.0, 0.85, 0.0)
-	var mask: int = LAYER_WORLD_WALL | LAYER_DOOR_BREAKABLE
+	var mask: int = MASK_VISION_AND_COVER
 	var excl: Array[RID] = [get_rid()]
 
 	var fwd_hit: Dictionary = _cast_steer_ray(space, ray_origin, steer_dir, 1.25, mask, excl)
@@ -880,7 +1172,7 @@ func _pick_unobstructed_escape_point() -> Vector3:
 
 	var space: PhysicsDirectSpaceState3D = get_world_3d().direct_space_state
 	var probe_origin: Vector3 = origin + Vector3(0.0, 0.85, 0.0)
-	var mask: int = LAYER_WORLD_WALL | LAYER_DOOR_BREAKABLE
+	var mask: int = MASK_VISION_AND_COVER
 	var excl: Array[RID] = [get_rid()]
 
 	var best_pt: Vector3 = origin
@@ -1215,11 +1507,15 @@ func _process_combat_chase(delta: float) -> void:
 	var dist_to_player: float = global_position.distance_to(target_pos)
 	var player_downed: bool = _is_player_downed_crawling(current_target_player)
 
+	# Always smoothly turn visual_root toward visible target (even when move_spd == 0.0!)
+	_face_world_point(target_pos, 11.5, delta)
+
 	# Police & SWAT use a 1.8s Handcuff Windup at <= 1.65m so Solo players can Medkit self-revive!
 	if player_downed:
 		if role in [NPCRole.POLICE, NPCRole.SWAT]:
 			if dist_to_player <= arrest_range:
 				_move_toward_point(global_position, 0.0, delta)
+				_face_world_point(target_pos, 12.0, delta)
 				if not is_handcuffing or handcuff_target_player != current_target_player:
 					start_handcuff_windup(current_target_player)
 				if advance_handcuff_windup(delta):
@@ -1243,6 +1539,8 @@ func _process_combat_chase(delta: float) -> void:
 	if is_handcuffing:
 		cancel_handcuff_windup()
 
+	var aligned_to_fire: bool = is_facing_world_point(target_pos, 22.0)
+
 	match role:
 		NPCRole.SWAT:
 			if not _had_swat_los:
@@ -1251,38 +1549,45 @@ func _process_combat_chase(delta: float) -> void:
 			if swat_aim_timer > 0.0:
 				swat_aim_timer = maxf(0.0, swat_aim_timer - delta)
 
-			if dist_to_player <= 18.0:
+			if dist_to_player <= 20.0:
 				if dist_to_player > 8.5:
 					_move_toward_point(target_pos, chase_speed * 0.65, delta)
 				else:
 					_move_toward_point(global_position, 0.0, delta)
-				if swat_aim_timer <= 0.0 and attack_cooldown_timer <= 0.0:
-					attack_cooldown_timer = 0.70
-					_play_sfx_3d("shot_ak47", _safe_world_pos(), -2.5)
-					_damage_player(current_target_player, 22.0, "swat_rifle")
+				_face_world_point(target_pos, 12.5, delta)
+				if swat_aim_timer <= 0.0 and attack_cooldown_timer <= 0.0 and aligned_to_fire:
+					attack_cooldown_timer = 0.72
+					_recoil_kick_timer = 0.14
+					_play_sfx_3d("shot_ak47", _get_weapon_muzzle_world_pos(), -2.5)
+					_fire_npc_projectile(NPCProjectile3D.ProjectileKind.SWAT_RIFLE_BULLET, current_target_player)
 			else:
 				_move_toward_point(target_pos, chase_speed, delta)
 		NPCRole.POLICE:
-			if dist_to_player <= 2.05:
+			if dist_to_player <= 2.10:
 				_move_toward_point(target_pos, chase_speed * 0.35, delta)
-				if attack_cooldown_timer <= 0.0:
+				_face_world_point(target_pos, 13.5, delta)
+				if attack_cooldown_timer <= 0.0 and aligned_to_fire:
 					attack_cooldown_timer = 1.10
+					_melee_swing_timer = 0.28
 					_play_sfx_3d("melee_swing", _safe_world_pos(), -3.0)
 					_damage_player(current_target_player, 24.0, "police_baton")
-			elif dist_to_player <= 6.8:
+			elif dist_to_player <= 7.2:
 				_move_toward_point(target_pos, chase_speed * 0.85, delta)
-				if attack_cooldown_timer <= 0.0:
+				_face_world_point(target_pos, 12.5, delta)
+				if attack_cooldown_timer <= 0.0 and aligned_to_fire:
 					attack_cooldown_timer = 2.20
-					_play_sfx_3d("taser_zap", _safe_world_pos(), -2.0)
-					_damage_player(current_target_player, 16.0, "police_taser")
-					_apply_taser_slow_to_player(current_target_player, 0.35, 1.5)
+					_recoil_kick_timer = 0.14
+					_play_sfx_3d("taser_zap", _get_weapon_muzzle_world_pos(), -2.0)
+					_fire_npc_projectile(NPCProjectile3D.ProjectileKind.TASER_DART, current_target_player)
 			else:
 				_move_toward_point(target_pos, chase_speed, delta)
 		NPCRole.GUARD:
-			if dist_to_player <= 2.05:
+			if dist_to_player <= 2.10:
 				_move_toward_point(target_pos, chase_speed * 0.35, delta)
-				if attack_cooldown_timer <= 0.0:
+				_face_world_point(target_pos, 13.5, delta)
+				if attack_cooldown_timer <= 0.0 and aligned_to_fire:
 					attack_cooldown_timer = 1.15
+					_melee_swing_timer = 0.28
 					_play_sfx_3d("melee_swing", _safe_world_pos(), -3.0)
 					_damage_player(current_target_player, 24.0, "guard_baton")
 			else:
@@ -1390,10 +1695,12 @@ func try_handcuff_player(player: Node3D) -> bool:
 
 func take_weapon_hit(hit_info: Dictionary = {}) -> Dictionary:
 	_ensure_structure()
+	sync_hitboxes_to_visuals()
 	var hit_pos_var: Variant = hit_info.get("position", hit_info.get("hit_pos", null))
-	if hit_pos_var is Vector3 and not is_incapacitated():
+	if hit_pos_var is Vector3 and head_hitbox != null:
 		var hp_vec: Vector3 = hit_pos_var as Vector3
-		if hp_vec.y >= _safe_world_pos().y + 1.38 and head_hitbox != null:
+		var head_wpos: Vector3 = head_hitbox.global_position if head_hitbox.is_inside_tree() else (_safe_world_pos() + head_hitbox.position)
+		if hp_vec.distance_to(head_wpos) <= 0.28 or (not is_incapacitated() and hp_vec.y >= _safe_world_pos().y + 1.38):
 			return head_hitbox.take_weapon_hit(hit_info)
 	if body_hitbox != null:
 		return body_hitbox.take_weapon_hit(hit_info)
@@ -1402,7 +1709,7 @@ func take_weapon_hit(hit_info: Dictionary = {}) -> Dictionary:
 
 func on_cheap_melee_deflected(impulse: Vector3, attacker_peer_id: int) -> void:
 	_check_station_attack_escalation(false)
-	_play_sfx_3d("hit_ko_thud", _safe_world_pos(), -4.0)
+	_play_sfx_3d("armor_deflect", _safe_world_pos(), -3.0)
 	apply_ragdoll_impulse(impulse * 0.15)
 	if not is_incapacitated():
 		_react_to_non_fatal_attack(attacker_peer_id)
@@ -1722,7 +2029,7 @@ func _clear_ping_overlay() -> void:
 
 
 func _apply_material_overlay_recursive(node: Node, mat: Material) -> void:
-	if node is MeshInstance3D and node != ziptie_visual:
+	if node is MeshInstance3D and node != ziptie_visual and node != laser_sight_beam:
 		(node as MeshInstance3D).material_overlay = mat
 	for child: Node in node.get_children():
 		_apply_material_overlay_recursive(child, mat)
@@ -1772,26 +2079,24 @@ func _set_ragdoll_pose(downed: bool) -> void:
 	if downed:
 		visual_root.rotation.x = deg_to_rad(-86.0)
 		visual_root.rotation.z = 0.0
-		visual_root.position.y = 0.22
-		if head_hitbox != null:
-			head_hitbox.position = Vector3(0.0, 0.35, -0.78)
-		if body_hitbox != null:
-			body_hitbox.position = Vector3(0.0, 0.48, 0.0)
+		visual_root.position.y = 0.24
+		if _head_node != null:
+			_head_node.rotation = Vector3.ZERO
+		if _torso_node != null:
+			_torso_node.rotation = Vector3.ZERO
 	else:
 		if state == State.SLEEPING and not has_woken_permanently:
 			visual_root.rotation.x = deg_to_rad(-72.0)
-			visual_root.rotation.z = deg_to_rad(6.0)
-			visual_root.position.y = 0.46
+			visual_root.rotation.z = deg_to_rad(4.0)
+			visual_root.position.y = 0.50
 		else:
 			visual_root.rotation.x = 0.0
 			visual_root.rotation.z = 0.0
 			visual_root.position.y = 0.0
 		if ziptie_visual != null:
 			ziptie_visual.visible = is_zip_tied
-		if head_hitbox != null:
-			head_hitbox.position = Vector3(0.0, 1.58, 0.0)
-		if body_hitbox != null:
-			body_hitbox.position = Vector3(0.0, 0.68, 0.0)
+	_update_equipment_visibility()
+	sync_hitboxes_to_visuals()
 
 
 func _update_sleep_visuals() -> void:
@@ -1801,12 +2106,335 @@ func _update_sleep_visuals() -> void:
 	if visual_root != null and not is_incapacitated():
 		if sleeping_now:
 			visual_root.rotation.x = deg_to_rad(-72.0)
-			visual_root.rotation.z = deg_to_rad(6.0)
-			visual_root.position.y = 0.46
+			visual_root.rotation.z = deg_to_rad(4.0)
+			visual_root.position.y = 0.50
 		else:
 			visual_root.rotation.x = 0.0
 			visual_root.rotation.z = 0.0
 			visual_root.position.y = 0.0
+	_update_equipment_visibility()
+	sync_hitboxes_to_visuals()
+
+
+func _animate_sleep_glyphs(delta: float) -> void:
+	if sleep_indicator_label == null or not sleep_indicator_label.visible:
+		return
+	_sleep_bob_time += delta
+	sleep_indicator_label.position.y = 1.34 + sin(_sleep_bob_time * 2.1) * 0.05
+	if _sleep_z_small_1 != null:
+		_sleep_z_small_1.position.y = 0.16 + sin(_sleep_bob_time * 2.1 + 1.1) * 0.03
+	if _sleep_z_small_2 != null:
+		_sleep_z_small_2.position.y = 0.30 + sin(_sleep_bob_time * 2.1 + 2.2) * 0.035
+
+
+func trigger_hit_flinch(hit_pos: Vector3 = Vector3.INF, is_headshot: bool = false, armor_blocked: bool = false) -> void:
+	_hit_flinch_timer = 0.20
+	_hit_flinch_head = is_headshot
+	var fx_parent: Node = _get_projectile_container()
+	var spark_pos: Vector3 = hit_pos
+	if spark_pos == Vector3.INF:
+		if is_headshot and head_hitbox != null and head_hitbox.is_inside_tree():
+			spark_pos = head_hitbox.global_position
+		else:
+			spark_pos = _safe_world_pos() + Vector3(0.0, 1.05, 0.0)
+	if fx_parent != null and fx_parent.is_inside_tree():
+		NPCProjectile3D.spawn_impact_spark(fx_parent, spark_pos, Vector3.UP, armor_blocked)
+
+
+func sync_hitboxes_to_visuals() -> void:
+	if visual_root == null:
+		return
+	if _head_node == null or _torso_node == null:
+		_cache_rig_nodes()
+
+	if is_inside_tree() and visual_root.is_inside_tree():
+		var vis_xf: Transform3D = visual_root.global_transform
+		var ortho_vis_basis: Basis = vis_xf.basis.orthonormalized()
+
+		if head_hitbox != null and head_hitbox.is_inside_tree():
+			if _head_node != null and _head_node.is_inside_tree():
+				var h_xf: Transform3D = _head_node.global_transform
+				var h_basis: Basis = h_xf.basis.orthonormalized()
+				var h_origin: Vector3 = h_xf * Vector3(0.0, 0.21, 0.0)
+				head_hitbox.global_transform = Transform3D(h_basis, h_origin)
+			else:
+				head_hitbox.global_transform = Transform3D(ortho_vis_basis, vis_xf * Vector3(0.0, 1.51, 0.0))
+
+		if body_hitbox != null and body_hitbox.is_inside_tree():
+			var b_origin: Vector3 = vis_xf * Vector3(0.0, 0.88, 0.0)
+			body_hitbox.global_transform = Transform3D(ortho_vis_basis, b_origin)
+	else:
+		var local_vis_xf: Transform3D = visual_root.transform
+		var local_ortho_basis: Basis = local_vis_xf.basis.orthonormalized()
+		if head_hitbox != null:
+			head_hitbox.transform = Transform3D(local_ortho_basis, local_vis_xf * Vector3(0.0, 1.51, 0.0))
+		if body_hitbox != null:
+			body_hitbox.transform = Transform3D(local_ortho_basis, local_vis_xf * Vector3(0.0, 0.88, 0.0))
+
+
+func _update_procedural_limb_poses(delta: float, horiz_spd: float) -> void:
+	if _head_node == null and _torso_node == null and _left_arm_node == null:
+		_cache_rig_nodes()
+
+	if is_incapacitated() or state == State.SLEEPING:
+		if _left_leg_node != null:
+			_left_leg_node.rotation = Vector3.ZERO
+		if _right_leg_node != null:
+			_right_leg_node.rotation = Vector3.ZERO
+		if _left_arm_node != null:
+			_left_arm_node.rotation = Vector3.ZERO
+		if _right_arm_node != null:
+			_right_arm_node.rotation = Vector3.ZERO
+		if _torso_node != null:
+			_torso_node.rotation = Vector3.ZERO
+		if _head_node != null:
+			_head_node.rotation = Vector3.ZERO
+		return
+
+	# 1. Hit-flinch upper-body & head recoil
+	var flinch_ratio: float = clampf(_hit_flinch_timer / 0.20, 0.0, 1.0)
+	var flinch_curve: float = sin(flinch_ratio * PI)
+	if _torso_node != null:
+		_torso_node.rotation.x = deg_to_rad(-14.0) * flinch_curve
+	if _head_node != null:
+		var head_deg: float = -28.0 if _hit_flinch_head else -18.0
+		_head_node.rotation.x = deg_to_rad(head_deg) * flinch_curve
+
+	# 2. Walk / Sprint leg stride cycle
+	if horiz_spd > 0.08:
+		_walk_cycle_phase = fmod(_walk_cycle_phase + delta * clampf(horiz_spd * 2.6, 0.5, 16.0), TAU)
+	var stride_amp: float = clampf(horiz_spd / 3.8, 0.0, 1.0) * deg_to_rad(32.0)
+	var leg_wave: float = sin(_walk_cycle_phase) * stride_amp
+
+	if _left_leg_node != null:
+		_left_leg_node.rotation.x = leg_wave
+	if _right_leg_node != null:
+		_right_leg_node.rotation.x = -leg_wave
+
+	# 3. LeftArm pose (Guard/Police flashlight cone vs SWAT rifle support vs natural swing)
+	if _left_arm_node != null:
+		if role in [NPCRole.GUARD, NPCRole.POLICE] and flashlight_socket != null:
+			_left_arm_node.rotation.x = deg_to_rad(68.0) - leg_wave * 0.14
+			_left_arm_node.rotation.y = 0.0
+			_left_arm_node.rotation.z = 0.0
+		elif role == NPCRole.SWAT and state == State.COMBAT_CHASE:
+			_left_arm_node.rotation.x = deg_to_rad(74.0)
+			_left_arm_node.rotation.y = deg_to_rad(-22.0)
+			_left_arm_node.rotation.z = 0.0
+		else:
+			_left_arm_node.rotation.x = -leg_wave * 0.75
+			_left_arm_node.rotation.y = 0.0
+			_left_arm_node.rotation.z = 0.0
+
+	# 4. RightArm pose (Aiming Rifle/Taser, Baton melee slash, Panic phone call, or natural swing)
+	if _right_arm_node != null:
+		var recoil_pitch: float = deg_to_rad(10.0) * clampf(_recoil_kick_timer / 0.14, 0.0, 1.0)
+		_right_arm_node.rotation.y = 0.0
+		_right_arm_node.rotation.z = 0.0
+
+		if _melee_swing_timer > 0.0:
+			var sw_p: float = 1.0 - clampf(_melee_swing_timer / 0.28, 0.0, 1.0)
+			var swing_deg: float = lerpf(118.0, 28.0, sw_p)
+			_right_arm_node.rotation.x = deg_to_rad(swing_deg)
+			_right_arm_node.rotation.z = deg_to_rad(-14.0 * (1.0 - sw_p))
+		elif state == State.CALLING_POLICE_5S:
+			_right_arm_node.rotation.x = deg_to_rad(118.0)
+			_right_arm_node.rotation.z = deg_to_rad(-18.0)
+		elif role == NPCRole.SWAT:
+			if state == State.COMBAT_CHASE:
+				_right_arm_node.rotation.x = deg_to_rad(82.0) + recoil_pitch
+			else:
+				_right_arm_node.rotation.x = deg_to_rad(38.0) + leg_wave * 0.20
+		elif role == NPCRole.POLICE:
+			var using_baton: bool = _should_police_hold_baton()
+			if state == State.COMBAT_CHASE and not using_baton:
+				_right_arm_node.rotation.x = deg_to_rad(82.0) + recoil_pitch
+			else:
+				_right_arm_node.rotation.x = deg_to_rad(32.0) + leg_wave * 0.35
+		elif role == NPCRole.GUARD:
+			var base_guard_deg: float = 38.0 if state == State.COMBAT_CHASE else 24.0
+			_right_arm_node.rotation.x = deg_to_rad(base_guard_deg) + leg_wave * 0.42
+		else:
+			_right_arm_node.rotation.x = leg_wave * 0.75
+
+
+func _should_police_hold_baton() -> bool:
+	if _melee_swing_timer > 0.0:
+		return true
+	if state == State.COMBAT_CHASE and current_target_player != null and is_instance_valid(current_target_player):
+		var tgt_p: Vector3 = current_target_player.global_position if current_target_player.is_inside_tree() else current_target_player.position
+		if _safe_world_pos().distance_to(tgt_p) <= 2.30:
+			return true
+	return false
+
+
+func _update_equipment_visibility() -> void:
+	var active_awake: bool = (not is_incapacitated()) and (state != State.SLEEPING) and (not is_being_carried)
+	if weapon_grip_socket != null:
+		weapon_grip_socket.visible = active_awake
+	if role == NPCRole.POLICE:
+		var use_baton: bool = _should_police_hold_baton()
+		if _held_baton_visual != null:
+			_held_baton_visual.visible = use_baton
+		if _held_taser_visual != null:
+			_held_taser_visual.visible = not use_baton
+	if flashlight_socket != null:
+		flashlight_socket.visible = active_awake
+	if flashlight_spotlight != null:
+		flashlight_spotlight.visible = active_awake
+
+
+func _update_swat_laser_sight() -> void:
+	if laser_sight_beam == null:
+		return
+	if role != NPCRole.SWAT or is_incapacitated() or is_being_carried or state != State.COMBAT_CHASE:
+		laser_sight_beam.visible = false
+		return
+	if current_target_player == null or not is_instance_valid(current_target_player) or _is_player_downed_crawling(current_target_player):
+		laser_sight_beam.visible = false
+		return
+	if not (swat_aim_timer > 0.0 or attack_cooldown_timer > 0.18):
+		laser_sight_beam.visible = false
+		return
+	if not _has_clear_line_of_fire(current_target_player):
+		laser_sight_beam.visible = false
+		return
+
+	var start_pos: Vector3 = _get_weapon_muzzle_world_pos()
+	var tgt_pos: Vector3 = _get_target_aim_world_pos(current_target_player)
+	var to_tgt: Vector3 = tgt_pos - start_pos
+	var dist: float = to_tgt.length()
+	if dist <= 0.12 or dist > 24.5:
+		laser_sight_beam.visible = false
+		return
+
+	var dir: Vector3 = to_tgt / dist
+	var end_pos: Vector3 = start_pos + dir * minf(dist, 24.0)
+	if is_inside_tree() and get_world_3d() != null:
+		var space: PhysicsDirectSpaceState3D = get_world_3d().direct_space_state
+		if space != null:
+			var q: PhysicsRayQueryParameters3D = PhysicsRayQueryParameters3D.create(
+				start_pos,
+				start_pos + dir * 24.0,
+				NPCProjectile3D.MASK_PROJECTILE_SWEEP
+			)
+			q.collide_with_areas = false
+			q.collide_with_bodies = true
+			q.exclude = [get_rid()]
+			var hit: Dictionary = space.intersect_ray(q)
+			if not hit.is_empty():
+				end_pos = hit["position"] as Vector3
+
+	var seg: Vector3 = end_pos - start_pos
+	var seg_len: float = seg.length()
+	if seg_len <= 0.05:
+		laser_sight_beam.visible = false
+		return
+
+	laser_sight_beam.visible = true
+	laser_sight_beam.global_position = (start_pos + end_pos) * 0.5
+	if absf((seg / seg_len).dot(Vector3.UP)) < 0.99:
+		laser_sight_beam.look_at(end_pos, Vector3.UP)
+	laser_sight_beam.scale = Vector3(1.0, 1.0, seg_len)
+
+
+func _face_world_point(target_pos: Vector3, turn_speed: float, delta: float) -> void:
+	if visual_root == null or is_incapacitated():
+		return
+	var self_pos: Vector3 = _safe_world_pos()
+	var dx: float = target_pos.x - self_pos.x
+	var dz: float = target_pos.z - self_pos.z
+	if dx * dx + dz * dz <= 0.0004:
+		return
+	var desired_world_yaw: float = atan2(-dx, -dz)
+	var desired_local_yaw: float = desired_world_yaw - rotation.y
+	visual_root.rotation.y = lerp_angle(visual_root.rotation.y, desired_local_yaw, minf(1.0, turn_speed * delta))
+
+
+func is_facing_world_point(target_pos: Vector3, max_angle_deg: float = 22.0) -> bool:
+	if visual_root == null:
+		return true
+	var self_pos: Vector3 = _safe_world_pos()
+	var flat_to: Vector3 = Vector3(target_pos.x - self_pos.x, 0.0, target_pos.z - self_pos.z)
+	if flat_to.length_squared() <= 0.0009:
+		return true
+	var fwd_basis: Basis = visual_root.global_transform.basis if visual_root.is_inside_tree() else (transform.basis * visual_root.transform.basis)
+	var flat_fwd: Vector3 = Vector3(-fwd_basis.z.x, 0.0, -fwd_basis.z.z)
+	if flat_fwd.length_squared() <= 0.0004:
+		return true
+	var cos_limit: float = cos(deg_to_rad(max_angle_deg))
+	return flat_fwd.normalized().dot(flat_to.normalized()) >= cos_limit
+
+
+func _get_weapon_muzzle_world_pos() -> Vector3:
+	if weapon_muzzle_marker != null and weapon_muzzle_marker.is_inside_tree():
+		return weapon_muzzle_marker.global_position
+	var fwd: Vector3 = Vector3.FORWARD
+	if visual_root != null:
+		var b: Basis = visual_root.global_transform.basis if visual_root.is_inside_tree() else (transform.basis * visual_root.transform.basis)
+		var f: Vector3 = Vector3(-b.z.x, 0.0, -b.z.z)
+		if f.length_squared() > 0.0004:
+			fwd = f.normalized()
+	return _safe_world_pos() + Vector3(0.0, 1.26, 0.0) + fwd * 0.55
+
+
+func _get_target_aim_world_pos(target: Node3D) -> Vector3:
+	var base: Vector3 = target.global_position if target.is_inside_tree() else target.position
+	var y_off: float = 0.92
+	if "is_crouching" in target and bool(target.get("is_crouching")):
+		y_off = 0.56
+	return base + Vector3(0.0, y_off, 0.0)
+
+
+func _get_projectile_container() -> Node:
+	if get_parent() != null:
+		return get_parent()
+	if is_inside_tree() and get_tree() != null and get_tree().current_scene != null:
+		return get_tree().current_scene
+	return self
+
+
+func _fire_npc_projectile(proj_kind: NPCProjectile3D.ProjectileKind, target_player: Node3D) -> NPCProjectile3D:
+	if target_player == null or not is_instance_valid(target_player):
+		return null
+	if _right_arm_node != null and not is_incapacitated():
+		_right_arm_node.rotation.x = deg_to_rad(82.0)
+	var muzzle_pos: Vector3 = _get_weapon_muzzle_world_pos()
+	var chest_pos: Vector3 = _safe_world_pos() + Vector3(0.0, 1.25, 0.0)
+	var target_aim: Vector3 = _get_target_aim_world_pos(target_player)
+	var aim_dir: Vector3 = (target_aim - muzzle_pos).normalized()
+	if aim_dir.length_squared() < 0.0001:
+		aim_dir = Vector3.FORWARD
+
+	var container: Node = _get_projectile_container()
+	var proj: NPCProjectile3D = NPCProjectile3D.spawn_projectile(
+		container,
+		proj_kind,
+		muzzle_pos,
+		aim_dir,
+		self,
+		chest_pos,
+		false
+	)
+	if _can_send_rpc() and multiplayer.is_server():
+		_rpc_spawn_cosmetic_projectile.rpc(int(proj_kind), muzzle_pos, aim_dir)
+	return proj
+
+
+@rpc("authority", "call_remote", "unreliable")
+func _rpc_spawn_cosmetic_projectile(kind_int: int, muzzle_pos: Vector3, aim_dir: Vector3) -> void:
+	_recoil_kick_timer = 0.14
+	var container: Node = _get_projectile_container()
+	var chest_pos: Vector3 = _safe_world_pos() + Vector3(0.0, 1.25, 0.0)
+	NPCProjectile3D.spawn_projectile(
+		container,
+		int(kind_int) as NPCProjectile3D.ProjectileKind,
+		muzzle_pos,
+		aim_dir,
+		self,
+		chest_pos,
+		true
+	)
 
 
 func _update_physics_layers_for_state() -> void:
@@ -2310,15 +2938,31 @@ func _is_player_jailed(player: Node3D) -> bool:
 func _damage_player(player: Node3D, raw_dmg: float, _attack_id: String) -> void:
 	if player == null or not is_instance_valid(player):
 		return
-	_play_sfx_3d("player_hurt", player.global_position if player.is_inside_tree() else _safe_world_pos(), -3.0)
+	var attacker_origin: Vector3 = _safe_world_pos()
+	_play_sfx_3d("player_hurt", player.global_position if player.is_inside_tree() else attacker_origin, -3.0)
 	if player.has_method("apply_damage"):
-		player.call("apply_damage", raw_dmg)
+		var argc: int = _get_object_method_arg_count(player, "apply_damage")
+		if argc >= 3:
+			player.call("apply_damage", raw_dmg, self, attacker_origin)
+		elif argc == 2:
+			player.call("apply_damage", raw_dmg, self)
+		else:
+			player.call("apply_damage", raw_dmg)
 	elif player.has_method("take_damage"):
 		player.call("take_damage", raw_dmg)
 
 
+func _get_object_method_arg_count(obj: Object, method_name: String) -> int:
+	for md: Dictionary in obj.get_method_list():
+		if String(md.get("name", "")) == method_name:
+			return (md.get("args", []) as Array).size()
+	return 1
+
+
 func _has_vision_to_node(target: Node3D) -> bool:
 	if target == null or not is_instance_valid(target):
+		return false
+	if is_incapacitated() or state == State.SLEEPING:
 		return false
 	var eye_pos: Vector3 = _safe_world_pos() + Vector3(0.0, 1.55, 0.0)
 	var tgt_base: Vector3 = target.global_position if target.is_inside_tree() else target.position
@@ -2327,13 +2971,15 @@ func _has_vision_to_node(target: Node3D) -> bool:
 	var dist: float = to_target.length()
 	if dist > vision_range:
 		return false
-	if dist > 2.2 and visual_root != null and role in [NPCRole.CIVILIAN, NPCRole.GUARD]:
-		var forward: Vector3 = -visual_root.global_transform.basis.z.normalized()
-		var flat_to: Vector3 = Vector3(to_target.x, 0.0, to_target.z).normalized()
-		var flat_fwd: Vector3 = Vector3(forward.x, 0.0, forward.z).normalized()
-		if flat_to.length_squared() > 0.001 and flat_fwd.length_squared() > 0.001:
+	# Enforce vision_fov_deg strictly across ALL NPC roles (Civilian, Guard, Police, SWAT) unless touching (< 1.35m)!
+	if dist >= 1.35 and visual_root != null:
+		var fwd_basis: Basis = visual_root.global_transform.basis if visual_root.is_inside_tree() else (transform.basis * visual_root.transform.basis)
+		var forward: Vector3 = -fwd_basis.z
+		var flat_to: Vector3 = Vector3(to_target.x, 0.0, to_target.z)
+		var flat_fwd: Vector3 = Vector3(forward.x, 0.0, forward.z)
+		if flat_to.length_squared() > 0.0004 and flat_fwd.length_squared() > 0.0004:
 			var cos_half_fov: float = cos(deg_to_rad(vision_fov_deg * 0.5))
-			if flat_fwd.dot(flat_to) < cos_half_fov:
+			if flat_fwd.normalized().dot(flat_to.normalized()) < cos_half_fov:
 				return false
 	return _ray_unobstructed_by_wall(eye_pos, target_pos)
 
@@ -2341,7 +2987,7 @@ func _has_vision_to_node(target: Node3D) -> bool:
 func _has_clear_line_of_fire(target: Node3D) -> bool:
 	if target == null or not is_instance_valid(target):
 		return false
-	var muzzle: Vector3 = _safe_world_pos() + Vector3(0.0, 1.45, 0.0)
+	var muzzle: Vector3 = _safe_world_pos() + Vector3(0.0, 1.40, 0.0)
 	var tgt_base: Vector3 = target.global_position if target.is_inside_tree() else target.position
 	var chest: Vector3 = tgt_base + Vector3(0.0, 0.85, 0.0)
 	return _ray_unobstructed_by_wall(muzzle, chest)
@@ -2356,7 +3002,7 @@ func _ray_unobstructed_by_wall(from_pos: Vector3, to_pos: Vector3) -> bool:
 	var query: PhysicsRayQueryParameters3D = PhysicsRayQueryParameters3D.create(
 		from_pos,
 		to_pos,
-		LAYER_WORLD_WALL | LAYER_DOOR_BREAKABLE
+		MASK_VISION_AND_COVER
 	)
 	query.collide_with_areas = false
 	query.collide_with_bodies = true
