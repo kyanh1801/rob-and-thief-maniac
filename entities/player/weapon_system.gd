@@ -1,10 +1,11 @@
 class_name WeaponSystem
 extends Node3D
 
-## Full Arsenal, Multi-Wall Barrett .50 Cal Penetration, 5s Through-Wall Red Ping,
-## and Hacker Deck Lv1/Lv2 Controller for PlayerController3D.
+## Full Arsenal, Persisted Magazine & [R] Reload, Muzzle Flash + Bullet Tracers + SFX,
+## Multi-Wall Barrett .50 Cal Penetration, 5s Through-Wall Red Ping, and Hacker Deck Lv1/Lv2.
 
 signal weapon_fired(weapon_id: String, hit_count: int)
+signal weapon_reloaded(weapon_id: String, mag_count: int, reserve_count: int)
 signal target_pinged(target: Node, duration: float)
 signal hacker_action_performed(action_type: String, target: Node, payout: int)
 
@@ -19,15 +20,15 @@ const FALLBACK_WEAPONS: Dictionary = {
 	"fists": {
 		"is_ranged": false, "is_automatic": false, "is_lethal": false,
 		"knockout_on_standing": false, "lethal_on_knocked_out": false,
-		"headshot_oneshot": false, "standing_damage": 25.0,
+		"headshot_oneshot": false, "headshot_multiplier": 1.0, "standing_damage": 25.0,
 		"door_hits_to_break": 0, "wall_penetration_count": 0,
-		"range_m": 1.9, "cooldown_sec": 0.40, "noise_radius": 2.0,
+		"range_m": 2.25, "cooldown_sec": 0.42, "noise_radius": 2.0,
 		"ammo_type": "", "mag_size": 0,
 	},
 	"bat": {
 		"is_ranged": false, "is_automatic": false, "is_lethal": false,
 		"knockout_on_standing": false, "lethal_on_knocked_out": false,
-		"headshot_oneshot": false, "standing_damage": 50.0,
+		"headshot_oneshot": false, "headshot_multiplier": 1.25, "standing_damage": 50.0,
 		"door_hits_to_break": 0, "wall_penetration_count": 0,
 		"range_m": 2.35, "cooldown_sec": 0.55, "noise_radius": 4.5,
 		"ammo_type": "", "mag_size": 0,
@@ -35,55 +36,55 @@ const FALLBACK_WEAPONS: Dictionary = {
 	"pan": {
 		"is_ranged": false, "is_automatic": false, "is_lethal": false,
 		"knockout_on_standing": false, "lethal_on_knocked_out": false,
-		"headshot_oneshot": false, "standing_damage": 50.0,
+		"headshot_oneshot": false, "headshot_multiplier": 1.25, "standing_damage": 50.0,
 		"door_hits_to_break": 0, "wall_penetration_count": 0,
-		"range_m": 2.1, "cooldown_sec": 0.50, "noise_radius": 6.0,
+		"range_m": 2.30, "cooldown_sec": 0.50, "noise_radius": 3.8,
 		"ammo_type": "", "mag_size": 0,
 	},
 	"crowbar": {
 		"is_ranged": false, "is_automatic": false, "is_lethal": false,
 		"knockout_on_standing": false, "lethal_on_knocked_out": false,
-		"headshot_oneshot": false, "standing_damage": 50.0,
+		"headshot_oneshot": false, "headshot_multiplier": 1.25, "standing_damage": 50.0,
 		"door_hits_to_break": 2, "wall_penetration_count": 0,
-		"range_m": 2.25, "cooldown_sec": 0.55, "noise_radius": 16.0,
+		"range_m": 2.25, "cooldown_sec": 0.55, "noise_radius": 7.5,
 		"ammo_type": "", "mag_size": 0,
 	},
 	"hammer": {
 		"is_ranged": false, "is_automatic": false, "is_lethal": false,
 		"knockout_on_standing": true, "lethal_on_knocked_out": true,
-		"headshot_oneshot": false, "standing_damage": 100.0,
+		"headshot_oneshot": false, "headshot_multiplier": 1.0, "standing_damage": 110.0,
 		"door_hits_to_break": 1, "wall_penetration_count": 0,
-		"range_m": 2.25, "cooldown_sec": 0.65, "noise_radius": 11.0,
+		"range_m": 2.25, "cooldown_sec": 0.68, "noise_radius": 11.0,
 		"ammo_type": "", "mag_size": 0,
 	},
 	"knife": {
 		"is_ranged": false, "is_automatic": false, "is_lethal": true,
 		"knockout_on_standing": false, "lethal_on_knocked_out": true,
-		"headshot_oneshot": false, "standing_damage": 34.0,
+		"headshot_oneshot": false, "headshot_multiplier": 2.0, "standing_damage": 34.0,
 		"door_hits_to_break": 0, "wall_penetration_count": 0,
-		"range_m": 1.85, "cooldown_sec": 0.28, "noise_radius": 2.2,
+		"range_m": 2.25, "cooldown_sec": 0.28, "noise_radius": 2.2,
 		"ammo_type": "", "mag_size": 0,
 	},
 	"axe": {
 		"is_ranged": false, "is_automatic": false, "is_lethal": true,
 		"knockout_on_standing": false, "lethal_on_knocked_out": true,
-		"headshot_oneshot": false, "standing_damage": 50.0,
+		"headshot_oneshot": false, "headshot_multiplier": 1.0, "standing_damage": 75.0,
 		"door_hits_to_break": 1, "wall_penetration_count": 0,
-		"range_m": 2.4, "cooldown_sec": 0.62, "noise_radius": 9.5,
+		"range_m": 2.40, "cooldown_sec": 0.62, "noise_radius": 9.5,
 		"ammo_type": "", "mag_size": 0,
 	},
 	"katana": {
 		"is_ranged": false, "is_automatic": false, "is_lethal": true,
 		"knockout_on_standing": false, "lethal_on_knocked_out": true,
-		"headshot_oneshot": true, "standing_damage": 100.0,
+		"headshot_oneshot": true, "headshot_multiplier": 1.0, "standing_damage": 100.0,
 		"door_hits_to_break": 2, "wall_penetration_count": 0,
-		"range_m": 2.9, "cooldown_sec": 0.45, "noise_radius": 4.5,
+		"range_m": 2.90, "cooldown_sec": 0.45, "noise_radius": 4.5,
 		"ammo_type": "", "mag_size": 0,
 	},
 	"silenced_pistol": {
 		"is_ranged": true, "is_automatic": false, "is_lethal": true,
 		"knockout_on_standing": false, "lethal_on_knocked_out": true,
-		"headshot_oneshot": true, "standing_damage": 50.0,
+		"headshot_oneshot": true, "headshot_multiplier": 2.0, "standing_damage": 50.0,
 		"door_hits_to_break": 0, "wall_penetration_count": 0,
 		"range_m": 48.0, "cooldown_sec": 0.26, "noise_radius": 4.0,
 		"ammo_type": "ammo_pistol", "mag_size": 12,
@@ -91,7 +92,7 @@ const FALLBACK_WEAPONS: Dictionary = {
 	"ak47": {
 		"is_ranged": true, "is_automatic": true, "is_lethal": true,
 		"knockout_on_standing": false, "lethal_on_knocked_out": true,
-		"headshot_oneshot": true, "standing_damage": 50.0,
+		"headshot_oneshot": true, "headshot_multiplier": 2.0, "standing_damage": 50.0,
 		"door_hits_to_break": 3, "wall_penetration_count": 0,
 		"range_m": 70.0, "cooldown_sec": 0.12, "noise_radius": 28.0,
 		"ammo_type": "ammo_rifle", "mag_size": 30,
@@ -99,7 +100,7 @@ const FALLBACK_WEAPONS: Dictionary = {
 	"barrett_50cal": {
 		"is_ranged": true, "is_automatic": false, "is_lethal": true,
 		"knockout_on_standing": false, "lethal_on_knocked_out": true,
-		"headshot_oneshot": true, "standing_damage": 250.0,
+		"headshot_oneshot": true, "headshot_multiplier": 2.0, "standing_damage": 250.0,
 		"door_hits_to_break": 1, "wall_penetration_count": 99,
 		"range_m": 130.0, "cooldown_sec": 1.05, "noise_radius": 45.0,
 		"ammo_type": "ammo_50bmg", "mag_size": 5,
@@ -108,11 +109,7 @@ const FALLBACK_WEAPONS: Dictionary = {
 
 var owner_player: Node3D = null
 var cooldown_timer: float = 0.0
-var magazine_ammo: Dictionary = {
-	"silenced_pistol": 12,
-	"ak47": 30,
-	"barrett_50cal": 5,
-}
+var _fallback_local_mag: Dictionary = {}
 
 static var _next_shot_id: int = 100
 
@@ -158,7 +155,7 @@ func get_weapon_stats(weapon_id: String) -> Dictionary:
 			for key: String in [
 				"is_ranged", "is_automatic", "is_lethal",
 				"knockout_on_standing", "lethal_on_knocked_out",
-				"headshot_oneshot", "standing_damage",
+				"headshot_oneshot", "headshot_multiplier", "standing_damage",
 				"door_hits_to_break", "wall_penetration_count",
 				"range_m", "cooldown_sec", "noise_radius",
 				"ammo_type", "mag_size",
@@ -166,6 +163,87 @@ func get_weapon_stats(weapon_id: String) -> Dictionary:
 				if key in obj:
 					base[key] = obj.get(key)
 	return base
+
+
+func get_current_magazine_ammo(weapon_id: String) -> int:
+	var peer_id: int = _get_owner_peer_id()
+	var pps: Node = ModelLoaderHelper.get_autoload(self, "PlayerProfileStore")
+	if pps != null and pps.has_method("get_magazine_ammo"):
+		return int(pps.call("get_magazine_ammo", peer_id, weapon_id))
+	return maxi(0, int(_fallback_local_mag.get(weapon_id, 0)))
+
+
+func get_reserve_ammo_for_weapon(weapon_id: String) -> int:
+	var stats: Dictionary = get_weapon_stats(weapon_id)
+	var ammo_type: String = str(stats.get("ammo_type", ""))
+	if ammo_type.is_empty():
+		return 0
+	var peer_id: int = _get_owner_peer_id()
+	var pps: Node = ModelLoaderHelper.get_autoload(self, "PlayerProfileStore")
+	if pps != null and pps.has_method("get_ammo"):
+		return int(pps.call("get_ammo", peer_id, ammo_type))
+	return 0
+
+
+func get_ammo_status(weapon_id: String) -> Dictionary:
+	var stats: Dictionary = get_weapon_stats(weapon_id)
+	var is_ranged: bool = bool(stats.get("is_ranged", false))
+	return {
+		"is_ranged": is_ranged,
+		"mag": get_current_magazine_ammo(weapon_id) if is_ranged else 0,
+		"mag_size": int(stats.get("mag_size", 0)),
+		"reserve": get_reserve_ammo_for_weapon(weapon_id) if is_ranged else 0,
+		"ammo_type": str(stats.get("ammo_type", "")),
+	}
+
+
+func try_reload_weapon(weapon_id: String = "") -> bool:
+	var wid: String = weapon_id
+	if wid.is_empty() and owner_player != null and owner_player.has_method("get_equipped_item_id"):
+		wid = str(owner_player.call("get_equipped_item_id"))
+	if wid.is_empty() or not is_known_weapon(wid):
+		return false
+
+	var stats: Dictionary = get_weapon_stats(wid)
+	if not bool(stats.get("is_ranged", false)):
+		return false
+
+	var peer_id: int = _get_owner_peer_id()
+	var pps: Node = ModelLoaderHelper.get_autoload(self, "PlayerProfileStore")
+	var loaded: int = 0
+	if pps != null and pps.has_method("reload_weapon_magazine"):
+		loaded = int(pps.call("reload_weapon_magazine", peer_id, wid))
+	elif pps != null and pps.has_method("get_ammo") and pps.has_method("consume_ammo"):
+		var ammo_type: String = str(stats.get("ammo_type", ""))
+		var mag_cap: int = maxi(1, int(stats.get("mag_size", 1)))
+		var cur_mag: int = get_current_magazine_ammo(wid)
+		var needed: int = maxi(0, mag_cap - cur_mag)
+		var avail: int = int(pps.call("get_ammo", peer_id, ammo_type))
+		var take: int = mini(needed, avail)
+		if take > 0 and bool(pps.call("consume_ammo", peer_id, ammo_type, take)):
+			ModelLoaderHelper.set_magazine_ammo(self, peer_id, wid, cur_mag + take)
+			loaded = take
+
+	if loaded <= 0:
+		if get_reserve_ammo_for_weapon(wid) <= 0 and get_current_magazine_ammo(wid) < int(stats.get("mag_size", 1)):
+			ModelLoaderHelper.play_sfx_3d(self, "reload_click", _get_muzzle_world_pos(), -4.0, 0.04, false)
+			_notify_owner("Không còn đạn dự trữ để nạp!")
+		return false
+
+	cooldown_timer = maxf(cooldown_timer, 0.48)
+	ModelLoaderHelper.play_sfx_3d(self, "reload_click", _get_muzzle_world_pos(), 0.0, 0.04, true)
+	if owner_player != null and owner_player.has_method("play_viewmodel_reload_anim"):
+		owner_player.call("play_viewmodel_reload_anim")
+
+	var new_mag: int = get_current_magazine_ammo(wid)
+	var new_res: int = get_reserve_ammo_for_weapon(wid)
+	weapon_reloaded.emit(wid, new_mag, new_res)
+	_notify_owner("Đã nạp đạn: %d / %d" % [new_mag, new_res])
+	return true
+
+
+func reload_weapon(weapon_id: String = "") -> bool:
+	return try_reload_weapon(weapon_id)
 
 
 func build_weapon_hit_info(
@@ -183,8 +261,12 @@ func build_weapon_hit_info(
 		info = wdef.call("build_hit_info", peer_id, is_headshot, hit_dir, hit_pos) as Dictionary
 	else:
 		var dmg: float = float(stats.get("standing_damage", 25.0))
-		if is_headshot and bool(stats.get("headshot_oneshot", false)):
-			dmg = maxf(dmg * 2.0, 100.0)
+		var hs_mult: float = float(stats.get("headshot_multiplier", 1.0))
+		if is_headshot:
+			if bool(stats.get("headshot_oneshot", false)):
+				dmg = maxf(dmg * hs_mult, 100.0)
+			else:
+				dmg = dmg * hs_mult
 		info = {
 			"weapon_id": weapon_id,
 			"attacker_peer_id": peer_id,
@@ -230,30 +312,48 @@ func execute_primary_action(active_item_id: String, origin: Vector3, dir: Vector
 
 	var weapon_id: String = active_item_id if is_known_weapon(active_item_id) else "fists"
 	var stats: Dictionary = get_weapon_stats(weapon_id)
+	var is_ranged: bool = bool(stats.get("is_ranged", false))
 
-	if bool(stats.get("is_ranged", false)):
-		if not _consume_or_reload_ammo(weapon_id, stats):
-			if owner_player != null and owner_player.has_method("notify_message"):
-				owner_player.call("notify_message", "Hết đạn! Hãy mua thêm đạn tại Căn cứ.")
+	if is_ranged:
+		if not _consume_or_auto_reload_ammo(weapon_id, stats):
+			ModelLoaderHelper.play_sfx_3d(self, "reload_click", _get_muzzle_world_pos(), -2.0, 0.04, false)
+			_notify_owner("Hết đạn! Nhấn [R] nạp đạn hoặc mua thêm tại Căn cứ.")
 			cooldown_timer = 0.25
 			return {"ok": false, "reason": "no_ammo"}
 
 	cooldown_timer = float(stats.get("cooldown_sec", 0.45))
-	var range_m: float = float(stats.get("range_m", 2.2))
+	var range_m: float = float(stats.get("range_m", 2.25))
 	var noise_rad: float = float(stats.get("noise_radius", 3.0))
 	var peer_id: int = _get_owner_peer_id()
+
+	# Slight natural spread when hip-firing AK-47 rapid bursts at long range
+	var fire_dir: Vector3 = dir.normalized()
+	if weapon_id == "ak47":
+		fire_dir = (fire_dir + Vector3(randf_range(-0.012, 0.012), randf_range(-0.010, 0.014), randf_range(-0.012, 0.012))).normalized()
 
 	if noise_rad > 0.0:
 		ModelLoaderHelper.emit_world_noise(self, origin, noise_rad, "weapon_" + weapon_id, peer_id)
 
-	if int(stats.get("wall_penetration_count", 0)) > 0 or weapon_id == "barrett_50cal":
-		var pen_hits: Array[Dictionary] = fire_barrett_ray(origin, dir, range_m)
-		weapon_fired.emit(weapon_id, pen_hits.size())
-		return {"ok": true, "weapon_id": weapon_id, "hits": pen_hits}
+	if owner_player != null and owner_player.has_method("play_viewmodel_attack_anim"):
+		owner_player.call("play_viewmodel_attack_anim", weapon_id, is_ranged)
 
-	var single_hits: Array[Dictionary] = _fire_standard_weapon_ray(weapon_id, origin, dir, range_m)
-	weapon_fired.emit(weapon_id, single_hits.size())
-	return {"ok": true, "weapon_id": weapon_id, "hits": single_hits}
+	var hits: Array[Dictionary] = []
+	if int(stats.get("wall_penetration_count", 0)) > 0 or weapon_id == "barrett_50cal":
+		hits = fire_barrett_ray(origin, fire_dir, range_m)
+	else:
+		hits = _fire_standard_weapon_ray(weapon_id, origin, fire_dir, range_m)
+
+	var end_pos: Vector3 = origin + fire_dir * range_m
+	if not hits.is_empty():
+		var last_h: Dictionary = hits[hits.size() - 1]
+		if last_h.has("position") and not (weapon_id == "barrett_50cal"):
+			end_pos = last_h["position"]
+
+	var muzzle_origin: Vector3 = _get_muzzle_world_pos()
+	_play_local_and_remote_attack_fx(weapon_id, is_ranged, muzzle_origin, end_pos, not hits.is_empty())
+
+	weapon_fired.emit(weapon_id, hits.size())
+	return {"ok": true, "weapon_id": weapon_id, "hits": hits}
 
 
 func execute_secondary_action(active_item_id: String, origin: Vector3, dir: Vector3) -> bool:
@@ -372,8 +472,6 @@ func _fire_standard_weapon_ray(
 	var collider: Object = res.get("collider")
 	var hit_pos: Vector3 = res["position"]
 
-	# If ray touched an NPC's outer CharacterBody3D before its Head/Body Area3D hitbox,
-	# probe 0.75m deeper to hit the exact HeadHitbox / BodyHitbox for accurate headshots!
 	if collider is CharacterBody3D and not ("is_head" in collider):
 		var char_body: CharacterBody3D = collider as CharacterBody3D
 		var sub_excl: Array[RID] = excluded.duplicate()
@@ -395,6 +493,119 @@ func _fire_standard_weapon_ray(
 		hits.append(res)
 
 	return hits
+
+
+## Muzzle Flash, Bullet Tracer, Melee Hit SFX & Co-op Broadcast
+
+func _play_local_and_remote_attack_fx(
+	weapon_id: String,
+	is_ranged: bool,
+	muzzle_pos: Vector3,
+	end_pos: Vector3,
+	did_hit: bool
+) -> void:
+	_spawn_attack_fx_and_sfx(weapon_id, is_ranged, muzzle_pos, end_pos, did_hit)
+	if ModelLoaderHelper.is_online_multiplayer(self) and is_inside_tree():
+		_rpc_play_remote_attack_fx.rpc(weapon_id, is_ranged, muzzle_pos, end_pos, did_hit)
+
+
+@rpc("any_peer", "call_remote", "unreliable")
+func _rpc_play_remote_attack_fx(
+	weapon_id: String,
+	is_ranged: bool,
+	muzzle_pos: Vector3,
+	end_pos: Vector3,
+	did_hit: bool
+) -> void:
+	_spawn_attack_fx_and_sfx(weapon_id, is_ranged, muzzle_pos, end_pos, did_hit)
+
+
+func _spawn_attack_fx_and_sfx(
+	weapon_id: String,
+	is_ranged: bool,
+	muzzle_pos: Vector3,
+	end_pos: Vector3,
+	did_hit: bool
+) -> void:
+	if is_ranged:
+		var shot_sfx: String = "shot_ak47"
+		var shot_vol: float = 0.0
+		if weapon_id == "silenced_pistol":
+			shot_sfx = "shot_silenced"
+			shot_vol = -3.5
+		elif weapon_id == "barrett_50cal":
+			shot_sfx = "shot_barrett"
+			shot_vol = 2.5
+		ModelLoaderHelper.play_sfx_3d(self, shot_sfx, muzzle_pos, shot_vol, 0.04, false)
+		if did_hit:
+			ModelLoaderHelper.play_sfx_3d(self, "hit_blade", end_pos, -2.5, 0.08, false)
+		_spawn_transient_muzzle_and_tracer(weapon_id, muzzle_pos, end_pos)
+	else:
+		ModelLoaderHelper.play_sfx_3d(self, "melee_swing", muzzle_pos, -2.0, 0.08, false)
+		if did_hit:
+			var is_sharp: bool = weapon_id in ["knife", "axe", "katana"]
+			ModelLoaderHelper.play_sfx_3d(self, "hit_blade" if is_sharp else "hit_ko_thud", end_pos, 0.0, 0.07, false)
+
+
+func _spawn_transient_muzzle_and_tracer(weapon_id: String, start_pos: Vector3, end_pos: Vector3) -> void:
+	if DisplayServer.get_name() == "headless" or not is_inside_tree() or get_tree() == null:
+		return
+	var scene_parent: Node = get_tree().current_scene if get_tree().current_scene != null else get_tree().root
+	if scene_parent == null:
+		return
+
+	var fx_root := Node3D.new()
+	fx_root.name = "ShotFX"
+	scene_parent.add_child(fx_root)
+	fx_root.global_position = start_pos
+
+	# 1. Muzzle Flash OmniLight3D + small burst mesh
+	var flash_light := OmniLight3D.new()
+	flash_light.light_color = Color(1.0, 0.76, 0.30)
+	flash_light.light_energy = 0.6 if weapon_id == "silenced_pistol" else (3.6 if weapon_id == "barrett_50cal" else 2.2)
+	flash_light.omni_range = 2.2 if weapon_id == "silenced_pistol" else (6.5 if weapon_id == "barrett_50cal" else 4.2)
+	fx_root.add_child(flash_light)
+
+	if weapon_id != "silenced_pistol":
+		var flash_mesh := MeshInstance3D.new()
+		var fm := SphereMesh.new()
+		var rad: float = 0.13 if weapon_id == "barrett_50cal" else 0.075
+		fm.radius = rad
+		fm.height = rad * 2.0
+		fm.radial_segments = 6
+		fm.rings = 3
+		flash_mesh.mesh = fm
+		var fmat := StandardMaterial3D.new()
+		fmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		fmat.albedo_color = Color(1.0, 0.85, 0.35, 0.92)
+		fmat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		flash_mesh.material_override = fmat
+		fx_root.add_child(flash_mesh)
+
+	# 2. Crisp Bullet Tracer Beam
+	var dist: float = start_pos.distance_to(end_pos)
+	if dist > 0.35:
+		var tracer := MeshInstance3D.new()
+		var bm := BoxMesh.new()
+		var thick: float = 0.038 if weapon_id == "barrett_50cal" else 0.016
+		bm.size = Vector3(thick, thick, minf(dist, 55.0))
+		tracer.mesh = bm
+		var tmat := StandardMaterial3D.new()
+		tmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		tmat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		tmat.albedo_color = Color(1.0, 0.55, 0.16, 0.88) if weapon_id == "barrett_50cal" else Color(1.0, 0.90, 0.45, 0.72)
+		tracer.material_override = tmat
+		fx_root.add_child(tracer)
+		var mid_pt: Vector3 = start_pos + (end_pos - start_pos).normalized() * (minf(dist, 55.0) * 0.5)
+		tracer.global_position = mid_pt
+		tracer.look_at(end_pos, Vector3.UP)
+
+	var weak_fx: WeakRef = weakref(fx_root)
+	get_tree().create_timer(0.075).timeout.connect(func() -> void:
+		var obj: Object = weak_fx.get_ref()
+		if obj is Node and is_instance_valid(obj):
+			(obj as Node).queue_free()
+	)
 
 
 ## 5-Second Red Unshaded no_depth_test Through-Wall Ping (Q key or Hacker Deck)
@@ -429,6 +640,7 @@ func ping_from_ray(origin: Vector3, dir: Vector3, max_dist: float = 75.0, durati
 		if brain is Node:
 			target_node = brain as Node
 	if target_node.is_in_group("pingable") or target_node.is_in_group("npc") or target_node.is_in_group("security_camera"):
+		ModelLoaderHelper.play_sfx_ui(self, "ping_mark", -2.0)
 		apply_ping_outline(target_node, duration)
 		return target_node
 	return null
@@ -448,7 +660,6 @@ func apply_ping_outline(target: Node, duration: float = 5.0) -> bool:
 	if resolved.has_method("apply_ping_highlight"):
 		resolved.call("apply_ping_highlight", duration)
 
-	# Ensure red unshaded no_depth_test material overlay + PingHighlight marker node exist
 	var ping_mat := StandardMaterial3D.new()
 	ping_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	ping_mat.no_depth_test = true
@@ -499,7 +710,6 @@ func use_hacker_deck_primary(origin: Vector3, dir: Vector3) -> bool:
 		_notify_owner("Cần Skill Hacker Cấp 1 để dùng Máy tính công nghệ cao!")
 		return false
 
-	# 1. Check raycast target first (Camera, WorldItem bank_card/crypto_wallet, or NPC to ping)
 	var world: World3D = _resolve_world_3d()
 	if world != null:
 		var excluded: Array[RID] = []
@@ -527,8 +737,8 @@ func use_hacker_deck_primary(origin: Vector3, dir: Vector3) -> bool:
 				var wi: WorldItem3D = col as WorldItem3D
 				if wi.item_id == "bank_card":
 					var payout: int = maxi(wi.get_effective_value(), 130)
-					wi.is_sold_or_consumed = true
-					wi.queue_free()
+					wi.consume_and_despawn_authoritative(peer_id, false)
+					ModelLoaderHelper.play_sfx_ui(self, "cash_lever", -2.0)
 					ModelLoaderHelper.process_loot_sale(self, payout)
 					_notify_owner("Đã quẹt rút nóng Thẻ ngân hàng: +%d$ Quota!" % payout)
 					hacker_action_performed.emit("cashout_bank_card", null, payout)
@@ -538,8 +748,8 @@ func use_hacker_deck_primary(origin: Vector3, dir: Vector3) -> bool:
 						_notify_owner("Cần Skill Hacker Cấp 2 để giải mã Ví Crypto!")
 						return false
 					var crypto_payout: int = roundi(float(maxi(wi.get_effective_value(), 320)) * 1.5)
-					wi.is_sold_or_consumed = true
-					wi.queue_free()
+					wi.consume_and_despawn_authoritative(peer_id, false)
+					ModelLoaderHelper.play_sfx_ui(self, "cash_lever", -1.0)
 					ModelLoaderHelper.process_loot_sale(self, crypto_payout)
 					_notify_owner("Đã hack Ví Crypto thành công: +%d$ Quota!" % crypto_payout)
 					hacker_action_performed.emit("hack_crypto_wallet", null, crypto_payout)
@@ -547,12 +757,12 @@ func use_hacker_deck_primary(origin: Vector3, dir: Vector3) -> bool:
 			elif col is Node:
 				var n: Node = col as Node
 				if n.is_in_group("pingable") or n.is_in_group("npc") or n.has_method("get_npc_brain"):
+					ModelLoaderHelper.play_sfx_ui(self, "ping_mark", -2.0)
 					apply_ping_outline(n, 5.0)
 					_notify_owner("Đã Ping đánh dấu mục tiêu xuyên tường (5s)!")
 					hacker_action_performed.emit("ping", n, 0)
 					return true
 
-	# 2. Check Hotbar for crypto_wallet (Lv2) or bank_card (Lv1) to cash out directly!
 	return hack_cashout_from_hotbar(peer_id)
 
 
@@ -567,6 +777,7 @@ func hack_cashout_from_hotbar(peer_id: int = 1) -> bool:
 	if hacker_lv >= 2 and pps.has_method("has_hotbar_item") and bool(pps.call("has_hotbar_item", peer_id, "crypto_wallet")):
 		pps.call("remove_hotbar_item", peer_id, "crypto_wallet")
 		var payout_crypto: int = 480
+		ModelLoaderHelper.play_sfx_ui(self, "cash_lever", -1.0)
 		ModelLoaderHelper.process_loot_sale(self, payout_crypto)
 		_notify_owner("Đã giải mã Ví Crypto trong túi: +%d$ Quota!" % payout_crypto)
 		hacker_action_performed.emit("hack_crypto_wallet", null, payout_crypto)
@@ -575,6 +786,7 @@ func hack_cashout_from_hotbar(peer_id: int = 1) -> bool:
 	if pps.has_method("has_hotbar_item") and bool(pps.call("has_hotbar_item", peer_id, "bank_card")):
 		pps.call("remove_hotbar_item", peer_id, "bank_card")
 		var payout_card: int = 130
+		ModelLoaderHelper.play_sfx_ui(self, "cash_lever", -2.0)
 		ModelLoaderHelper.process_loot_sale(self, payout_card)
 		_notify_owner("Đã quẹt rút tiền Thẻ ngân hàng: +%d$ Quota!" % payout_card)
 		hacker_action_performed.emit("cashout_bank_card", null, payout_card)
@@ -618,26 +830,33 @@ func use_hacker_deck_secondary_fake_alarm(origin: Vector3, dir: Vector3) -> bool
 	return false
 
 
-func _consume_or_reload_ammo(weapon_id: String, stats: Dictionary) -> bool:
+func _consume_or_auto_reload_ammo(weapon_id: String, stats: Dictionary) -> bool:
 	var ammo_type: String = str(stats.get("ammo_type", ""))
 	if ammo_type.is_empty():
 		return true
-	var cur_mag: int = int(magazine_ammo.get(weapon_id, int(stats.get("mag_size", 1))))
-	if cur_mag > 0:
-		magazine_ammo[weapon_id] = cur_mag - 1
-		return true
 
-	# Reload from PlayerProfileStore ammo reserve
 	var peer_id: int = _get_owner_peer_id()
 	var pps: Node = ModelLoaderHelper.get_autoload(self, "PlayerProfileStore")
-	if pps != null and pps.has_method("get_ammo") and pps.has_method("consume_ammo"):
-		var reserve: int = int(pps.call("get_ammo", peer_id, ammo_type))
-		if reserve > 0:
-			var take: int = mini(reserve, maxi(1, int(stats.get("mag_size", 1))))
-			if bool(pps.call("consume_ammo", peer_id, ammo_type, take)):
-				magazine_ammo[weapon_id] = take - 1
-				return true
+	if pps != null and pps.has_method("consume_magazine_ammo"):
+		if bool(pps.call("consume_magazine_ammo", peer_id, weapon_id, 1)):
+			return true
+		if try_reload_weapon(weapon_id):
+			return bool(pps.call("consume_magazine_ammo", peer_id, weapon_id, 1))
+		return false
+
+	var cur_local: int = int(_fallback_local_mag.get(weapon_id, 0))
+	if cur_local > 0:
+		_fallback_local_mag[weapon_id] = cur_local - 1
+		return true
 	return false
+
+
+func _get_muzzle_world_pos() -> Vector3:
+	if owner_player != null:
+		if owner_player.has_method("get_muzzle_world_position"):
+			return owner_player.call("get_muzzle_world_position")
+		return owner_player.global_position + Vector3(0.0, 1.42, 0.0)
+	return global_position
 
 
 func _get_owner_peer_id() -> int:

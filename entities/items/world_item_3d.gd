@@ -3,6 +3,7 @@ extends RigidBody3D
 
 ## Physical 3D item in the world supporting Light loot, Shop weapons/consumables,
 ## Utility belt items, Special Map clues, and Heavy Two-Handed loot.
+## Includes Host-authoritative ENet Co-op atomic pickup lock, drop/throw sync, and SFX.
 
 signal item_picked_up(item_id: String, peer_id: int)
 signal item_impact_noise_emitted(world_pos: Vector3, radius: float)
@@ -27,6 +28,7 @@ const LAYER_VEHICLE_BODY: int = 1 << 6
 var is_being_carried: bool = false
 var carrier_peer_id: int = 0
 var is_sold_or_consumed: bool = false
+var _pickup_locked: bool = false
 
 var _prev_linear_velocity: Vector3 = Vector3.ZERO
 var _spawn_grace_timer: float = 0.25
@@ -131,61 +133,144 @@ func interact(player: Node) -> bool:
 
 
 func try_pickup_or_carry(player: Node) -> bool:
-	if is_sold_or_consumed or is_being_carried or player == null:
-		return false
-
-	# Register clue automatically whenever picked up as well as when sold!
-	if is_heavy_two_handed:
-		if player.has_method("try_start_heavy_carry"):
-			return bool(player.call("try_start_heavy_carry", self))
+	if is_sold_or_consumed or is_being_carried or _pickup_locked or player == null:
 		return false
 
 	var peer_id: int = int(player.get("peer_id")) if "peer_id" in player else 1
 
-	# Utility belt items do not occupy main hotbar slots
+	# In online Co-op, Clients request atomic pickup/carry on Host (peer 1) to prevent duplication!
+	if ModelLoaderHelper.is_online_multiplayer(self) and not ModelLoaderHelper.is_host_authority(self):
+		_rpc_request_pickup.rpc_id(1, peer_id)
+		return true
+
+	return _execute_authoritative_pickup(peer_id, player)
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _rpc_request_pickup(requester_peer_id: int) -> void:
+	if not ModelLoaderHelper.is_host_authority(self):
+		return
+	var sender_id: int = multiplayer.get_remote_sender_id() if multiplayer != null else requester_peer_id
+	var pid: int = sender_id if sender_id > 0 else requester_peer_id
+	var ply: Node3D = ModelLoaderHelper.find_player_by_peer_id(self, pid)
+	_execute_authoritative_pickup(pid, ply)
+
+
+func _execute_authoritative_pickup(peer_id: int, player: Node) -> bool:
+	if is_sold_or_consumed or is_being_carried or _pickup_locked:
+		return false
+
+	if is_heavy_two_handed:
+		if player == null:
+			player = ModelLoaderHelper.find_player_by_peer_id(self, peer_id)
+		if player != null and player.has_method("try_start_heavy_carry"):
+			var carried_ok: bool = bool(player.call("try_start_heavy_carry", self))
+			if carried_ok and ModelLoaderHelper.is_online_multiplayer(self):
+				_rpc_sync_carried_state.rpc(true, peer_id)
+			return carried_ok
+		return false
+
+	_pickup_locked = true
+
+	# 1. Utility belt items do not occupy main hotbar slots
 	if utility_type in ["lockpick", "ziptie", "glass_cutter"]:
 		if ModelLoaderHelper.add_utility_item(self, peer_id, utility_type, stack_count):
-			is_sold_or_consumed = true
-			item_picked_up.emit(item_id, peer_id)
-			queue_free()
+			_consume_and_despawn_everywhere(peer_id)
 			return true
+		_pickup_locked = false
+		return false
 
-	# Ammo packs replenish player's weapon system reserve directly
+	# 2. Ammo packs replenish player's reserve directly
 	if item_id in ["ammo_pistol", "ammo_rifle", "ammo_50bmg"]:
-		if player.has_method("add_ammo_reserve"):
-			var added_ammo: int = 12
-			if item_id == "ammo_rifle":
-				added_ammo = 30
-			elif item_id == "ammo_50bmg":
-				added_ammo = 5
+		var added_ammo: int = 12
+		if item_id == "ammo_rifle":
+			added_ammo = 30
+		elif item_id == "ammo_50bmg":
+			added_ammo = 5
+		var pps: Node = ModelLoaderHelper.get_autoload(self, "PlayerProfileStore")
+		if pps != null and pps.has_method("add_ammo"):
+			pps.call("add_ammo", peer_id, item_id, added_ammo * stack_count)
+			_consume_and_despawn_everywhere(peer_id)
+			return true
+		elif player != null and player.has_method("add_ammo_reserve"):
 			player.call("add_ammo_reserve", item_id, added_ammo * stack_count)
-			is_sold_or_consumed = true
-			item_picked_up.emit(item_id, peer_id)
-			queue_free()
+			_consume_and_despawn_everywhere(peer_id)
 			return true
+		_pickup_locked = false
+		return false
 
-	# Light loot, clues, weapons, medkit, walkie-talkie, hacker_deck -> Hotbar
-	if player.has_method("try_add_world_item_to_hotbar"):
-		var ok: bool = bool(player.call("try_add_world_item_to_hotbar", self))
-		if ok:
-			if not special_clue_id.is_empty():
-				ModelLoaderHelper.register_special_clue(self, special_clue_id)
-			is_sold_or_consumed = true
-			item_picked_up.emit(item_id, peer_id)
-			queue_free()
-			return true
+	# 3. Light loot, clues, weapons, medkit, walkie-talkie, hacker_deck -> Hotbar
+	var added_to_hb: bool = false
+	if player != null and player.has_method("try_add_world_item_to_hotbar"):
+		added_to_hb = bool(player.call("try_add_world_item_to_hotbar", self))
+	else:
+		var pps2: Node = ModelLoaderHelper.get_autoload(self, "PlayerProfileStore")
+		if pps2 != null and pps2.has_method("add_hotbar_item"):
+			added_to_hb = int(pps2.call("add_hotbar_item", peer_id, item_id)) >= 0
 
+	if added_to_hb:
+		if not special_clue_id.is_empty():
+			ModelLoaderHelper.register_special_clue(self, special_clue_id)
+		_consume_and_despawn_everywhere(peer_id)
+		return true
+
+	_pickup_locked = false
 	return false
+
+
+func consume_and_despawn_authoritative(peer_id: int = 1, play_pickup_sfx: bool = false) -> void:
+	if is_sold_or_consumed:
+		return
+	if play_pickup_sfx:
+		ModelLoaderHelper.play_sfx_3d(self, "item_pickup", global_position, -2.0, 0.08, false)
+	if ModelLoaderHelper.is_online_multiplayer(self) and ModelLoaderHelper.is_host_authority(self):
+		_rpc_consume_and_despawn.rpc(peer_id, play_pickup_sfx)
+	else:
+		_apply_local_consume(peer_id)
+
+
+func _consume_and_despawn_everywhere(peer_id: int) -> void:
+	consume_and_despawn_authoritative(peer_id, true)
+
+
+@rpc("authority", "call_local", "reliable")
+func _rpc_consume_and_despawn(peer_id: int, play_sfx: bool) -> void:
+	if play_sfx:
+		ModelLoaderHelper.play_sfx_3d(self, "item_pickup", global_position, -2.0, 0.08, false)
+	_apply_local_consume(peer_id)
+
+
+func _apply_local_consume(peer_id: int) -> void:
+	is_sold_or_consumed = true
+	_pickup_locked = true
+	item_picked_up.emit(item_id, peer_id)
+	queue_free()
+
+
+@rpc("any_peer", "call_local", "reliable")
+func _rpc_sync_carried_state(carried: bool, by_peer_id: int) -> void:
+	set_carried_state(carried, by_peer_id)
+	var carrier: Node3D = ModelLoaderHelper.find_player_by_peer_id(self, by_peer_id)
+	if carrier != null:
+		if carried:
+			if carrier.has_method("attach_synced_heavy_item"):
+				carrier.call("attach_synced_heavy_item", self)
+		else:
+			if carrier.has_method("detach_if_carrying_target"):
+				carrier.call("detach_if_carrying_target", self)
 
 
 func set_carried_state(carried: bool, by_peer_id: int = 0) -> void:
 	is_being_carried = carried
 	if carried:
+		_pickup_locked = true
 		carrier_peer_id = by_peer_id
 		freeze = true
 		collision_layer = 0
 		collision_mask = 0
+		ModelLoaderHelper.play_sfx_3d(self, "item_pickup", global_position, -3.0, 0.06, false)
 	else:
+		_pickup_locked = false
 		freeze = false
 		_armed_drop_noise = true
 		_spawn_grace_timer = 0.0
@@ -197,12 +282,27 @@ func arm_throw_or_drop(by_peer_id: int, impulse: Vector3) -> void:
 	carrier_peer_id = by_peer_id
 	_prev_linear_velocity = impulse
 	apply_central_impulse(impulse)
+	if ModelLoaderHelper.is_online_multiplayer(self):
+		_rpc_sync_drop_impulse.rpc(global_position, global_rotation, impulse, by_peer_id)
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _rpc_sync_drop_impulse(pos: Vector3, rot: Vector3, impulse: Vector3, by_peer_id: int) -> void:
+	var carrier: Node3D = ModelLoaderHelper.find_player_by_peer_id(self, by_peer_id)
+	if carrier != null and carrier.has_method("detach_if_carrying_target"):
+		carrier.call("detach_if_carrying_target", self)
+	global_position = pos
+	global_rotation = rot
+	set_carried_state(false, by_peer_id)
+	_prev_linear_velocity = impulse
+	apply_central_impulse(impulse)
 
 
 func emit_manual_drop_impact(impact_speed: float = 6.0) -> float:
 	var radius: float = _compute_impact_noise_radius(impact_speed)
 	if radius > 0.0:
 		ModelLoaderHelper.emit_world_noise(self, global_position, radius, "item_impact", carrier_peer_id)
+		ModelLoaderHelper.play_sfx_3d(self, "heavy_thud" if is_heavy_two_handed else "item_pickup", global_position, -1.0, 0.08, false)
 		item_impact_noise_emitted.emit(global_position, radius)
 	return radius
 
@@ -217,7 +317,7 @@ func _on_body_entered(_body: Node) -> void:
 
 	var speed: float = maxf(linear_velocity.length(), _prev_linear_velocity.length())
 	if _armed_drop_noise and speed < 3.0:
-		speed = 4.5 if is_heavy_two_handed else 3.0
+		speed = 4.5 if is_heavy_two_handed else 2.8
 	if speed < 2.2:
 		return
 
@@ -226,6 +326,14 @@ func _on_body_entered(_body: Node) -> void:
 		_impact_cooldown = 0.25
 		_armed_drop_noise = false
 		ModelLoaderHelper.emit_world_noise(self, global_position, radius, "item_impact", carrier_peer_id)
+		ModelLoaderHelper.play_sfx_3d(
+			self,
+			"heavy_thud" if is_heavy_two_handed else "item_pickup",
+			global_position,
+			0.0 if is_heavy_two_handed else -6.0,
+			0.08,
+			false
+		)
 		item_impact_noise_emitted.emit(global_position, radius)
 
 
@@ -233,8 +341,15 @@ func _compute_impact_noise_radius(speed: float) -> float:
 	if speed < 2.0:
 		return 0.0
 	if is_heavy_two_handed:
-		return clampf(speed * 3.2, 10.0, 28.0)
-	return clampf(speed * 1.4, 3.5, 12.0)
+		return clampf(speed * 2.8, 10.0, 22.0)
+	# Wave 1 balance (#21): Light item drop noise strictly 2.5m..5.5m
+	return clampf(speed * 0.95, 2.5, 5.5)
+
+
+func get_visual_height_above_origin() -> float:
+	if collision_shape != null and collision_shape.shape is BoxShape3D:
+		return ((collision_shape.shape as BoxShape3D).size.y * 0.5) + maxf(collision_shape.position.y, 0.0)
+	return 0.26
 
 
 func _ensure_child_nodes() -> void:
@@ -310,7 +425,6 @@ func _rebuild_visuals(meta: Dictionary) -> void:
 	new_box.size = box_size
 	collision_shape.shape = new_box
 
-	# Clear any previously instantiated glb model
 	for child in visual_root.get_children():
 		if child != fallback_mesh:
 			child.queue_free()
