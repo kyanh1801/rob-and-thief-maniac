@@ -1,11 +1,14 @@
 extends Node
 
 # VoiceRadioBus Autoload ("*res://autoloads/voice_radio_bus.gd")
-# Real-time Microphone dB meter via AudioEffectCapture -> converts loud player speech
-# into in-game NoiseBus sound waves, plus 3D Proximity Voice RPCs and Walkie-Talkie
-# (`push_to_radio`) long-range radio routing.
+# Real-time Microphone EMA-smoothed RMS dB meter via AudioEffectCapture -> converts loud
+# player speech into in-game NoiseBus sound waves, supports Noise Gate offset & [M] Mic Mute,
+# 3D Proximity Voice RPCs (idempotent stream registration), Walkie-Talkie (`push_to_radio`),
+# and safe WASAPI teardown (`safe_shutdown_audio`) to prevent exit crashes.
 
 signal mic_level_updated(db_level: float, normalized_level: float, is_loud_alert: bool)
+signal mic_mute_changed(is_muted: bool)
+signal noise_gate_changed(offset_db: float, effective_threshold_db: float)
 signal radio_state_changed(peer_id: int, is_transmitting: bool)
 signal voice_packet_received(sender_peer_id: int, via_walkie_talkie: bool, speaker_pos: Vector3)
 
@@ -15,8 +18,9 @@ const BUS_RADIO_WALKIE: String = "RadioWalkie"
 const BUS_MIC_CAPTURE_MUTED: String = "MicCaptureMuted"
 
 const SILENT_FLOOR_DB: float = -60.0
-const WHISPER_SAFE_THRESHOLD_DB: float = -35.0
+const WHISPER_SAFE_THRESHOLD_DB: float = -26.0
 const SHOUT_MAX_DB: float = -5.0
+const EMA_SMOOTHING_TAU: float = 0.15
 const MIN_VOICE_NOISE_RADIUS: float = 2.5
 const MAX_VOICE_NOISE_RADIUS: float = 18.0
 const MIC_NOISE_EMIT_INTERVAL: float = 0.20
@@ -24,6 +28,8 @@ const VOICE_SAMPLE_RATE: float = 16000.0
 const MAX_PROXIMITY_DISTANCE: float = 22.0
 
 var mic_monitoring_enabled: bool = true
+var is_mic_muted: bool = false
+var noise_gate_offset_db: float = 0.0
 var current_mic_db: float = -80.0
 var current_mic_normalized: float = 0.0
 var current_voice_noise_radius: float = 0.0
@@ -39,6 +45,8 @@ var _peer_proximity_players: Dictionary = {}
 var _peer_proximity_playbacks: Dictionary = {}
 var _peer_radio_states: Dictionary = {}
 var _noise_emit_cooldown: float = 0.0
+var _smoothed_rms: float = 0.0
+var _audio_shutting_down: bool = false
 
 
 func _ready() -> void:
@@ -48,11 +56,63 @@ func _ready() -> void:
 		_setup_hardware_microphone_input()
 
 
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_WM_CLOSE_REQUEST or what == NOTIFICATION_PREDELETE:
+		safe_shutdown_audio()
+
+
+func _exit_tree() -> void:
+	safe_shutdown_audio()
+
+
 func _process(delta: float) -> void:
+	if _audio_shutting_down:
+		return
 	_noise_emit_cooldown = maxf(_noise_emit_cooldown - delta, 0.0)
+	_poll_mic_mute_hotkey()
 	_poll_radio_ptt_input()
 	if mic_monitoring_enabled and capture_effect != null:
-		_poll_audio_capture_buffer()
+		_poll_audio_capture_buffer(delta)
+
+
+func safe_shutdown_audio() -> void:
+	if _audio_shutting_down:
+		return
+	_audio_shutting_down = true
+	mic_monitoring_enabled = false
+	is_radio_transmitting = false
+	is_speaking_loudly = false
+	set_process(false)
+
+	_radio_rx_playback = null
+	_peer_proximity_playbacks.clear()
+
+	# Stop active playbacks WITHOUT nulling .stream or removing bus effects mid-mix,
+	# keeping stream Refs valid while WASAPI drains its current mix callback.
+	if _mic_stream_player != null and is_instance_valid(_mic_stream_player):
+		_mic_stream_player.stop()
+
+	if _radio_rx_player != null and is_instance_valid(_radio_rx_player):
+		_radio_rx_player.stop()
+
+	for p_key: Variant in _peer_proximity_players.keys():
+		var node_obj: Variant = _peer_proximity_players[p_key]
+		if node_obj != null and is_instance_valid(node_obj) and node_obj is AudioStreamPlayer3D:
+			var p3d: AudioStreamPlayer3D = node_obj as AudioStreamPlayer3D
+			p3d.stop()
+	_peer_proximity_players.clear()
+
+	AudioServer.lock()
+	for bus_name: String in [BUS_MIC_CAPTURE_MUTED, BUS_VOICE_PROXIMITY, BUS_RADIO_WALKIE]:
+		var b_idx: int = AudioServer.get_bus_index(bus_name)
+		if b_idx >= 0:
+			AudioServer.set_bus_mute(b_idx, true)
+			for eff_i: int in range(AudioServer.get_bus_effect_count(b_idx)):
+				AudioServer.set_bus_effect_enabled(b_idx, eff_i, false)
+	if capture_effect != null:
+		capture_effect.clear_buffer()
+	AudioServer.unlock()
+	capture_effect = null
 
 
 func _setup_audio_buses() -> void:
@@ -112,15 +172,68 @@ func _setup_radio_receiver_player() -> void:
 		_radio_rx_playback = _radio_rx_player.get_stream_playback() as AudioStreamGeneratorPlayback
 
 
+func _is_typing_in_text_input() -> bool:
+	if not is_inside_tree():
+		return false
+	var vp: Viewport = get_viewport()
+	if vp == null:
+		return false
+	var focused: Control = vp.gui_get_focus_owner()
+	return focused is LineEdit or focused is TextEdit
+
+
+func _poll_mic_mute_hotkey() -> void:
+	if not InputMap.has_action("toggle_mic_mute"):
+		return
+	if Input.is_action_just_pressed("toggle_mic_mute") and not _is_typing_in_text_input():
+		toggle_mic_mute()
+
+
 func _poll_radio_ptt_input() -> void:
 	if not InputMap.has_action("push_to_radio"):
 		return
-	var local_id: int = 1
-	if NetworkManager != null:
-		local_id = NetworkManager.get_local_peer_id()
-	var wants_ptt: bool = Input.is_action_pressed("push_to_radio")
+	var local_id: int = NetworkManager.get_local_peer_id() if NetworkManager != null else 1
+	var wants_ptt: bool = (
+		not is_mic_muted
+		and not _is_typing_in_text_input()
+		and Input.is_action_pressed("push_to_radio")
+	)
 	if wants_ptt != is_radio_transmitting:
 		set_radio_ptt_active(wants_ptt, local_id)
+
+
+# --- Mic Mute & Noise Gate Sensitivity Controls ---
+
+func set_noise_gate_offset_db(offset_db: float) -> void:
+	noise_gate_offset_db = clampf(offset_db, -20.0, 20.0)
+	noise_gate_changed.emit(noise_gate_offset_db, get_effective_whisper_threshold_db())
+
+
+func get_noise_gate_offset_db() -> float:
+	return noise_gate_offset_db
+
+
+func get_effective_whisper_threshold_db() -> float:
+	return clampf(WHISPER_SAFE_THRESHOLD_DB + noise_gate_offset_db, -55.0, -6.0)
+
+
+func set_mic_muted(muted: bool) -> void:
+	is_mic_muted = muted
+	if is_mic_muted:
+		_smoothed_rms = 0.0
+		current_mic_db = -80.0
+		current_mic_normalized = 0.0
+		current_voice_noise_radius = 0.0
+		is_speaking_loudly = false
+		if is_radio_transmitting:
+			set_radio_ptt_active(false)
+		mic_level_updated.emit(current_mic_db, current_mic_normalized, false)
+	mic_mute_changed.emit(is_mic_muted)
+
+
+func toggle_mic_mute() -> bool:
+	set_mic_muted(not is_mic_muted)
+	return is_mic_muted
 
 
 func set_local_speaker_position(world_pos: Vector3) -> void:
@@ -138,10 +251,11 @@ func set_radio_ptt_active(pressed: bool, peer_id: int = -1) -> bool:
 	if resolved_peer <= 0:
 		resolved_peer = NetworkManager.get_local_peer_id() if NetworkManager != null else 1
 
-	var allowed: bool = pressed and can_peer_use_walkie_talkie(resolved_peer)
+	var local_id: int = NetworkManager.get_local_peer_id() if NetworkManager != null else 1
+	var mute_block: bool = is_mic_muted and resolved_peer == local_id
+	var allowed: bool = pressed and not mute_block and can_peer_use_walkie_talkie(resolved_peer)
 	_peer_radio_states[resolved_peer] = allowed
 
-	var local_id: int = NetworkManager.get_local_peer_id() if NetworkManager != null else 1
 	if resolved_peer == local_id:
 		is_radio_transmitting = allowed
 		if NetworkManager != null and NetworkManager.is_online_multiplayer and is_inside_tree() and multiplayer.multiplayer_peer != null:
@@ -157,32 +271,31 @@ func is_peer_radio_active(peer_id: int = 1) -> bool:
 
 @rpc("any_peer", "call_remote", "reliable")
 func _rpc_set_peer_radio_state(peer_id: int, active: bool) -> void:
-	var sender: int = multiplayer.get_remote_sender_id()
+	var sender: int = multiplayer.get_remote_sender_id() if is_inside_tree() and multiplayer != null else 0
 	var actual_id: int = sender if sender > 0 else peer_id
 	var validated: bool = active and can_peer_use_walkie_talkie(actual_id)
 	_peer_radio_states[actual_id] = validated
 	radio_state_changed.emit(actual_id, validated)
 
 
-# --- Microphone dB Calculation & Voice-to-Noise Conversion ---
+# --- Smoothed EMA RMS Microphone dB & Voice-to-Noise Conversion ---
 
-func compute_db_from_frames(frames: PackedVector2Array) -> float:
+func compute_rms_from_frames(frames: PackedVector2Array) -> float:
 	if frames.is_empty():
-		return -80.0
+		return 0.0
 	var sum_sq: float = 0.0
-	var peak: float = 0.0
 	var count: int = frames.size()
 	for i: int in range(count):
 		var sample_mono: float = 0.5 * (frames[i].x + frames[i].y)
-		var abs_s: float = absf(sample_mono)
-		if abs_s > peak:
-			peak = abs_s
 		sum_sq += sample_mono * sample_mono
-	var rms: float = sqrt(sum_sq / float(count))
-	var effective_amp: float = maxf(rms * 1.35, peak * 0.75)
-	if effective_amp <= 0.0001:
+	return sqrt(sum_sq / float(count))
+
+
+func compute_db_from_frames(frames: PackedVector2Array) -> float:
+	var rms: float = compute_rms_from_frames(frames)
+	if rms <= 0.0001:
 		return -80.0
-	return clampf(linear_to_db(effective_amp), -80.0, 0.0)
+	return clampf(linear_to_db(rms), -80.0, 0.0)
 
 
 func compute_normalized_mic_level(db: float) -> float:
@@ -190,13 +303,11 @@ func compute_normalized_mic_level(db: float) -> float:
 
 
 func compute_noise_radius_from_db(db: float) -> float:
-	if db <= WHISPER_SAFE_THRESHOLD_DB:
+	var threshold_db: float = get_effective_whisper_threshold_db()
+	if db <= threshold_db:
 		return 0.0
-	var t: float = clampf(
-		(db - WHISPER_SAFE_THRESHOLD_DB) / (SHOUT_MAX_DB - WHISPER_SAFE_THRESHOLD_DB),
-		0.0,
-		1.0
-	)
+	var denom: float = maxf(SHOUT_MAX_DB - threshold_db, 1.0)
+	var t: float = clampf((db - threshold_db) / denom, 0.0, 1.0)
 	return lerpf(MIN_VOICE_NOISE_RADIUS, MAX_VOICE_NOISE_RADIUS, t)
 
 
@@ -206,6 +317,14 @@ func process_mic_db_sample(
 	peer_id: int = 1,
 	emit_immediately: bool = true
 ) -> float:
+	if is_mic_muted:
+		current_mic_db = -80.0
+		current_mic_normalized = 0.0
+		current_voice_noise_radius = 0.0
+		is_speaking_loudly = false
+		mic_level_updated.emit(current_mic_db, current_mic_normalized, false)
+		return 0.0
+
 	current_mic_db = clampf(db, -80.0, 0.0)
 	current_mic_normalized = compute_normalized_mic_level(current_mic_db)
 	current_voice_noise_radius = compute_noise_radius_from_db(current_mic_db)
@@ -219,22 +338,29 @@ func process_mic_db_sample(
 	return current_voice_noise_radius
 
 
-func _poll_audio_capture_buffer() -> void:
-	if capture_effect == null:
+func _poll_audio_capture_buffer(delta: float) -> void:
+	if capture_effect == null or _audio_shutting_down:
 		return
 	var avail: int = capture_effect.get_frames_available()
 	if avail < 256:
 		return
-	var frames: PackedVector2Array = capture_effect.get_buffer(mini(avail, 2048))
-	var db: float = compute_db_from_frames(frames)
-	var local_id: int = NetworkManager.get_local_peer_id() if NetworkManager != null else 1
+	if is_mic_muted:
+		capture_effect.clear_buffer()
+		return
 
+	var frames: PackedVector2Array = capture_effect.get_buffer(mini(avail, 2048))
+	var raw_rms: float = compute_rms_from_frames(frames)
+	var alpha: float = clampf(delta / maxf(EMA_SMOOTHING_TAU, 0.01), 0.05, 1.0)
+	_smoothed_rms = lerpf(_smoothed_rms, raw_rms, alpha)
+	var smoothed_db: float = -80.0 if _smoothed_rms <= 0.0001 else clampf(linear_to_db(_smoothed_rms), -80.0, 0.0)
+
+	var local_id: int = NetworkManager.get_local_peer_id() if NetworkManager != null else 1
 	var should_emit_noise: bool = _noise_emit_cooldown <= 0.0
-	var radius: float = process_mic_db_sample(db, local_speaker_position, local_id, should_emit_noise)
+	var radius: float = process_mic_db_sample(smoothed_db, local_speaker_position, local_id, should_emit_noise)
 	if radius > 0.0 and should_emit_noise:
 		_noise_emit_cooldown = MIC_NOISE_EMIT_INTERVAL
 
-	if NetworkManager != null and NetworkManager.is_online_multiplayer and db > SILENT_FLOOR_DB:
+	if NetworkManager != null and NetworkManager.is_online_multiplayer and smoothed_db > SILENT_FLOOR_DB:
 		var mono_packet: PackedFloat32Array = _downsample_to_mono(frames)
 		if not mono_packet.is_empty():
 			transmit_voice_frames(mono_packet, local_speaker_position, is_radio_transmitting)
@@ -252,11 +378,26 @@ func _downsample_to_mono(stereo_frames: PackedVector2Array) -> PackedFloat32Arra
 	return out
 
 
-# --- 3D Proximity Voice & Walkie-Talkie Remote Routing ---
+# --- Idempotent 3D Proximity Voice & Walkie-Talkie Remote Routing ---
 
 func register_peer_voice_player_3d(peer_id: int, parent_node_3d: Node3D) -> AudioStreamPlayer3D:
-	if parent_node_3d == null:
+	if _audio_shutting_down or parent_node_3d == null or not is_instance_valid(parent_node_3d):
 		return null
+
+	# Strictly idempotent: reuse existing valid AudioStreamPlayer3D on the same parent!
+	if _peer_proximity_players.has(peer_id):
+		var existing_obj: Variant = _peer_proximity_players[peer_id]
+		if existing_obj != null and is_instance_valid(existing_obj) and existing_obj is AudioStreamPlayer3D:
+			var existing_p3d: AudioStreamPlayer3D = existing_obj as AudioStreamPlayer3D
+			if not existing_p3d.is_queued_for_deletion():
+				if existing_p3d.get_parent() == parent_node_3d:
+					return existing_p3d
+				if existing_p3d.get_parent() != null:
+					existing_p3d.reparent(parent_node_3d, false)
+				else:
+					parent_node_3d.add_child(existing_p3d)
+				return existing_p3d
+
 	unregister_peer_voice_player_3d(peer_id)
 
 	var p3d: AudioStreamPlayer3D = AudioStreamPlayer3D.new()
@@ -279,9 +420,11 @@ func register_peer_voice_player_3d(peer_id: int, parent_node_3d: Node3D) -> Audi
 func unregister_peer_voice_player_3d(peer_id: int) -> void:
 	_peer_proximity_playbacks.erase(peer_id)
 	if _peer_proximity_players.has(peer_id):
-		var old_node: Object = _peer_proximity_players[peer_id]
-		if is_instance_valid(old_node) and old_node is Node:
-			(old_node as Node).queue_free()
+		var old_node: Variant = _peer_proximity_players[peer_id]
+		if old_node != null and is_instance_valid(old_node) and old_node is AudioStreamPlayer3D:
+			var p3d: AudioStreamPlayer3D = old_node as AudioStreamPlayer3D
+			p3d.stop()
+			p3d.queue_free()
 		_peer_proximity_players.erase(peer_id)
 
 
@@ -290,7 +433,7 @@ func transmit_voice_frames(
 	speaker_pos: Vector3,
 	via_walkie_talkie: bool
 ) -> void:
-	if pcm_mono.is_empty():
+	if _audio_shutting_down or is_mic_muted or pcm_mono.is_empty():
 		return
 	var local_id: int = NetworkManager.get_local_peer_id() if NetworkManager != null else 1
 	var use_radio: bool = via_walkie_talkie and can_peer_use_walkie_talkie(local_id)
@@ -307,7 +450,9 @@ func _rpc_receive_voice_frames(
 	speaker_pos: Vector3,
 	via_walkie_talkie: bool
 ) -> void:
-	var sender: int = multiplayer.get_remote_sender_id()
+	if _audio_shutting_down:
+		return
+	var sender: int = multiplayer.get_remote_sender_id() if is_inside_tree() and multiplayer != null else 0
 	var actual_sender: int = sender if sender > 0 else sender_peer_id
 	var local_id: int = NetworkManager.get_local_peer_id() if NetworkManager != null else 1
 
@@ -332,7 +477,7 @@ func _push_mono_to_playback(
 	playback: AudioStreamGeneratorPlayback,
 	pcm_mono: PackedFloat32Array
 ) -> void:
-	if playback == null:
+	if playback == null or _audio_shutting_down:
 		return
 	var frames_avail: int = playback.get_frames_available()
 	var count: int = mini(frames_avail, pcm_mono.size())

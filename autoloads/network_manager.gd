@@ -2,7 +2,8 @@ extends Node
 
 # NetworkManager Autoload ("*res://autoloads/network_manager.gd")
 # Host-authoritative 1-4 player ENet multiplayer + seamless Solo local mode.
-# Steam-ready transport abstraction layer.
+# Tracks live SceneTree scene path so late-joining Co-op Clients immediately
+# transition out of main_menu.tscn into the Host's active map.
 
 signal peer_list_changed(peers: Array[int])
 signal player_info_updated(peer_id: int, info: Dictionary)
@@ -15,6 +16,7 @@ signal chat_message_received(sender_peer_id: int, sender_name: String, message: 
 
 const DEFAULT_PORT: int = 24560
 const MAX_PLAYERS: int = 4
+const MAIN_MENU_SCENE_PATH: String = "res://ui/main_menu/main_menu.tscn"
 
 const MASK_PALETTE: Array[Color] = [
 	Color(0.88, 0.18, 0.22, 1.0), # Đỏ Đạo Chích
@@ -30,8 +32,8 @@ const MASK_PALETTE: Array[Color] = [
 var is_online_multiplayer: bool = false
 var connected_peers: Array[int] = [1]
 var player_infos: Dictionary = {}
-var current_map_id: String = "hideout"
-var current_scene_path: String = "res://maps/hideout/hideout_map.tscn"
+var current_map_id: String = "main_menu"
+var current_scene_path: String = MAIN_MENU_SCENE_PATH
 var local_player_name: String = "Đạo Chích"
 var local_mask_color: Color = MASK_PALETTE[0]
 var auto_change_scene_tree: bool = true
@@ -46,11 +48,41 @@ func _init() -> void:
 
 func _ready() -> void:
 	_ensure_solo_peer_present()
+	_sync_current_scene_from_tree(false)
 	multiplayer.peer_connected.connect(_on_peer_connected)
 	multiplayer.peer_disconnected.connect(_on_peer_disconnected)
 	multiplayer.connected_to_server.connect(_on_connected_to_server)
 	multiplayer.connection_failed.connect(_on_connection_failed)
 	multiplayer.server_disconnected.connect(_on_server_disconnected)
+
+
+func _process(_delta: float) -> void:
+	_sync_current_scene_from_tree(true)
+
+
+func _resolve_map_id_from_path(scene_path: String) -> String:
+	if scene_path.is_empty() or scene_path == MAIN_MENU_SCENE_PATH or scene_path.ends_with("main_menu.tscn"):
+		return "main_menu"
+	if GameRegistry != null:
+		for m_def: MapDef in GameRegistry.get_all_maps():
+			if m_def.scene_path == scene_path:
+				return m_def.id
+	return scene_path.get_file().get_basename()
+
+
+func _sync_current_scene_from_tree(broadcast_if_host: bool) -> void:
+	if not is_inside_tree():
+		return
+	var tree: SceneTree = get_tree()
+	if tree == null or tree.current_scene == null:
+		return
+	var live_path: String = tree.current_scene.scene_file_path
+	if live_path.is_empty() or live_path == current_scene_path:
+		return
+	current_scene_path = live_path
+	current_map_id = _resolve_map_id_from_path(live_path)
+	if broadcast_if_host and is_online_multiplayer and is_host() and multiplayer.multiplayer_peer != null:
+		_rpc_sync_full_roster.rpc(connected_peers, player_infos, current_map_id, current_scene_path)
 
 
 func _reset_to_solo_defaults() -> void:
@@ -64,6 +96,11 @@ func _reset_to_solo_defaults() -> void:
 			"ready": true,
 		}
 	}
+	if is_inside_tree() and get_tree() != null and get_tree().current_scene != null:
+		var live_path: String = get_tree().current_scene.scene_file_path
+		if not live_path.is_empty():
+			current_scene_path = live_path
+			current_map_id = _resolve_map_id_from_path(live_path)
 
 
 func _ensure_solo_peer_present() -> void:
@@ -130,6 +167,7 @@ func host_game(
 			"ready": true,
 		}
 	}
+	_sync_current_scene_from_tree(false)
 	peer_list_changed.emit(connected_peers.duplicate())
 	player_info_updated.emit(1, (player_infos[1] as Dictionary).duplicate())
 	connection_succeeded_event.emit()
@@ -159,6 +197,7 @@ func join_game(
 
 	multiplayer.multiplayer_peer = _enet_peer
 	is_online_multiplayer = true
+	_sync_current_scene_from_tree(false)
 	return OK
 
 
@@ -199,7 +238,6 @@ func get_connected_peers() -> Array[int]:
 
 
 func set_simulated_player_count(count: int) -> void:
-	# Allows headless tests and local co-op simulation to configure 1..4 peers cleanly.
 	var clamped: int = clampi(count, 1, MAX_PLAYERS)
 	connected_peers.clear()
 	for i: int in range(1, clamped + 1):
@@ -217,7 +255,7 @@ func set_simulated_player_count(count: int) -> void:
 
 func set_player_mask_color(peer_id: int, color: Color) -> void:
 	_update_local_player_info(peer_id, "", color, true)
-	if is_online_multiplayer and multiplayer.multiplayer_peer != null:
+	if is_online_multiplayer and is_inside_tree() and multiplayer.multiplayer_peer != null:
 		_rpc_sync_player_cosmetics.rpc(peer_id, get_player_name(peer_id), color)
 
 
@@ -234,7 +272,7 @@ func set_player_name(peer_id: int, p_name: String) -> void:
 	if clean.is_empty():
 		clean = "Đạo Chích #%d" % peer_id
 	_update_local_player_info(peer_id, clean, get_player_mask_color(peer_id), false)
-	if is_online_multiplayer and multiplayer.multiplayer_peer != null:
+	if is_online_multiplayer and is_inside_tree() and multiplayer.multiplayer_peer != null:
 		_rpc_sync_player_cosmetics.rpc(peer_id, clean, get_player_mask_color(peer_id))
 
 
@@ -274,7 +312,7 @@ func _update_local_player_info(
 
 @rpc("any_peer", "call_local", "reliable")
 func _rpc_sync_player_cosmetics(peer_id: int, p_name: String, color: Color) -> void:
-	var sender: int = multiplayer.get_remote_sender_id()
+	var sender: int = multiplayer.get_remote_sender_id() if is_inside_tree() and multiplayer != null else 0
 	if sender != 0 and sender != 1 and sender != peer_id:
 		return
 	_update_local_player_info(peer_id, p_name, color, true)
@@ -286,7 +324,7 @@ func send_chat_message(message: String) -> void:
 		return
 	var sender_id: int = get_local_peer_id()
 	var sender_name: String = get_player_name(sender_id)
-	if is_online_multiplayer and multiplayer.multiplayer_peer != null:
+	if is_online_multiplayer and is_inside_tree() and multiplayer.multiplayer_peer != null:
 		_rpc_broadcast_chat.rpc(sender_id, sender_name, trimmed)
 	else:
 		chat_message_received.emit(sender_id, sender_name, trimmed)
@@ -299,16 +337,31 @@ func _rpc_broadcast_chat(sender_id: int, sender_name: String, message: String) -
 
 func request_change_map(map_id: String, force_tree_change: bool = false) -> bool:
 	if not is_host():
+		if is_online_multiplayer and is_inside_tree() and multiplayer.multiplayer_peer != null:
+			_rpc_client_request_change_map.rpc_id(1, map_id)
 		return false
+	if map_id == "main_menu":
+		_scene_ready_peers.clear()
+		if is_online_multiplayer and is_inside_tree() and multiplayer.multiplayer_peer != null:
+			_rpc_transition_to_scene.rpc("main_menu", MAIN_MENU_SCENE_PATH, force_tree_change)
+		else:
+			_apply_scene_transition("main_menu", MAIN_MENU_SCENE_PATH, force_tree_change)
+		return true
 	var map_def: MapDef = GameRegistry.get_map(map_id)
 	if map_def == null:
 		return false
 	_scene_ready_peers.clear()
-	if is_online_multiplayer and multiplayer.multiplayer_peer != null:
+	if is_online_multiplayer and is_inside_tree() and multiplayer.multiplayer_peer != null:
 		_rpc_transition_to_scene.rpc(map_def.id, map_def.scene_path, force_tree_change)
 	else:
 		_apply_scene_transition(map_def.id, map_def.scene_path, force_tree_change)
 	return true
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _rpc_client_request_change_map(map_id: String) -> void:
+	if is_host():
+		request_change_map(map_id)
 
 
 func change_scene_to_path(
@@ -316,13 +369,8 @@ func change_scene_to_path(
 	map_id: String = "",
 	force_tree_change: bool = false
 ) -> Error:
-	var resolved_map_id: String = map_id
-	if resolved_map_id.is_empty():
-		for m_def: MapDef in GameRegistry.get_all_maps():
-			if m_def.scene_path == scene_path:
-				resolved_map_id = m_def.id
-				break
-	if is_online_multiplayer and is_host() and multiplayer.multiplayer_peer != null:
+	var resolved_map_id: String = map_id if not map_id.is_empty() else _resolve_map_id_from_path(scene_path)
+	if is_online_multiplayer and is_host() and is_inside_tree() and multiplayer.multiplayer_peer != null:
 		_scene_ready_peers.clear()
 		_rpc_transition_to_scene.rpc(resolved_map_id, scene_path, force_tree_change)
 		return OK
@@ -343,9 +391,9 @@ func _apply_scene_transition(
 	scene_path: String,
 	force_tree_change: bool
 ) -> Error:
-	current_map_id = map_id
+	current_map_id = map_id if not map_id.is_empty() else _resolve_map_id_from_path(scene_path)
 	current_scene_path = scene_path
-	scene_transition_started.emit(map_id, scene_path)
+	scene_transition_started.emit(current_map_id, scene_path)
 
 	var err: Error = OK
 	var should_switch_tree: bool = auto_change_scene_tree and is_inside_tree()
@@ -356,12 +404,12 @@ func _apply_scene_transition(
 	var my_id: int = get_local_peer_id()
 	if is_online_multiplayer and is_inside_tree() and multiplayer.multiplayer_peer != null:
 		if is_host():
-			_mark_peer_scene_ready(my_id, map_id)
+			_mark_peer_scene_ready(my_id, current_map_id)
 		else:
-			_rpc_notify_peer_scene_ready.rpc_id(1, my_id, map_id)
+			_rpc_notify_peer_scene_ready.rpc_id(1, my_id, current_map_id)
 	else:
 		_scene_ready_peers[1] = true
-		all_peers_scene_ready.emit(map_id)
+		all_peers_scene_ready.emit(current_map_id)
 	return err
 
 
@@ -369,7 +417,7 @@ func _apply_scene_transition(
 func _rpc_notify_peer_scene_ready(peer_id: int, map_id: String) -> void:
 	if not is_host():
 		return
-	var sender: int = multiplayer.get_remote_sender_id()
+	var sender: int = multiplayer.get_remote_sender_id() if is_inside_tree() and multiplayer != null else 0
 	var actual_peer: int = sender if sender > 0 else peer_id
 	_mark_peer_scene_ready(actual_peer, map_id)
 
@@ -381,7 +429,7 @@ func _mark_peer_scene_ready(peer_id: int, map_id: String) -> void:
 	for pid: int in connected_peers:
 		if not bool(_scene_ready_peers.get(pid, false)):
 			return
-	if is_online_multiplayer and multiplayer.multiplayer_peer != null:
+	if is_online_multiplayer and is_inside_tree() and multiplayer.multiplayer_peer != null:
 		_rpc_broadcast_all_peers_ready.rpc(map_id)
 	else:
 		all_peers_scene_ready.emit(map_id)
@@ -393,6 +441,7 @@ func _rpc_broadcast_all_peers_ready(map_id: String) -> void:
 
 
 func _on_peer_connected(peer_id: int) -> void:
+	_sync_current_scene_from_tree(false)
 	if not connected_peers.has(peer_id):
 		connected_peers.append(peer_id)
 		connected_peers.sort()
@@ -405,7 +454,7 @@ func _on_peer_connected(peer_id: int) -> void:
 			"ready": true,
 		}
 	peer_list_changed.emit(connected_peers.duplicate())
-	if is_host():
+	if is_host() and is_inside_tree() and multiplayer.multiplayer_peer != null:
 		_rpc_sync_full_roster.rpc(connected_peers, player_infos, current_map_id, current_scene_path)
 
 
@@ -416,11 +465,12 @@ func _on_peer_disconnected(peer_id: int) -> void:
 	if connected_peers.is_empty() and not is_online_multiplayer:
 		connected_peers = [1]
 	peer_list_changed.emit(connected_peers.duplicate())
-	if is_host() and is_online_multiplayer and multiplayer.multiplayer_peer != null:
+	if is_host() and is_online_multiplayer and is_inside_tree() and multiplayer.multiplayer_peer != null:
 		_rpc_sync_full_roster.rpc(connected_peers, player_infos, current_map_id, current_scene_path)
 
 
 func _on_connected_to_server() -> void:
+	_sync_current_scene_from_tree(false)
 	var my_id: int = multiplayer.get_unique_id()
 	if not connected_peers.has(my_id):
 		connected_peers.append(my_id)
@@ -433,12 +483,14 @@ func _on_connected_to_server() -> void:
 func _rpc_register_client_info(peer_id: int, p_name: String, mask_color: Color) -> void:
 	if not is_host():
 		return
-	var sender: int = multiplayer.get_remote_sender_id()
+	_sync_current_scene_from_tree(false)
+	var sender: int = multiplayer.get_remote_sender_id() if is_inside_tree() and multiplayer != null else 0
 	var actual_id: int = sender if sender > 0 else peer_id
 	if not connected_peers.has(actual_id):
 		connected_peers.append(actual_id)
 		connected_peers.sort()
 	_update_local_player_info(actual_id, p_name, mask_color, true)
+	peer_list_changed.emit(connected_peers.duplicate())
 	_rpc_sync_full_roster.rpc(connected_peers, player_infos, current_map_id, current_scene_path)
 
 
@@ -458,8 +510,14 @@ func _rpc_sync_full_roster(
 	for k: Variant in player_infos.keys():
 		var pid: int = int(k)
 		player_info_updated.emit(pid, (player_infos[pid] as Dictionary).duplicate())
-	if not is_host() and not host_scene_path.is_empty() and current_scene_path != host_scene_path:
-		_apply_scene_transition(host_map_id, host_scene_path, false)
+	if not is_host() and not host_scene_path.is_empty():
+		var live_tree_path: String = current_scene_path
+		if is_inside_tree() and get_tree() != null and get_tree().current_scene != null:
+			var sc_path: String = get_tree().current_scene.scene_file_path
+			if not sc_path.is_empty():
+				live_tree_path = sc_path
+		if live_tree_path != host_scene_path:
+			_apply_scene_transition(host_map_id, host_scene_path, false)
 
 
 func _on_connection_failed() -> void:
