@@ -13,6 +13,7 @@ const REQUIRED_INPUT_KEYS: Dictionary = {
 	"crouch": 4194326,
 	"interact": 69,
 	"drop_throw": 71,
+	"pocket_item": 66,
 	"use_utility": 70,
 	"ping_mark": 81,
 	"toggle_camera": 86,
@@ -970,6 +971,13 @@ func is_heavy_item(item_id: String) -> bool:
 	if def == null:
 		return false
 	return def.is_heavy()
+
+
+func is_light_carryable_loot(item_id: String) -> bool:
+	var def: ItemDef = get_item(item_id)
+	if def == null:
+		return false
+	return def.is_light_carryable_loot()
 
 
 func get_shop_items() -> Array[ItemDef]:

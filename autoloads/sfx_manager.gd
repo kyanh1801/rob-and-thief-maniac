@@ -312,6 +312,42 @@ func _synthesize_fallback_stream(sfx_id: String) -> AudioStreamWAV:
 		end_freq = 620.0
 		noise_mix = 0.15
 		gain = 0.32
+	elif sfx_id == "hitmarker_tick":
+		duration = 0.045
+		base_freq = 1650.0
+		end_freq = 980.0
+		noise_mix = 0.22
+		gain = 0.38
+	elif sfx_id == "headshot_ding":
+		duration = 0.22
+		base_freq = 1480.0
+		end_freq = 1520.0
+		noise_mix = 0.03
+		gain = 0.48
+	elif sfx_id == "armor_deflect":
+		duration = 0.15
+		base_freq = 1120.0
+		end_freq = 560.0
+		noise_mix = 0.32
+		gain = 0.44
+	elif sfx_id == "bullet_whiz":
+		duration = 0.14
+		base_freq = 1850.0
+		end_freq = 410.0
+		noise_mix = 0.58
+		gain = 0.40
+	elif sfx_id == "heartbeat_low_hp":
+		duration = 0.32
+		base_freq = 72.0
+		end_freq = 44.0
+		noise_mix = 0.04
+		gain = 0.50
+	elif sfx_id == "pocket_stash":
+		duration = 0.11
+		base_freq = 460.0
+		end_freq = 740.0
+		noise_mix = 0.50
+		gain = 0.35
 	elif sfx_id.contains("glass") or sfx_id.contains("door") or sfx_id == "heavy_thud":
 		duration = 0.22
 		base_freq = 220.0

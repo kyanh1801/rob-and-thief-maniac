@@ -661,6 +661,12 @@ func has_walkie_talkie(peer_id: int = 1) -> bool:
 	return has_hotbar_item(peer_id, "walkie_talkie")
 
 
+func is_light_carryable_loot(item_id: String) -> bool:
+	if GameRegistry == null:
+		return false
+	return GameRegistry.is_light_carryable_loot(item_id)
+
+
 func try_pickup_item(peer_id: int, item_id: String) -> bool:
 	var def: ItemDef = GameRegistry.get_item(item_id)
 	if def == null:

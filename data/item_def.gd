@@ -38,3 +38,7 @@ func is_utility_belt_item() -> bool:
 
 func can_sell_in_zone() -> bool:
 	return is_stolen_loot and base_value > 0
+
+
+func is_light_carryable_loot() -> bool:
+	return is_stolen_loot and not is_heavy() and not is_utility_belt_item()
