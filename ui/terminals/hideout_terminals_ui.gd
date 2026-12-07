@@ -21,8 +21,11 @@ const ORDERED_SHOP_IDS: Array[Dictionary] = [
 	{"id": "lockpick", "cat": "Ô phụ trợ (Tiêu hao)"},
 	{"id": "ziptie", "cat": "Ô phụ trợ (Tiêu hao)"},
 	{"id": "glass_cutter", "cat": "Ô phụ trợ (Vĩnh viễn)"},
+	{"id": "stethoscope", "cat": "Ô phụ trợ (Vĩnh viễn)"},
 	{"id": "medkit", "cat": "Thiết bị Hotbar"},
 	{"id": "walkie_talkie", "cat": "Thiết bị Hotbar"},
+	{"id": "ac_sleep_gas", "cat": "Chiến thuật êm"},
+	{"id": "blowtorch", "cat": "Phá két sắt"},
 	{"id": "hacker_deck", "cat": "Công nghệ cao"},
 	{"id": "armor_1", "cat": "Áo giáp (15% Giảm ST)"},
 	{"id": "armor_2", "cat": "Áo giáp (30% Giảm ST)"},
@@ -286,6 +289,7 @@ func _populate_shop_tab(peer_id: int, wallet: int) -> void:
 	var armor_tier: int = AutoloadBridge.get_armor_tier(get_tree(), peer_id)
 	var utils: Dictionary = AutoloadBridge.get_utility_counts(get_tree(), peer_id)
 	var has_cutter: bool = bool(utils["has_glass_cutter"])
+	var has_stetho: bool = bool(utils.get("has_stethoscope", false))
 
 	for slot_spec: Dictionary in ORDERED_SHOP_IDS:
 		var item_id: String = str(slot_spec["id"])
@@ -330,6 +334,8 @@ func _populate_shop_tab(peer_id: int, wallet: int) -> void:
 			locked_reason = "[Khóa] Cần Kỹ Năng Hacker Cấp 1"
 		elif item_id == "glass_cutter" and has_cutter:
 			locked_reason = "✓ Đã sở hữu Dao cắt kính vĩnh viễn"
+		elif item_id == "stethoscope" and has_stetho:
+			locked_reason = "✓ Đã sở hữu Ống nghe phá két vĩnh viễn"
 		elif item_id.begins_with("armor_"):
 			var target_tier: int = int(item_id.trim_prefix("armor_"))
 			if armor_tier >= target_tier:

@@ -1,0 +1,19 @@
+[gd_scene load_steps=3 format=3]
+
+[ext_resource type="Script" path="res://entities/interactables/mounted_safe_3d.gd" id="1_safe"]
+
+[sub_resource type="BoxShape3D" id="BoxShape3D_safe"]
+size = Vector3(0.64, 0.62, 0.56)
+
+[node name="MountedSafe3D" type="StaticBody3D"]
+collision_layer = 3
+collision_mask = 1
+script = ExtResource("1_safe")
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.31, 0)
+shape = SubResource("BoxShape3D_safe")
+
+[node name="VisualRoot" type="Node3D" parent="."]
+
+[node name="LootAnchor" type="Node3D" parent="."]

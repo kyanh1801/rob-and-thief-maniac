@@ -115,7 +115,62 @@ func try_hotwire(peer_id: int = 1) -> bool:
 
 
 func interact(player: Node) -> bool:
+	if is_sold or player == null or not (player is Node3D):
+		return false
+	if driver != null and is_instance_valid(driver):
+		return false
+
+	var peer_id: int = int(player.get("peer_id")) if "peer_id" in player else 1
+	if not can_player_steal(peer_id):
+		if player.has_method("notify_message"):
+			player.call("notify_message", "Cần Skill Trộm Xe Cấp 1")
+		return false
+
+	var is_live: bool = ("_is_live_input_interaction" in player) and bool(player.get("_is_live_input_interaction"))
+	if is_live and not is_hotwired and is_inside_tree() and get_tree() != null:
+		var mg: Node = get_tree().get_first_node_in_group("minigame_overlay_host")
+		if mg != null and _open_hotwire_minigame_on_host(mg, player, peer_id):
+			return true
+
 	return try_enter_car(player)
+
+
+func _open_hotwire_minigame_on_host(mg: Node, player: Node, peer_id: int) -> bool:
+	for fn_name: String in ["open_hotwire_minigame", "open_hotwire", "start_hotwire_minigame"]:
+		if mg.has_method(fn_name):
+			for md: Dictionary in mg.get_method_list():
+				if String(md.get("name", "")) == fn_name:
+					var args_meta: Array = md.get("args", []) as Array
+					if args_meta.size() >= 2:
+						var arg1: Dictionary = args_meta[1] as Dictionary
+						if int(arg1.get("type", 0)) == TYPE_INT or String(arg1.get("name", "")).contains("peer"):
+							mg.call(fn_name, self, peer_id)
+						else:
+							mg.call(fn_name, self, player)
+					elif args_meta.size() == 1:
+						mg.call(fn_name, self)
+					else:
+						mg.call(fn_name)
+					return true
+	return false
+
+
+func complete_hotwire_from_minigame(peer_id: int = 1) -> bool:
+	return complete_hotwire_and_enter(peer_id)
+
+
+func complete_hotwire_and_enter(player_or_peer: Variant = 1) -> bool:
+	var ply: Node3D = null
+	var pid: int = 1
+	if player_or_peer is Node3D and is_instance_valid(player_or_peer):
+		ply = player_or_peer as Node3D
+		pid = int(ply.get("peer_id")) if ("peer_id" in ply) else 1
+	else:
+		pid = int(player_or_peer)
+		ply = ModelLoaderHelper.find_player_by_peer_id(self, pid)
+	if ply == null:
+		return try_hotwire(pid)
+	return try_enter_car(ply)
 
 
 func try_enter_car(player: Node) -> bool:

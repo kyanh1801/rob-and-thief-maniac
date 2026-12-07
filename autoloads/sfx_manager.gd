@@ -348,6 +348,84 @@ func _synthesize_fallback_stream(sfx_id: String) -> AudioStreamWAV:
 		end_freq = 740.0
 		noise_mix = 0.50
 		gain = 0.35
+	elif sfx_id == "drawer_slide":
+		duration = 0.18
+		base_freq = 210.0
+		end_freq = 320.0
+		noise_mix = 0.55
+		gain = 0.36
+	elif sfx_id == "safe_dial_tick":
+		duration = 0.035
+		base_freq = 1420.0
+		end_freq = 1120.0
+		noise_mix = 0.10
+		gain = 0.32
+	elif sfx_id == "safe_unlock_clunk":
+		duration = 0.24
+		base_freq = 280.0
+		end_freq = 115.0
+		noise_mix = 0.26
+		gain = 0.52
+	elif sfx_id == "wire_spark":
+		duration = 0.14
+		base_freq = 1360.0
+		end_freq = 480.0
+		noise_mix = 0.68
+		gain = 0.44
+	elif sfx_id == "pos_beep" or sfx_id == "camera_beep":
+		duration = 0.08
+		base_freq = 1180.0 if sfx_id == "pos_beep" else 1560.0
+		end_freq = 1180.0 if sfx_id == "pos_beep" else 1480.0
+		noise_mix = 0.03
+		gain = 0.36
+	elif sfx_id == "pos_denied":
+		duration = 0.22
+		base_freq = 240.0
+		end_freq = 165.0
+		noise_mix = 0.12
+		gain = 0.44
+	elif sfx_id == "light_switch_click":
+		duration = 0.045
+		base_freq = 1320.0
+		end_freq = 760.0
+		noise_mix = 0.18
+		gain = 0.34
+	elif sfx_id == "breaker_thunk":
+		duration = 0.20
+		base_freq = 190.0
+		end_freq = 68.0
+		noise_mix = 0.34
+		gain = 0.54
+	elif sfx_id == "gas_hiss":
+		duration = 0.36
+		base_freq = 1600.0
+		end_freq = 920.0
+		noise_mix = 0.88
+		gain = 0.38
+	elif sfx_id == "cash_rain":
+		duration = 0.30
+		base_freq = 760.0
+		end_freq = 1280.0
+		noise_mix = 0.24
+		gain = 0.45
+	elif sfx_id == "summary_stamp":
+		duration = 0.19
+		base_freq = 175.0
+		end_freq = 56.0
+		noise_mix = 0.42
+		gain = 0.56
+	elif sfx_id == "blowtorch_loop":
+		duration = 0.28
+		base_freq = 440.0
+		end_freq = 390.0
+		noise_mix = 0.82
+		gain = 0.40
+	elif sfx_id == "electronics_dent":
+		duration = 0.17
+		base_freq = 540.0
+		end_freq = 190.0
+		noise_mix = 0.56
+		gain = 0.48
 	elif sfx_id.contains("glass") or sfx_id.contains("door") or sfx_id == "heavy_thud":
 		duration = 0.22
 		base_freq = 220.0

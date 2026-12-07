@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
 Vec3 = Tuple[float, float, float]
+Vec4 = Tuple[float, float, float, float]
 Mat4 = List[List[float]]
 
 GLB_MAGIC = 0x46546C67
@@ -427,6 +428,21 @@ MATERIAL_PALETTE: Dict[str, Dict[str, object]] = {
         "emissive": [1.00, 0.94, 0.78],
         "emissiveStrength": 2.5,
     },
+    "copper_metallic": {
+        "baseColor": [0.86, 0.48, 0.24, 1.0],
+        "metallic": 0.88,
+        "roughness": 0.25,
+    },
+    "cash_green": {
+        "baseColor": [0.24, 0.56, 0.28, 1.0],
+        "metallic": 0.0,
+        "roughness": 0.84,
+    },
+    "grass_vertex_white": {
+        "baseColor": [1.00, 1.00, 1.00, 1.0],
+        "metallic": 0.0,
+        "roughness": 0.88,
+    },
 }
 
 
@@ -441,6 +457,7 @@ class MeshBuilder:
         self.name = name
         # mat_name -> list of (p0, p1, p2) in CCW outward order
         self.tris_by_mat: Dict[str, List[Tuple[Vec3, Vec3, Vec3]]] = {}
+        self.tri_colors_by_mat: Dict[str, List[Tuple[Vec4, Vec4, Vec4]]] = {}
 
     def is_empty(self) -> bool:
         return not any(self.tris_by_mat.values())
@@ -452,15 +469,19 @@ class MeshBuilder:
         p2: Vec3,
         mat: str,
         xform: Optional[Mat4] = None,
+        colors: Optional[Tuple[Vec4, Vec4, Vec4]] = None,
     ) -> None:
         if mat not in MATERIAL_PALETTE:
             raise KeyError(f"Unknown material '{mat}'")
+        c_tri = colors
         if xform is not None:
             tp0 = mat4_apply(xform, p0)
             tp1 = mat4_apply(xform, p1)
             tp2 = mat4_apply(xform, p2)
             if mat4_det3(xform) < 0.0:
                 tp1, tp2 = tp2, tp1
+                if c_tri is not None:
+                    c_tri = (c_tri[0], c_tri[2], c_tri[1])
         else:
             tp0, tp1, tp2 = p0, p1, p2
 
@@ -468,6 +489,8 @@ class MeshBuilder:
         if n is None:
             return  # Skip zero-area degenerate triangles
         self.tris_by_mat.setdefault(mat, []).append((tp0, tp1, tp2))
+        if c_tri is not None:
+            self.tri_colors_by_mat.setdefault(mat, []).append(c_tri)
 
     def add_quad(
         self,
@@ -477,10 +500,15 @@ class MeshBuilder:
         p3: Vec3,
         mat: str,
         xform: Optional[Mat4] = None,
+        colors: Optional[Tuple[Vec4, Vec4, Vec4, Vec4]] = None,
     ) -> None:
         """Emit 2 triangles for CCW outward quad (p0 -> p1 -> p2 -> p3)."""
-        self.add_tri(p0, p1, p2, mat, xform)
-        self.add_tri(p0, p2, p3, mat, xform)
+        if colors is not None:
+            self.add_tri(p0, p1, p2, mat, xform, (colors[0], colors[1], colors[2]))
+            self.add_tri(p0, p2, p3, mat, xform, (colors[0], colors[2], colors[3]))
+        else:
+            self.add_tri(p0, p1, p2, mat, xform)
+            self.add_tri(p0, p2, p3, mat, xform)
 
     def merge(self, other: "MeshBuilder", xform: Optional[Mat4] = None) -> None:
         for mat, tris in other.tris_by_mat.items():
@@ -877,6 +905,46 @@ class GLTFSceneBuilder:
             )
             return acc_idx
 
+        def append_vec4_accessor(vecs4: List[Vec4], name: str) -> int:
+            assert len(vecs4) > 0
+            while len(bin_buffer) % 4 != 0:
+                bin_buffer.append(0)
+            byte_offset = len(bin_buffer)
+            mins = [float("inf")] * 4
+            maxs = [float("-inf")] * 4
+            for cr, cg, cb, ca in vecs4:
+                fc = (f32(cr), f32(cg), f32(cb), f32(ca))
+                for k in range(4):
+                    if fc[k] < mins[k]:
+                        mins[k] = fc[k]
+                    if fc[k] > maxs[k]:
+                        maxs[k] = fc[k]
+                bin_buffer.extend(struct.pack("<ffff", fc[0], fc[1], fc[2], fc[3]))
+            byte_length = len(bin_buffer) - byte_offset
+            bv_idx = len(buffer_views)
+            buffer_views.append(
+                {
+                    "buffer": 0,
+                    "byteOffset": byte_offset,
+                    "byteLength": byte_length,
+                    "target": TARGET_ARRAY_BUFFER,
+                }
+            )
+            acc_idx = len(accessors)
+            accessors.append(
+                {
+                    "name": name,
+                    "bufferView": bv_idx,
+                    "byteOffset": 0,
+                    "componentType": COMPONENT_FLOAT,
+                    "count": len(vecs4),
+                    "type": "VEC4",
+                    "min": mins,
+                    "max": maxs,
+                }
+            )
+            return acc_idx
+
         nodes_out: List[Dict[str, object]] = []
         for idx, nd in enumerate(self.nodes):
             nd_copy = dict(nd)
@@ -886,9 +954,12 @@ class GLTFSceneBuilder:
                 for mat_name, tris in mb.tris_by_mat.items():
                     if not tris:
                         continue
+                    tri_cols = mb.tri_colors_by_mat.get(mat_name)
+                    has_cols = tri_cols is not None and len(tri_cols) == len(tris)
                     positions: List[Vec3] = []
                     normals: List[Vec3] = []
-                    for p0, p1, p2 in tris:
+                    colors4: List[Vec4] = []
+                    for t_idx, (p0, p1, p2) in enumerate(tris):
                         q0 = (f32(p0[0]), f32(p0[1]), f32(p0[2]))
                         q1 = (f32(p1[0]), f32(p1[1]), f32(p1[2]))
                         q2 = (f32(p2[0]), f32(p2[1]), f32(p2[2]))
@@ -897,14 +968,19 @@ class GLTFSceneBuilder:
                             continue
                         positions.extend((q0, q1, q2))
                         normals.extend((n, n, n))
+                        if has_cols and tri_cols is not None:
+                            colors4.extend(tri_cols[t_idx])
                     if not positions:
                         continue
                     pos_acc = append_vec3_accessor(positions, f"{mb.name}_{mat_name}_POS")
                     nrm_acc = append_vec3_accessor(normals, f"{mb.name}_{mat_name}_NRM")
+                    attrs_dict: Dict[str, int] = {"POSITION": pos_acc, "NORMAL": nrm_acc}
+                    if colors4 and len(colors4) == len(positions):
+                        attrs_dict["COLOR_0"] = append_vec4_accessor(colors4, f"{mb.name}_{mat_name}_COL")
                     mat_idx = get_material_index(mat_name)
                     primitives.append(
                         {
-                            "attributes": {"POSITION": pos_acc, "NORMAL": nrm_acc},
+                            "attributes": attrs_dict,
                             "material": mat_idx,
                             "mode": 4,
                         }
@@ -2696,6 +2772,339 @@ def gen_prop_heist_plan_board(out_path: Path) -> int:
 
 
 # =============================================================================
+# 6C. Wave 5 Deep Simulation Articulated Props, Gadgets, Swaying Grass & Cash (12 Models)
+# =============================================================================
+
+def _build_hollow_drawer_tray(name: str, w: float, h: float, d: float) -> MeshBuilder:
+    """Hollow 5-sided open-top wooden drawer tray + chamfered walnut front & brass pull (+Z)."""
+    mb = MeshBuilder(name)
+    wall = 0.018
+    mb.add_box((w - 2 * wall, wall, d - 2 * wall), "wood_light", center=(0.0, -h * 0.5 + wall * 0.5, 0.0))
+    mb.add_box((wall, h - 0.01, d - 0.01), "wood_light", center=(-w * 0.5 + wall * 0.5, 0.0, 0.0))
+    mb.add_box((wall, h - 0.01, d - 0.01), "wood_light", center=(+w * 0.5 - wall * 0.5, 0.0, 0.0))
+    mb.add_box((w, h - 0.01, wall), "wood_light", center=(0.0, 0.0, -d * 0.5 + wall * 0.5))
+    # Chamfered walnut drawer face at +Z + shiny brass pull bar
+    face_xf = mat4_trs(pos=(0.0, 0.0, +d * 0.5), rot_deg=(90.0, 0.0, 0.0))
+    mb.add_tapered_box((w + 0.03, h + 0.02), (w + 0.01, h), 0.025, "wood_walnut", base_center=(0.0, 0.0, 0.0), xform=face_xf)
+    mb.add_box((0.11, 0.018, 0.024), "gold_shiny", center=(0.0, 0.0, +d * 0.5 + 0.032))
+    for sx in (-1, +1):
+        mb.add_box((0.016, 0.016, 0.020), "gold_shiny", center=(0.042 * sx, 0.0, +d * 0.5 + 0.024))
+    return mb
+
+
+def gen_prop_drawer_desk(out_path: Path) -> int:
+    """
+    props/drawer_desk.glb
+    Chamfered walnut desk (DeskBody) + separate hollow sliding children DrawerTop & DrawerBottom
+    positioned so translating +Z (+0.36..0.38m) slides each drawer cleanly forward!
+    """
+    scene = GLTFSceneBuilder("DrawerDesk")
+    body = MeshBuilder("DeskBodyMesh")
+    # 4 tapered walnut legs (base at Y=0) + chamfered desktop (Y=0.75m) + hollow right drawer bay (open at +Z)
+    for lx in (-0.62, +0.62):
+        for lz in (-0.30, +0.30):
+            body.add_tapered_box((0.055, 0.055), (0.072, 0.072), 0.71, "wood_walnut", base_center=(lx, 0.0, lz))
+    body.add_tapered_box((1.40, 0.74), (1.36, 0.70), 0.048, "wood_warm", base_center=(0.0, 0.712, 0.0))
+    body.add_box((0.76, 0.10, 0.03), "wood_walnut", center=(-0.22, 0.65, -0.29))  # Knee-bay modesty rail
+    # Hollow right-side cabinet shell (x = +0.16..+0.64, y = 0.24..0.71, open on +Z!)
+    body.add_box((0.025, 0.47, 0.62), "wood_walnut", center=(+0.16, 0.475, -0.01))
+    body.add_box((0.025, 0.47, 0.62), "wood_walnut", center=(+0.64, 0.475, -0.01))
+    body.add_box((0.50, 0.47, 0.025), "wood_walnut", center=(+0.40, 0.475, -0.31))
+    body.add_box((0.50, 0.025, 0.62), "wood_walnut", center=(+0.40, 0.25, -0.01))
+    d_idx = scene.add_node("DeskBody", mesh=body)
+
+    scene.add_node("DrawerTop", mesh=_build_hollow_drawer_tray("DrawerTopMesh", 0.42, 0.16, 0.56), parent=d_idx, translation=(+0.40, 0.58, +0.02))
+    scene.add_node("DrawerBottom", mesh=_build_hollow_drawer_tray("DrawerBottomMesh", 0.42, 0.18, 0.56), parent=d_idx, translation=(+0.40, 0.37, +0.02))
+    return scene.save(out_path)
+
+
+def gen_prop_kitchen_cabinet(out_path: Path) -> int:
+    """
+    props/kitchen_cabinet.glb
+    Countertop cabinet (CabinetBody) + hinged DoorLeft & DoorRight (+Z front, inner shelf).
+    """
+    scene = GLTFSceneBuilder("KitchenCabinet")
+    cab = MeshBuilder("CabinetBodyMesh")
+    # Hollow cabinet box (1.24m W x 0.90m H x 0.60m D, base at Y=0, open on +Z)
+    cab.add_box((1.20, 0.06, 0.56), "rubber_black", center=(0.0, 0.03, -0.01))  # Kickboard
+    cab.add_box((1.22, 0.03, 0.58), "wood_warm", center=(0.0, 0.075, 0.0))      # Bottom floor
+    cab.add_box((0.03, 0.78, 0.58), "wood_walnut", center=(-0.595, 0.465, 0.0))  # Left wall
+    cab.add_box((0.03, 0.78, 0.58), "wood_walnut", center=(+0.595, 0.465, 0.0))  # Right wall
+    cab.add_box((1.22, 0.78, 0.03), "wood_walnut", center=(0.0, 0.465, -0.275))  # Back wall
+    cab.add_box((1.16, 0.025, 0.52), "wood_light", center=(0.0, 0.46, -0.02))    # Inner middle shelf!
+    # Marble/granite overhanging countertop (y = 0.855..0.90)
+    cab.add_tapered_box((1.28, 0.64), (1.26, 0.62), 0.048, "marble_dark", base_center=(0.0, 0.852, +0.01))
+    c_idx = scene.add_node("CabinetBody", mesh=cab)
+
+    # Hinged left/right doors at outer edges (-0.58 and +0.58) facing +Z
+    for side, dname in ((-1, "DoorLeft"), (+1, "DoorRight")):
+        door = MeshBuilder(f"{dname}Mesh")
+        cx = -0.285 * side  # Extends from outer hinge (x=0) inward toward center seam!
+        door.add_box((0.56, 0.75, 0.032), "wood_warm", center=(cx, 0.0, 0.0))
+        door.add_box((0.44, 0.58, 0.018), "wood_light", center=(cx, 0.0, +0.016))
+        hx = -0.50 * side
+        door.add_cylinder(0.012, 0.012, 0.18, "steel_bright", segments=8, base_center=(hx, -0.06, +0.034))
+        scene.add_node(dname, mesh=door, parent=c_idx, translation=(0.58 * side, 0.465, +0.29))
+    return scene.save(out_path)
+
+
+def gen_prop_wall_safe(out_path: Path) -> int:
+    """
+    props/wall_safe.glb
+    Heavy beveled dark-steel safe (SafeHousing w/ recessed hollow chamber) + hinged SafeDoor
+    + rotatable DialWheel child node with brass ring!
+    """
+    scene = GLTFSceneBuilder("WallSafe")
+    housing = MeshBuilder("SafeHousingMesh")
+    # Hollow armored steel vault (0.64m W x 0.64m H x 0.48m D, base at Y=0, open on +Z)
+    housing.add_tapered_box((0.66, 0.50), (0.62, 0.46), 0.06, "gunmetal", base_center=(0.0, 0.0, 0.0))
+    housing.add_box((0.62, 0.06, 0.46), "gunmetal", center=(0.0, 0.61, 0.0))
+    housing.add_box((0.065, 0.52, 0.46), "gunmetal", center=(-0.2775, 0.32, 0.0))
+    housing.add_box((0.065, 0.52, 0.46), "gunmetal", center=(+0.2775, 0.32, 0.0))
+    housing.add_box((0.50, 0.52, 0.06), "safe_steel", center=(0.0, 0.32, -0.20))
+    # Velvet crimson floor & middle divider shelf inside recessed chamber
+    housing.add_box((0.48, 0.018, 0.36), "cloth_crimson", center=(0.0, 0.068, -0.01))
+    housing.add_box((0.48, 0.020, 0.32), "safe_steel", center=(0.0, 0.31, -0.03))
+    h_idx = scene.add_node("SafeHousing", mesh=housing)
+
+    # Hinged SafeDoor at right outer hinge (+0.25, 0.32, +0.22)
+    door = MeshBuilder("SafeDoorMesh")
+    door.add_box((0.50, 0.50, 0.048), "safe_steel", center=(-0.25, 0.0, 0.0))
+    door.add_box((0.44, 0.44, 0.020), "gunmetal", center=(-0.25, 0.0, +0.026))
+    for hy in (-0.16, +0.16):
+        door.add_cylinder(0.022, 0.022, 0.08, "steel_bright", segments=8, base_center=(0.0, hy - 0.04, +0.015))
+    # 3 heavy chrome locking bolts on left edge + L-lever handle
+    for by in (-0.14, 0.0, +0.14):
+        bolt_xf = mat4_trs(pos=(-0.50, by, -0.005), rot_deg=(0.0, 0.0, 90.0))
+        door.add_cylinder(0.018, 0.018, 0.045, "steel_bright", segments=8, base_center=(0.0, 0.0, 0.0), xform=bolt_xf)
+    door.add_box((0.026, 0.13, 0.035), "gold_shiny", center=(-0.40, -0.04, +0.048))
+    sd_idx = scene.add_node("SafeDoor", mesh=door, parent=h_idx, translation=(+0.25, 0.32, +0.22))
+
+    # Rotatable DialWheel centered at (-0.23, 0.02, +0.042) relative to SafeDoor (rotates around Z!)
+    dial = MeshBuilder("DialWheelMesh")
+    d_xf = mat4_rot_x(math.radians(90.0))
+    dial.add_cylinder(0.088, 0.082, 0.018, "gold_shiny", segments=16, base_center=(0.0, 0.0, 0.0), xform=d_xf)
+    dial.add_cylinder(0.064, 0.056, 0.034, "gunmetal", segments=14, base_center=(0.0, 0.012, 0.0), xform=d_xf)
+    dial.add_cylinder(0.032, 0.028, 0.048, "steel_bright", segments=10, base_center=(0.0, 0.020, 0.0), xform=d_xf)
+    dial.add_box((0.010, 0.036, 0.016), "emissive_amber", center=(0.0, +0.056, +0.028))  # Zero index tick!
+    scene.add_node("DialWheel", mesh=dial, parent=sd_idx, translation=(-0.23, 0.02, +0.040))
+    return scene.save(out_path)
+
+
+def gen_prop_light_switch(out_path: Path) -> int:
+    """props/light_switch.glb: Beveled faceplate (SwitchPlate) + RockerToggle + subtle indicator pip."""
+    scene = GLTFSceneBuilder("LightSwitch")
+    plate = MeshBuilder("SwitchPlateMesh")
+    p_xf = mat4_rot_x(math.radians(90.0))
+    plate.add_tapered_box((0.125, 0.190), (0.108, 0.172), 0.020, "appliance_white", base_center=(0.0, 0.0, 0.0), xform=p_xf)
+    for sy in (-0.068, +0.068):
+        plate.add_uv_sphere(0.006, "gold_shiny", center=(0.0, sy, +0.020), segments=6, rings_count=4)
+    plate.add_uv_sphere(0.007, "emissive_green", center=(0.0, +0.048, +0.021), segments=6, rings_count=4)
+    p_idx = scene.add_node("SwitchPlate", mesh=plate)
+
+    rocker = MeshBuilder("RockerToggleMesh")
+    rocker.add_box((0.042, 0.072, 0.022), "paper_white", center=(0.0, 0.0, +0.008))
+    scene.add_node("RockerToggle", mesh=rocker, parent=p_idx, translation=(0.0, -0.005, +0.018), rotation_deg=(-12.0, 0.0, 0.0))
+    return scene.save(out_path)
+
+
+def gen_prop_breaker_box(out_path: Path) -> int:
+    """props/breaker_box.glb: Industrial steel electrical box (BoxBody) + separate BreakerHandle lever."""
+    scene = GLTFSceneBuilder("BreakerBox")
+    box = MeshBuilder("BoxBodyMesh")
+    box.add_box((0.46, 0.62, 0.16), "safe_steel", center=(0.0, 0.0, +0.08))
+    box.add_box((0.42, 0.56, 0.025), "gunmetal", center=(-0.01, 0.0, +0.165))
+    # Conduit pipes top/bottom + yellow/black hazard warning plaque + power LED
+    box.add_cylinder(0.028, 0.028, 0.16, "steel_bright", segments=8, base_center=(-0.10, +0.31, +0.07))
+    box.add_cylinder(0.028, 0.028, 0.14, "steel_bright", segments=8, base_center=(+0.08, -0.45, +0.07))
+    box.add_box((0.24, 0.14, 0.012), "ziptie_yellow", center=(-0.03, +0.08, +0.180))
+    box.add_box((0.20, 0.028, 0.014), "rubber_black", center=(-0.03, +0.11, +0.182))
+    box.add_box((0.20, 0.028, 0.014), "rubber_black", center=(-0.03, +0.05, +0.182))
+    box.add_uv_sphere(0.018, "emissive_red", center=(-0.14, +0.22, +0.182), segments=8, rings_count=5)
+    b_idx = scene.add_node("BoxBody", mesh=box)
+
+    handle = MeshBuilder("BreakerHandleMesh")
+    handle.add_box((0.036, 0.048, 0.048), "gunmetal", center=(0.0, 0.0, 0.0))
+    handle.add_cylinder(0.012, 0.012, 0.16, "steel_bright", segments=8, base_center=(+0.022, 0.0, 0.0))
+    handle.add_box((0.065, 0.042, 0.042), "cloth_crimson", center=(+0.022, 0.165, 0.0))
+    scene.add_node("BreakerHandle", mesh=handle, parent=b_idx, translation=(+0.235, +0.04, +0.10))
+    return scene.save(out_path)
+
+
+def gen_prop_alarm_keypad(out_path: Path) -> int:
+    """props/alarm_keypad.glb: Sleek security panel (KeypadCase) + 12 beveled key buttons + LED status strip."""
+    scene = GLTFSceneBuilder("AlarmKeypad")
+    case = MeshBuilder("KeypadCaseMesh")
+    c_xf = mat4_rot_x(math.radians(90.0))
+    case.add_tapered_box((0.26, 0.35), (0.23, 0.32), 0.048, "gunmetal", base_center=(0.0, 0.0, 0.0), xform=c_xf)
+    case.add_box((0.18, 0.065, 0.010), "glass_dark", center=(0.0, +0.085, +0.048))  # OLED readout window
+    case.add_box((0.18, 0.018, 0.012), "emissive_red", center=(0.0, +0.135, +0.049))  # Armed LED status strip
+    # 12 individual beveled key buttons (3 cols x 4 rows)
+    for r_i, ky in enumerate((+0.020, -0.025, -0.070, -0.115)):
+        for c_i, kx in enumerate((-0.055, 0.0, +0.055)):
+            kmat = "appliance_white"
+            if r_i == 3 and c_i == 0:
+                kmat = "cloth_crimson"
+            elif r_i == 3 and c_i == 2:
+                kmat = "emissive_green"
+            case.add_tapered_box(
+                (0.038, 0.032),
+                (0.030, 0.025),
+                0.014,
+                kmat,
+                base_center=(kx, +0.046, -ky),
+                xform=c_xf,
+            )
+    scene.add_node("KeypadCase", mesh=case)
+    return scene.save(out_path)
+
+
+def gen_prop_ac_outdoor_unit(out_path: Path) -> int:
+    """props/ac_outdoor_unit.glb: Backyard HVAC condenser (ACBody) + centered rotatable FanBlades!"""
+    scene = GLTFSceneBuilder("ACOutdoorUnit")
+    body = MeshBuilder("ACBodyMesh")
+    for fx in (-0.38, +0.38):
+        for fz in (-0.16, +0.16):
+            body.add_box((0.10, 0.05, 0.10), "rubber_black", center=(fx, 0.025, fz))
+    body.add_box((0.92, 0.66, 0.40), "appliance_white", center=(0.0, 0.38, 0.0))
+    body.add_box((0.94, 0.035, 0.42), "safe_steel", center=(0.0, 0.715, 0.0))
+    # Louvered side vents + copper refrigerant pipe stubs (+X side)
+    for ly in (0.18, 0.30, 0.42, 0.54):
+        body.add_box((0.02, 0.04, 0.30), "gunmetal", center=(-0.465, ly, 0.0))
+    body.add_box((0.08, 0.18, 0.14), "gunmetal", center=(+0.48, 0.24, -0.04))
+    pipe_xf = mat4_trs(pos=(+0.48, 0.34, -0.04), rot_deg=(0.0, 0.0, -45.0))
+    body.add_cylinder(0.022, 0.022, 0.20, "copper_metallic", segments=8, base_center=(0.0, 0.0, 0.0), xform=pipe_xf)
+    body.add_cylinder(0.016, 0.016, 0.16, "gold_shiny", segments=8, base_center=(0.0, 0.0, +0.05), xform=pipe_xf)
+    # Circular fan shroud ring on front (+Z) + dark fan well
+    shroud_xf = mat4_trs(pos=(-0.12, 0.38, +0.195), rot_deg=(90.0, 0.0, 0.0))
+    body.add_cylinder(0.24, 0.24, 0.015, "rubber_black", segments=14, base_center=(0.0, 0.0, 0.0), xform=shroud_xf)
+    body.add_torus(0.245, 0.020, "gunmetal", center=(0.0, 0.015, 0.0), major_segs=14, minor_segs=6, xform=shroud_xf)
+    ac_idx = scene.add_node("ACBody", mesh=body)
+
+    # Centered FanBlades child node at (-0.12, 0.38, +0.208) so rotating Z spins cleanly!
+    fan = MeshBuilder("FanBladesMesh")
+    hub_xf = mat4_rot_x(math.radians(90.0))
+    fan.add_cylinder(0.048, 0.042, 0.032, "steel_bright", segments=10, base_center=(0.0, 0.0, 0.0), xform=hub_xf)
+    for ang_deg in (0.0, 90.0, 180.0, 270.0):
+        bl_xf = mat4_trs(pos=(0.0, 0.0, +0.014), rot_deg=(0.0, 22.0, ang_deg))
+        fan.add_tapered_box((0.055, 0.010), (0.095, 0.008), 0.19, "gunmetal", base_center=(0.0, 0.035, 0.0), xform=bl_xf)
+    scene.add_node("FanBlades", mesh=fan, parent=ac_idx, translation=(-0.12, 0.38, +0.208))
+    return scene.save(out_path)
+
+
+def gen_tool_ac_sleep_gas(out_path: Path) -> int:
+    """tools/ac_sleep_gas.glb: Pressurized cyan-striped tactical gas canister + brass valve & gauge."""
+    scene = GLTFSceneBuilder("ToolACSleepGas")
+    tank = MeshBuilder("CanisterBodyMesh")
+    tank.add_pill_capsule(0.068, 0.16, "safe_steel", segments=12, cap_rings=3, base_center=(0.0, -0.15, 0.0))
+    tank.add_cylinder(0.070, 0.070, 0.045, "emissive_cyan", segments=12, base_center=(0.0, -0.03, 0.0))
+    tank.add_cylinder(0.070, 0.070, 0.025, "ziptie_yellow", segments=12, base_center=(0.0, +0.03, 0.0))
+    c_idx = scene.add_node("CanisterBody", mesh=tank)
+
+    valve = MeshBuilder("ValveGaugeMesh")
+    valve.add_cylinder(0.024, 0.020, 0.045, "gold_shiny", segments=8, base_center=(0.0, +0.135, 0.0))
+    valve.add_torus(0.038, 0.008, "cloth_crimson", center=(0.0, +0.185, 0.0), major_segs=10, minor_segs=5)
+    g_xf = mat4_trs(pos=(0.0, +0.155, -0.032), rot_deg=(-90.0, 0.0, 0.0))
+    valve.add_cylinder(0.024, 0.024, 0.016, "gold_shiny", segments=10, base_center=(0.0, 0.0, 0.0), xform=g_xf)
+    valve.add_cylinder(0.019, 0.019, 0.005, "paper_white", segments=10, base_center=(0.0, 0.015, 0.0), xform=g_xf)
+    scene.add_node("ValveGauge", mesh=valve, parent=c_idx)
+    return scene.save(out_path)
+
+
+def gen_tool_stethoscope(out_path: Path) -> int:
+    """tools/stethoscope.glb: Chrome acoustic safe-cracking stethoscope (chestpiece + tubing + earpieces)."""
+    scene = GLTFSceneBuilder("ToolStethoscope")
+    bell = MeshBuilder("ChestpieceMesh")
+    bell.add_cylinder(0.042, 0.034, 0.016, "steel_bright", segments=12, base_center=(0.0, -0.018, -0.095))
+    bell.add_cylinder(0.022, 0.014, 0.018, "gold_shiny", segments=10, base_center=(0.0, -0.002, -0.095))
+    c_idx = scene.add_node("Chestpiece", mesh=bell)
+
+    tube = MeshBuilder("TubingEarpiecesMesh")
+    tube.add_torus(0.088, 0.010, "rubber_black", center=(0.0, 0.0, 0.0), major_segs=14, minor_segs=6)
+    for sx in (-1, +1):
+        ear_xf = mat4_trs(pos=(0.055 * sx, +0.005, +0.078), rot_deg=(0.0, -25.0 * sx, -90.0 * sx))
+        tube.add_cylinder(0.007, 0.006, 0.075, "steel_bright", segments=6, base_center=(0.0, 0.0, 0.0), xform=ear_xf)
+        tube.add_uv_sphere(0.012, "appliance_white", center=(0.0, 0.080, 0.0), segments=6, rings_count=4, xform=ear_xf)
+    scene.add_node("TubingEarpieces", mesh=tube, parent=c_idx)
+    return scene.save(out_path)
+
+
+def gen_tool_blowtorch(out_path: Path) -> int:
+    """tools/blowtorch.glb: Compact blue/brass butane blowtorch with copper nozzle."""
+    scene = GLTFSceneBuilder("ToolBlowtorch")
+    tank = MeshBuilder("TorchTankMesh")
+    tank.add_cylinder(0.048, 0.048, 0.16, "card_vip_blue", segments=12, base_center=(0.0, -0.12, 0.0))
+    tank.add_cylinder(0.048, 0.026, 0.035, "steel_bright", segments=12, base_center=(0.0, +0.04, 0.0))
+    tank.add_box((0.042, 0.055, 0.058), "rubber_black", center=(0.0, +0.095, +0.01))
+    tank.add_box((0.018, 0.032, 0.022), "cloth_crimson", center=(0.0, +0.085, +0.044))  # Igniter trigger
+    t_idx = scene.add_node("TorchTank", mesh=tank)
+
+    noz = MeshBuilder("BrassNozzleMesh")
+    n_xf = mat4_trs(pos=(0.0, +0.112, -0.015), rot_deg=(-72.0, 0.0, 0.0))
+    noz.add_cylinder(0.018, 0.016, 0.055, "gold_shiny", segments=8, base_center=(0.0, 0.0, 0.0), xform=n_xf)
+    noz.add_cylinder(0.015, 0.012, 0.075, "copper_metallic", segments=8, base_center=(0.0, 0.055, 0.0), xform=n_xf)
+    noz.add_cylinder(0.009, 0.004, 0.028, "emissive_cyan", segments=8, base_center=(0.0, 0.130, 0.0), xform=n_xf)
+    scene.add_node("BrassNozzle", mesh=noz, parent=t_idx)
+    return scene.save(out_path)
+
+
+def gen_prop_grass_tuft(out_path: Path) -> int:
+    """
+    props/grass_tuft.glb
+    Clump of 6 tapered faceted low-poly grass blades rooted strictly at Y=0.0 (height ~0.32m),
+    vertex-colored (COLOR_0) from dark moss at Y=0.0 to vibrant sunlit emerald at tips!
+    Single mesh primitive so MultiMeshInstance3D + wind_grass.gdshader renders 100s in 1 draw call.
+    """
+    scene = GLTFSceneBuilder("GrassTuftScene")
+    mb = MeshBuilder("GrassTuftMesh")
+
+    c_root: Vec4 = (0.11, 0.27, 0.09, 1.0)
+    c_mid: Vec4 = (0.20, 0.50, 0.16, 1.0)
+    c_tip: Vec4 = (0.38, 0.78, 0.26, 1.0)
+
+    blade_defs = [
+        (0.0, 0.33, 0.075, (0.0, 0.0)),
+        (60.0, 0.29, 0.095, (0.045, -0.02)),
+        (120.0, 0.34, 0.085, (-0.03, -0.045)),
+        (180.0, 0.27, 0.105, (-0.05, 0.025)),
+        (240.0, 0.31, 0.090, (0.02, 0.05)),
+        (300.0, 0.26, 0.100, (0.04, 0.035)),
+    ]
+    for yaw_deg, h, bend_z, (ox, oz) in blade_defs:
+        xf = mat4_trs(pos=(ox, 0.0, oz), rot_deg=(0.0, yaw_deg, 0.0))
+        w0 = 0.026
+        w1 = 0.017
+        ym = h * 0.52
+        zm = bend_z * 0.42
+        # Lower blade segment (Y=0 -> ym) + Upper tapered tip triangle (ym -> h)
+        p_bl = (-w0, 0.0, 0.0)
+        p_br = (+w0, 0.0, 0.0)
+        p_ml = (-w1, ym, zm)
+        p_mr = (+w1, ym, zm)
+        p_tp = (0.0, h, bend_z)
+        mb.add_quad(p_bl, p_br, p_mr, p_ml, "grass_vertex_white", xform=xf, colors=(c_root, c_root, c_mid, c_mid))
+        mb.add_tri(p_ml, p_mr, p_tp, "grass_vertex_white", xform=xf, colors=(c_mid, c_mid, c_tip))
+
+    scene.add_node("GrassTuft", mesh=mb)
+    return scene.save(out_path)
+
+
+def gen_loot_cash_bundle(out_path: Path) -> int:
+    """loot/cash_bundle.glb: Crisp stack of green $100 bills with paper currency strap."""
+    scene = GLTFSceneBuilder("LootCashBundle")
+    bills = MeshBuilder("BillStackMesh")
+    bills.add_tapered_box((0.18, 0.09), (0.175, 0.086), 0.042, "cash_green", base_center=(0.0, -0.021, 0.0))
+    bills.add_box((0.162, 0.004, 0.074), "foliage_bright", center=(0.0, +0.0215, 0.0))
+    b_idx = scene.add_node("BillStack", mesh=bills)
+
+    strap = MeshBuilder("CurrencyStrapMesh")
+    strap.add_box((0.044, 0.046, 0.094), "paper_white", center=(0.0, 0.0, 0.0))
+    strap.add_box((0.036, 0.003, 0.050), "gold_shiny", center=(0.0, +0.0235, 0.0))
+    scene.add_node("CurrencyStrap", mesh=strap, parent=b_idx)
+    return scene.save(out_path)
+
+
+# =============================================================================
 # 7. Asset Manifest (54 Models), Strict glTF 2.0 Binary Validator (--verify) & CLI
 # =============================================================================
 
@@ -2755,14 +3164,17 @@ ASSET_MANIFEST: List[Tuple[str, object, List[str]]] = [
     ("weapons/npc_taser.glb", gen_weapon_npc_taser, ["TaserBody", "TaserProngs"]),
     ("weapons/npc_flashlight.glb", gen_weapon_npc_flashlight, ["FlashlightBody", "FlashlightLens"]),
     ("weapons/npc_swat_rifle.glb", gen_weapon_npc_swat_rifle, ["SwatRifleBody", "SwatOptic"]),
-    # Tools (6)
+    # Tools (9)
     ("tools/lockpick.glb", gen_tool_lockpick, ["LockpickSet"]),
     ("tools/ziptie.glb", gen_tool_ziptie, ["ZiptieMesh"]),
     ("tools/glass_cutter.glb", gen_tool_glass_cutter, ["GlassCutterMesh"]),
     ("tools/medkit.glb", gen_tool_medkit, ["MedkitBox", "CrossEmblem"]),
     ("tools/walkie_talkie.glb", gen_tool_walkie_talkie, ["RadioBody", "Antenna", "Screen"]),
     ("tools/hacker_deck.glb", gen_tool_hacker_deck, ["DeckBase", "DeckScreen", "AntennaLeft", "AntennaRight"]),
-    # Loot (9)
+    ("tools/ac_sleep_gas.glb", gen_tool_ac_sleep_gas, ["CanisterBody", "ValveGauge"]),
+    ("tools/stethoscope.glb", gen_tool_stethoscope, ["Chestpiece", "TubingEarpieces"]),
+    ("tools/blowtorch.glb", gen_tool_blowtorch, ["TorchTank", "BrassNozzle"]),
+    # Loot (10)
     ("loot/gold_ring.glb", gen_loot_gold_ring, ["GoldBand", "DiamondGem"]),
     ("loot/gold_watch.glb", gen_loot_gold_watch, ["WatchStrap", "WatchCase"]),
     ("loot/bank_card.glb", gen_loot_bank_card, ["CardBody", "GoldChip"]),
@@ -2772,7 +3184,8 @@ ASSET_MANIFEST: List[Tuple[str, object, List[str]]] = [
     ("loot/microwave.glb", gen_loot_microwave, ["MicrowaveBody", "DoorGlass", "ControlPanel"]),
     ("loot/heavy_safe.glb", gen_loot_heavy_safe, ["SafeBody", "SafeDoor", "SpinWheel"]),
     ("loot/gold_statue.glb", gen_loot_gold_statue, ["Pedestal", "GoldIdol"]),
-    # Props & Vehicles (19)
+    ("loot/cash_bundle.glb", gen_loot_cash_bundle, ["BillStack", "CurrencyStrap"]),
+    # Props & Vehicles (27)
     (
         "props/team_van.glb",
         gen_prop_team_van,
@@ -2806,6 +3219,14 @@ ASSET_MANIFEST: List[Tuple[str, object, List[str]]] = [
     ("props/shop_computer_desk.glb", gen_prop_shop_computer_desk, ["StationDesk", "CRTMonitor", "KeyboardMouse", "PCChassis"]),
     ("props/skill_locker_rack.glb", gen_prop_skill_locker_rack, ["RackFrame", "Pegboard", "GearShelf"]),
     ("props/heist_plan_board.glb", gen_prop_heist_plan_board, ["BoardEasel", "CorkBoard", "PinnedMaps"]),
+    ("props/drawer_desk.glb", gen_prop_drawer_desk, ["DeskBody", "DrawerTop", "DrawerBottom"]),
+    ("props/kitchen_cabinet.glb", gen_prop_kitchen_cabinet, ["CabinetBody", "DoorLeft", "DoorRight"]),
+    ("props/wall_safe.glb", gen_prop_wall_safe, ["SafeHousing", "SafeDoor", "DialWheel"]),
+    ("props/light_switch.glb", gen_prop_light_switch, ["SwitchPlate", "RockerToggle"]),
+    ("props/breaker_box.glb", gen_prop_breaker_box, ["BoxBody", "BreakerHandle"]),
+    ("props/alarm_keypad.glb", gen_prop_alarm_keypad, ["KeypadCase"]),
+    ("props/ac_outdoor_unit.glb", gen_prop_ac_outdoor_unit, ["ACBody", "FanBlades"]),
+    ("props/grass_tuft.glb", gen_prop_grass_tuft, ["GrassTuft"]),
 ]
 
 
@@ -2945,6 +3366,12 @@ def verify_glb_file(glb_path: Path, expected_nodes: Sequence[str]) -> Tuple[int,
                 # Flat shading check: all 3 vertices of triangle share identical face normal
                 if nrm_list[t] != nrm_list[t + 1] or nrm_list[t] != nrm_list[t + 2]:
                     raise ValueError(f"{glb_path.name}: non-flat triangle normals at tri {t // 3}")
+            if "COLOR_0" in attrs:
+                c_acc = accessors[attrs["COLOR_0"]]
+                if c_acc["type"] != "VEC4" or c_acc["componentType"] != COMPONENT_FLOAT or int(c_acc["count"]) != len(pos_list):
+                    raise ValueError(f"{glb_path.name}: invalid COLOR_0 accessor")
+            elif glb_path.name == "grass_tuft.glb":
+                raise ValueError("grass_tuft.glb missing required COLOR_0 vertex color gradient")
             total_tris += len(pos_list) // 3
 
     if total_tris == 0:

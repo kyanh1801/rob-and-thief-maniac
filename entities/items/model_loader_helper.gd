@@ -212,6 +212,42 @@ const DEFAULT_ITEM_CATALOG: Dictionary = {
 		"color": Color(0.14, 0.82, 0.45),
 		"size": Vector3(0.32, 0.08, 0.24),
 	},
+	"ac_sleep_gas": {
+		"display_name_vi": "Bình Khí Mê Điều Hòa",
+		"base_value": 0,
+		"is_stolen_loot": false,
+		"is_heavy": false,
+		"utility_type": "",
+		"special_clue_id": "",
+		"is_weapon": false,
+		"glb_paths": ["res://assets/models/tools/ac_sleep_gas.glb"],
+		"color": Color(0.20, 0.86, 0.92),
+		"size": Vector3(0.18, 0.32, 0.18),
+	},
+	"stethoscope": {
+		"display_name_vi": "Ống Nghe Phá Két (dB)",
+		"base_value": 0,
+		"is_stolen_loot": false,
+		"is_heavy": false,
+		"utility_type": "stethoscope",
+		"special_clue_id": "",
+		"is_weapon": false,
+		"glb_paths": ["res://assets/models/tools/stethoscope.glb"],
+		"color": Color(0.82, 0.86, 0.90),
+		"size": Vector3(0.20, 0.08, 0.24),
+	},
+	"blowtorch": {
+		"display_name_vi": "Đèn Khò Cắt Két (Ồn)",
+		"base_value": 0,
+		"is_stolen_loot": false,
+		"is_heavy": false,
+		"utility_type": "",
+		"special_clue_id": "",
+		"is_weapon": false,
+		"glb_paths": ["res://assets/models/tools/blowtorch.glb"],
+		"color": Color(0.22, 0.56, 0.92),
+		"size": Vector3(0.16, 0.28, 0.22),
+	},
 	"ammo_pistol": {
 		"display_name_vi": "Băng đạn súng lục",
 		"base_value": 0,
@@ -273,11 +309,29 @@ const DEFAULT_ITEM_CATALOG: Dictionary = {
 		"color": Color(1.0, 0.78, 0.20),
 		"size": Vector3(0.20, 0.10, 0.20),
 	},
+	"debit_card": {
+		"display_name_vi": "Thẻ Ghi Nợ Nội Địa",
+		"base_value": 85,
+		"card_min_balance": 110,
+		"card_max_balance": 260,
+		"is_stolen_loot": true,
+		"is_heavy": false,
+		"is_fragile": false,
+		"utility_type": "",
+		"special_clue_id": "",
+		"is_weapon": false,
+		"glb_paths": ["res://assets/models/loot/bank_card.glb"],
+		"color": Color(0.26, 0.72, 0.54),
+		"size": Vector3(0.18, 0.04, 0.12),
+	},
 	"bank_card": {
 		"display_name_vi": "Thẻ ngân hàng",
 		"base_value": 130,
+		"card_min_balance": 180,
+		"card_max_balance": 420,
 		"is_stolen_loot": true,
 		"is_heavy": false,
+		"is_fragile": false,
 		"utility_type": "",
 		"special_clue_id": "",
 		"is_weapon": false,
@@ -285,17 +339,61 @@ const DEFAULT_ITEM_CATALOG: Dictionary = {
 		"color": Color(0.20, 0.56, 0.95),
 		"size": Vector3(0.18, 0.04, 0.12),
 	},
+	"gold_card": {
+		"display_name_vi": "Thẻ Tín Dụng Hạng Vàng",
+		"base_value": 210,
+		"card_min_balance": 320,
+		"card_max_balance": 720,
+		"is_stolen_loot": true,
+		"is_heavy": false,
+		"is_fragile": false,
+		"utility_type": "",
+		"special_clue_id": "",
+		"is_weapon": false,
+		"glb_paths": ["res://assets/models/loot/bank_card.glb"],
+		"color": Color(0.96, 0.78, 0.20),
+		"size": Vector3(0.18, 0.04, 0.12),
+	},
+	"black_card": {
+		"display_name_vi": "Thẻ Đen Quyền Lực",
+		"base_value": 380,
+		"card_min_balance": 600,
+		"card_max_balance": 1350,
+		"is_stolen_loot": true,
+		"is_heavy": false,
+		"is_fragile": false,
+		"utility_type": "",
+		"special_clue_id": "",
+		"is_weapon": false,
+		"glb_paths": ["res://assets/models/loot/bank_card.glb"],
+		"color": Color(0.14, 0.15, 0.18),
+		"size": Vector3(0.18, 0.04, 0.12),
+	},
 	"crypto_wallet": {
 		"display_name_vi": "Ví lạnh Crypto",
 		"base_value": 320,
 		"is_stolen_loot": true,
 		"is_heavy": false,
+		"is_fragile": true,
 		"utility_type": "",
 		"special_clue_id": "",
 		"is_weapon": false,
 		"glb_paths": ["res://assets/models/loot/crypto_wallet.glb"],
 		"color": Color(0.18, 0.92, 0.65),
 		"size": Vector3(0.20, 0.06, 0.14),
+	},
+	"cash_bundle": {
+		"display_name_vi": "Cọc Tiền Đô La",
+		"base_value": 115,
+		"is_stolen_loot": true,
+		"is_heavy": false,
+		"is_fragile": false,
+		"utility_type": "",
+		"special_clue_id": "",
+		"is_weapon": false,
+		"glb_paths": ["res://assets/models/loot/cash_bundle.glb"],
+		"color": Color(0.26, 0.72, 0.34),
+		"size": Vector3(0.20, 0.09, 0.12),
 	},
 	"secret_dossier_1": {
 		"display_name_vi": "Hồ sơ mật #1",
@@ -339,6 +437,7 @@ const DEFAULT_ITEM_CATALOG: Dictionary = {
 		"base_value": 220,
 		"is_stolen_loot": true,
 		"is_heavy": true,
+		"is_fragile": true,
 		"utility_type": "",
 		"special_clue_id": "",
 		"is_weapon": false,
@@ -351,6 +450,7 @@ const DEFAULT_ITEM_CATALOG: Dictionary = {
 		"base_value": 160,
 		"is_stolen_loot": true,
 		"is_heavy": true,
+		"is_fragile": true,
 		"utility_type": "",
 		"special_clue_id": "",
 		"is_weapon": false,
@@ -617,6 +717,12 @@ static func resolve_item_metadata(context: Node, item_id: String) -> Dictionary:
 				if not paths.has(mp):
 					paths.push_front(mp)
 				fallback["glb_paths"] = paths
+			if "is_fragile" in obj:
+				fallback["is_fragile"] = bool(obj.get("is_fragile"))
+			if "card_min_balance" in obj:
+				fallback["card_min_balance"] = int(obj.get("card_min_balance"))
+			if "card_max_balance" in obj:
+				fallback["card_max_balance"] = int(obj.get("card_max_balance"))
 			if "weight_class" in obj:
 				var wc: int = int(obj.get("weight_class"))
 				if wc == 3:
@@ -730,6 +836,10 @@ static func add_utility_item(context: Node, peer_id: int, utility_type: String, 
 		if store.has_method("grant_glass_cutter"):
 			store.call("grant_glass_cutter", peer_id)
 			return true
+	elif utility_type == "stethoscope":
+		if store.has_method("set_has_stethoscope"):
+			store.call("set_has_stethoscope", peer_id, true)
+			return true
 	return false
 
 
@@ -760,6 +870,42 @@ static func has_glass_cutter(context: Node, peer_id: int) -> bool:
 	if store.has_method("get_has_glass_cutter"):
 		return bool(store.call("get_has_glass_cutter", peer_id))
 	return false
+
+
+static func has_stethoscope(context: Node, peer_id: int) -> bool:
+	var store: Node = get_autoload(context, "PlayerProfileStore")
+	if store == null:
+		return false
+	if store.has_method("get_has_stethoscope"):
+		return bool(store.call("get_has_stethoscope", peer_id))
+	if store.has_method("has_stethoscope"):
+		return bool(store.call("has_stethoscope", peer_id))
+	if store.has_method("get_profile"):
+		var prof: Variant = store.call("get_profile", peer_id)
+		if prof is Dictionary and (prof as Dictionary).has("has_stethoscope"):
+			return bool((prof as Dictionary)["has_stethoscope"])
+	return false
+
+
+static func is_bank_card_item(context: Node, item_id: String) -> bool:
+	if item_id.is_empty():
+		return false
+	var reg: Node = get_autoload(context, "GameRegistry")
+	if reg != null and reg.has_method("is_bank_card_item"):
+		return bool(reg.call("is_bank_card_item", item_id))
+	return item_id in ["debit_card", "bank_card", "gold_card", "black_card"]
+
+
+static func record_heist_stat(context: Node, stat_key: String, delta_amount: float = 1.0) -> void:
+	var session: Node = get_autoload(context, "GameSession")
+	if session != null and session.has_method("record_heist_stat"):
+		session.call("record_heist_stat", stat_key, delta_amount)
+
+
+static func record_item_condition_sample(context: Node, cond_pct: float) -> void:
+	var session: Node = get_autoload(context, "GameSession")
+	if session != null and session.has_method("record_item_condition_sample"):
+		session.call("record_item_condition_sample", cond_pct)
 
 
 static func process_loot_sale(context: Node, amount: int) -> void:

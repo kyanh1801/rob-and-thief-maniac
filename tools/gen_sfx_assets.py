@@ -685,6 +685,234 @@ def sfx_pocket_stash() -> List[float]:
     return out
 
 
+# =============================================================================
+# 3. Wave 5 Deep Simulation, Minigame, Gadget & Night Summary SFX (14 Patches)
+# =============================================================================
+
+def sfx_drawer_slide() -> List[float]:
+    """Smooth wooden drawer runner glide + brass pull clink & soft end stop."""
+    rng = random.Random(201)
+    n = int(0.34 * SAMPLE_RATE)
+    wood_rub = biquad_bandpass([rng.uniform(-1.0, 1.0) for _ in range(n)], 580.0, q=1.6)
+    out = [0.0] * n
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        pull_clink = math.sin(TWO_PI * 2180.0 * t) * env_exp(t, 0.001, 0.012) * 0.45
+        glide = wood_rub[i] * env_ad(t - 0.015, 0.04, 0.24, 1.3)
+        stop_thock = math.sin(TWO_PI * (155.0 - 50.0 * min(1.0, max(0.0, t - 0.24) / 0.08)) * t) * env_exp(
+            t - 0.24, 0.002, 0.028
+        )
+        out[i] = soft_clip(pull_clink + 0.85 * glide + 0.75 * stop_thock, 1.5)
+    return out
+
+
+def sfx_safe_dial_tick() -> List[float]:
+    """Precision rotary combination safe brass detent tick."""
+    rng = random.Random(202)
+    n = int(0.068 * SAMPLE_RATE)
+    click = biquad_bandpass([rng.uniform(-1.0, 1.0) for _ in range(n)], 3200.0, q=3.5)
+    out = [0.0] * n
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        detent = (math.sin(TWO_PI * 2950.0 * t) + 0.55 * math.sin(TWO_PI * 920.0 * t)) * env_exp(t, 0.0006, 0.009)
+        out[i] = soft_clip(0.85 * detent + 0.75 * click[i] * env_exp(t, 0.0005, 0.007), 1.6)
+    return out
+
+
+def sfx_safe_unlock_clunk() -> List[float]:
+    """Heavy steel vault 3-bolt retraction clunk."""
+    rng = random.Random(203)
+    n = int(0.48 * SAMPLE_RATE)
+    metal = biquad_bandpass([rng.uniform(-1.0, 1.0) for _ in range(n)], 1350.0, q=2.2)
+    out = [0.0] * n
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        c1 = (math.sin(TWO_PI * 240.0 * t) + 0.7 * metal[i]) * env_exp(t - 0.01, 0.001, 0.036)
+        c2 = (math.sin(TWO_PI * 340.0 * (t - 0.14)) + 0.8 * metal[i]) * env_exp(t - 0.14, 0.001, 0.042)
+        c3 = (
+            math.sin(TWO_PI * 165.0 * (t - 0.28))
+            + 0.5 * math.sin(TWO_PI * 780.0 * (t - 0.28))
+            + 0.6 * metal[i]
+        ) * env_exp(t - 0.28, 0.002, 0.065)
+        out[i] = soft_clip(0.85 * c1 + 0.90 * c2 + 1.05 * c3, 1.7)
+    return out
+
+
+def sfx_wire_spark() -> List[float]:
+    """Car hotwire copper spark snap & electric sizzle."""
+    rng = random.Random(204)
+    n = int(0.22 * SAMPLE_RATE)
+    sizzle = biquad_bandpass([rng.uniform(-1.0, 1.0) for _ in range(n)], 3800.0, q=2.4)
+    out = [0.0] * n
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        pop1 = (sizzle[i] + 0.5 * math.sin(TWO_PI * 1850.0 * t)) * env_exp(t, 0.0005, 0.025)
+        pop2 = (sizzle[i] + 0.4 * math.sin(TWO_PI * 120.0 * t)) * env_exp(t - 0.065, 0.001, 0.048)
+        out[i] = soft_clip(1.0 * pop1 + 0.85 * pop2, 1.8)
+    return out
+
+
+def sfx_pos_beep() -> List[float]:
+    """Crisp BLACKBOX POS keypad / transaction approved chirp."""
+    n = int(0.13 * SAMPLE_RATE)
+    out = [0.0] * n
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        b1 = math.sin(TWO_PI * 1760.0 * t) * env_exp(t, 0.001, 0.026)
+        b2 = math.sin(TWO_PI * 2349.32 * (t - 0.045)) * env_exp(t - 0.045, 0.001, 0.036)
+        out[i] = 0.75 * b1 + 0.90 * b2
+    return out
+
+
+def sfx_pos_denied() -> List[float]:
+    """POS terminal overcharge / card locked double error buzz."""
+    n = int(0.32 * SAMPLE_RATE)
+    out = [0.0] * n
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        tone = (
+            0.65 * math.sin(TWO_PI * 185.0 * t)
+            + 0.35 * math.sin(TWO_PI * 370.0 * t)
+            + 0.22 * math.sin(TWO_PI * 555.0 * t)
+        )
+        gate = env_ad(t, 0.008, 0.11, 1.2) + env_ad(t - 0.15, 0.008, 0.14, 1.2)
+        out[i] = soft_clip(tone * gate, 1.8)
+    return out
+
+
+def sfx_light_switch_click() -> List[float]:
+    """Snappy wall rocker switch click."""
+    rng = random.Random(207)
+    n = int(0.08 * SAMPLE_RATE)
+    snap = biquad_bandpass([rng.uniform(-1.0, 1.0) for _ in range(n)], 2500.0, q=3.0)
+    out = [0.0] * n
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        click = (math.sin(TWO_PI * 2150.0 * t) + 0.8 * snap[i]) * env_exp(t, 0.0005, 0.010)
+        housing = math.sin(TWO_PI * 420.0 * t) * env_exp(t, 0.001, 0.016) * 0.45
+        out[i] = soft_clip(click + housing, 1.6)
+    return out
+
+
+def sfx_breaker_thunk() -> List[float]:
+    """Industrial master breaker lever throw + power-down transformer drop."""
+    rng = random.Random(208)
+    n = int(0.38 * SAMPLE_RATE)
+    clank = biquad_bandpass([rng.uniform(-1.0, 1.0) for _ in range(n)], 980.0, q=1.8)
+    out = [0.0] * n
+    phase = 0.0
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        lever = (math.sin(TWO_PI * 145.0 * t) + clank[i]) * env_exp(t, 0.001, 0.042)
+        freq = 190.0 * math.exp(-max(0.0, t - 0.03) * 6.5) + 34.0
+        phase += TWO_PI * freq / SAMPLE_RATE
+        power_down = (0.7 * math.sin(phase) + 0.3 * math.sin(2.0 * phase)) * env_ad(t - 0.03, 0.02, 0.31, 1.5)
+        out[i] = soft_clip(1.05 * lever + 0.65 * power_down, 1.7)
+    return out
+
+
+def sfx_gas_hiss() -> List[float]:
+    """Pressurized sleep-gas canister valve crack + sustained HVAC gas jet hiss."""
+    rng = random.Random(209)
+    n = int(0.85 * SAMPLE_RATE)
+    raw = [rng.uniform(-1.0, 1.0) for _ in range(n)]
+    jet_hi = biquad_bandpass(raw, 3400.0, q=1.6)
+    jet_mid = biquad_bandpass(raw, 1450.0, q=1.2)
+    out = [0.0] * n
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        valve = math.sin(TWO_PI * 1680.0 * t) * env_exp(t, 0.001, 0.018) * 0.6
+        env = env_ad(t - 0.01, 0.05, 0.78, 1.15)
+        flutter = 0.84 + 0.16 * math.sin(TWO_PI * 11.0 * t)
+        out[i] = soft_clip(valve + (0.75 * jet_hi[i] + 0.45 * jet_mid[i]) * env * flutter, 1.5)
+    return out
+
+
+def sfx_camera_beep() -> List[float]:
+    """Security camera / alarm keypad warning chirp."""
+    n = int(0.14 * SAMPLE_RATE)
+    out = [0.0] * n
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        env = env_ad(t, 0.004, 0.11, 1.6)
+        tone = 0.80 * math.sin(TWO_PI * 2489.02 * t) + 0.25 * math.sin(TWO_PI * 4978.03 * t)
+        out[i] = tone * env
+    return out
+
+
+def sfx_cash_rain() -> List[float]:
+    """Crisp fluttering paper bills + coin cascade for SellZoneLever3D payout fountain."""
+    rng = random.Random(211)
+    n = int(0.78 * SAMPLE_RATE)
+    paper = biquad_bandpass([rng.uniform(-1.0, 1.0) for _ in range(n)], 2300.0, q=1.7)
+    flutters = [0.02 + 0.052 * k for k in range(12)]
+    chimes = [(0.06 + 0.085 * k, 1567.98 + 260.0 * (k % 4)) for k in range(7)]
+    out = [0.0] * n
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        rustle = sum(env_exp(t - ft, 0.003, 0.026) for ft in flutters) * paper[i]
+        sparkle = 0.0
+        for ct, cf in chimes:
+            if t >= ct:
+                dt = t - ct
+                sparkle += (math.sin(TWO_PI * cf * dt) + 0.4 * math.sin(TWO_PI * cf * 2.0 * dt)) * math.exp(-dt / 0.055)
+        out[i] = soft_clip(0.65 * rustle + 0.32 * sparkle, 1.5)
+    return out
+
+
+def sfx_summary_stamp() -> List[float]:
+    """Authoritative ink-stamp THWACK-BOOM for Night Summary S/A/B/C rank seal."""
+    rng = random.Random(212)
+    n = int(0.38 * SAMPLE_RATE)
+    slap = biquad_bandpass([rng.uniform(-1.0, 1.0) for _ in range(n)], 1250.0, q=1.4)
+    out = [0.0] * n
+    phase = 0.0
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        freq = 165.0 * math.exp(-t * 18.0) + 40.0
+        phase += TWO_PI * freq / SAMPLE_RATE
+        thud = math.sin(phase) * env_exp(t, 0.001, 0.075)
+        paper_slap = slap[i] * env_exp(t, 0.001, 0.028)
+        brass = math.sin(TWO_PI * 523.25 * t) * env_exp(t, 0.002, 0.09) * 0.25
+        out[i] = soft_clip(1.25 * thud + 0.95 * paper_slap + brass, 1.8)
+    return out
+
+
+def sfx_blowtorch_loop() -> List[float]:
+    """Roaring blue-flame butane blowtorch loop."""
+    rng = random.Random(213)
+    n = int(0.75 * SAMPLE_RATE)
+    raw = [rng.uniform(-1.0, 1.0) for _ in range(n)]
+    roar = biquad_bandpass(raw, 480.0, q=1.1)
+    hiss = biquad_bandpass(raw, 2900.0, q=1.5)
+    out = [0.0] * n
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        env = min(1.0, t / 0.04) * min(1.0, (0.75 - t) / 0.05)
+        mod = 0.85 + 0.15 * math.sin(TWO_PI * 19.0 * t)
+        out[i] = soft_clip((0.85 * roar[i] + 0.65 * hiss[i]) * mod * env, 1.5)
+    return out
+
+
+def sfx_electronics_dent() -> List[float]:
+    """Fragile TV/microwave/crypto casing crunch + piezo spark on hard impact."""
+    rng = random.Random(214)
+    n = int(0.30 * SAMPLE_RATE)
+    raw = [rng.uniform(-1.0, 1.0) for _ in range(n)]
+    crunch = biquad_bandpass(raw, 1650.0, q=1.6)
+    glass = one_pole_highpass(raw, 2800.0)
+    out = [0.0] * n
+    phase = 0.0
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        phase += TWO_PI * (150.0 * math.exp(-t * 20.0) + 52.0) / SAMPLE_RATE
+        body = math.sin(phase) * env_exp(t, 0.001, 0.048)
+        crack = crunch[i] * env_exp(t, 0.001, 0.036) + 0.55 * glass[i] * env_exp(t - 0.015, 0.001, 0.030)
+        zap = math.sin(TWO_PI * 2650.0 * (t - 0.04)) * env_exp(t - 0.04, 0.001, 0.022) * 0.45
+        out[i] = soft_clip(0.90 * body + 0.95 * crack + zap, 1.7)
+    return out
+
+
 SFX_MANIFEST: List[Tuple[str, Callable[[], List[float]]]] = [
     ("step_walk.wav", sfx_step_walk),
     ("step_sprint.wav", sfx_step_sprint),
@@ -716,6 +944,20 @@ SFX_MANIFEST: List[Tuple[str, Callable[[], List[float]]]] = [
     ("headshot_ding.wav", sfx_headshot_ding),
     ("armor_deflect.wav", sfx_armor_deflect),
     ("pocket_stash.wav", sfx_pocket_stash),
+    ("drawer_slide.wav", sfx_drawer_slide),
+    ("safe_dial_tick.wav", sfx_safe_dial_tick),
+    ("safe_unlock_clunk.wav", sfx_safe_unlock_clunk),
+    ("wire_spark.wav", sfx_wire_spark),
+    ("pos_beep.wav", sfx_pos_beep),
+    ("pos_denied.wav", sfx_pos_denied),
+    ("light_switch_click.wav", sfx_light_switch_click),
+    ("breaker_thunk.wav", sfx_breaker_thunk),
+    ("gas_hiss.wav", sfx_gas_hiss),
+    ("camera_beep.wav", sfx_camera_beep),
+    ("cash_rain.wav", sfx_cash_rain),
+    ("summary_stamp.wav", sfx_summary_stamp),
+    ("blowtorch_loop.wav", sfx_blowtorch_loop),
+    ("electronics_dent.wav", sfx_electronics_dent),
 ]
 
 
