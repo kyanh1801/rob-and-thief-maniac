@@ -25,6 +25,9 @@ enum WeightClass {
 @export var weapon_id: String = ""
 @export var mass_kg: float = 1.5
 @export var drop_noise_radius: float = 3.0
+@export var is_fragile: bool = false
+@export var card_min_balance: int = 0
+@export var card_max_balance: int = 0
 @export var model_path: String = ""
 
 
@@ -42,3 +45,7 @@ func can_sell_in_zone() -> bool:
 
 func is_light_carryable_loot() -> bool:
 	return is_stolen_loot and not is_heavy() and not is_utility_belt_item()
+
+
+func is_bank_card() -> bool:
+	return card_max_balance > 0 or id in ["debit_card", "bank_card", "gold_card", "black_card"]

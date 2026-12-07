@@ -7,6 +7,7 @@ extends RigidBody3D
 
 signal item_picked_up(item_id: String, peer_id: int)
 signal item_impact_noise_emitted(world_pos: Vector3, radius: float)
+signal item_condition_dented(new_condition_pct: float, impact_speed: float)
 
 const LAYER_WORLD_WALL: int = 1 << 0
 const LAYER_DOOR_BREAKABLE: int = 1 << 1
@@ -24,6 +25,9 @@ const LAYER_VEHICLE_BODY: int = 1 << 6
 @export var special_clue_id: String = ""
 @export var stack_count: int = 1
 @export var brought_before_heist: bool = false
+@export var is_fragile: bool = false
+@export var condition_pct: float = 100.0
+@export var card_hidden_balance: int = -1
 
 var is_being_carried: bool = false
 var carrier_peer_id: int = 0
@@ -31,9 +35,11 @@ var is_sold_or_consumed: bool = false
 var _pickup_locked: bool = false
 
 var _prev_linear_velocity: Vector3 = Vector3.ZERO
+var _peak_airborne_speed: float = 0.0
 var _spawn_grace_timer: float = 0.25
 var _impact_cooldown: float = 0.0
 var _armed_drop_noise: bool = false
+var _glint_mat: ShaderMaterial = null
 
 @onready var collision_shape: CollisionShape3D = get_node_or_null("CollisionShape3D") as CollisionShape3D
 @onready var visual_root: Node3D = get_node_or_null("VisualRoot") as Node3D
@@ -58,6 +64,9 @@ func _physics_process(delta: float) -> void:
 		_impact_cooldown = maxf(0.0, _impact_cooldown - delta)
 	if not freeze and not is_being_carried:
 		_prev_linear_velocity = linear_velocity
+		_peak_airborne_speed = maxf(_peak_airborne_speed, linear_velocity.length())
+	else:
+		_peak_airborne_speed = 0.0
 
 
 func setup_from_id(p_item_id: String, p_brought_before_heist: bool = false) -> void:
@@ -79,6 +88,10 @@ func setup_from_item_id(
 	base_value = -1
 	utility_type = ""
 	special_clue_id = ""
+	condition_pct = 100.0
+	is_fragile = false
+	card_hidden_balance = -1
+	_peak_airborne_speed = 0.0
 	if p_force_stolen_flag >= 0:
 		override_stolen_flag = true
 		is_stolen_loot = (p_force_stolen_flag > 0)
@@ -100,6 +113,10 @@ func configure_from_slot_dict(slot_data: Dictionary) -> void:
 		base_value = int(slot_data["base_value"])
 	if slot_data.has("special_clue_id") and not str(slot_data["special_clue_id"]).is_empty():
 		special_clue_id = str(slot_data["special_clue_id"])
+	if slot_data.has("condition_pct"):
+		condition_pct = clampf(float(slot_data["condition_pct"]), 25.0, 100.0)
+	if slot_data.has("card_hidden_balance"):
+		card_hidden_balance = int(slot_data["card_hidden_balance"])
 	if is_inside_tree():
 		_ensure_child_nodes()
 	_apply_item_metadata()
@@ -109,7 +126,11 @@ func to_slot_dict() -> Dictionary:
 	return {
 		"item_id": item_id,
 		"display_name_vi": display_name_vi,
-		"base_value": get_effective_value(),
+		"base_value": maxi(0, base_value),
+		"effective_value": get_effective_value(),
+		"condition_pct": condition_pct,
+		"is_fragile": is_fragile,
+		"card_hidden_balance": get_or_roll_card_balance() if ModelLoaderHelper.is_bank_card_item(self, item_id) else -1,
 		"is_stolen_loot": is_stolen_loot,
 		"brought_before_heist": brought_before_heist,
 		"special_clue_id": special_clue_id,
@@ -118,7 +139,27 @@ func to_slot_dict() -> Dictionary:
 
 
 func get_effective_value() -> int:
-	return maxi(0, base_value)
+	var raw_val: int = maxi(0, base_value)
+	if raw_val <= 0 or condition_pct >= 99.95:
+		return raw_val
+	return maxi(1, roundi(float(raw_val) * clampf(condition_pct / 100.0, 0.25, 1.0)))
+
+
+func get_or_roll_card_balance() -> int:
+	if card_hidden_balance > 0:
+		return card_hidden_balance
+	var reg: Node = ModelLoaderHelper.get_autoload(self, "GameRegistry")
+	if reg != null and reg.has_method("roll_card_hidden_balance"):
+		card_hidden_balance = int(reg.call("roll_card_hidden_balance", item_id))
+		if card_hidden_balance > 0:
+			return card_hidden_balance
+	var meta: Dictionary = ModelLoaderHelper.resolve_item_metadata(self, item_id)
+	var cmin: int = int(meta.get("card_min_balance", 0))
+	var cmax: int = int(meta.get("card_max_balance", 0))
+	if cmax > 0 and cmax >= cmin:
+		card_hidden_balance = randi_range(cmin, cmax)
+		return card_hidden_balance
+	return maxi(130, base_value)
 
 
 func is_light_carryable_loot() -> bool:
@@ -135,11 +176,14 @@ func is_light_carryable_loot() -> bool:
 
 func get_interaction_prompt() -> String:
 	var label: String = display_name_vi if not display_name_vi.is_empty() else item_id
+	var cond_suffix: String = ""
+	if is_fragile and condition_pct < 99.5:
+		cond_suffix = " [Độ mới: %d%%]" % roundi(condition_pct)
 	if is_heavy_two_handed:
-		return "[E] Bê %s (Vật nặng 2 tay)" % label
+		return "[E] Bê %s%s (Vật nặng 2 tay)" % [label, cond_suffix]
 	if is_light_carryable_loot():
-		return "[E] Nhặt cầm tay %s" % label
-	return "[E] Nhặt %s" % label
+		return "[E] Nhặt cầm tay %s%s" % [label, cond_suffix]
+	return "[E] Nhặt %s%s" % [label, cond_suffix]
 
 
 func interact(player: Node) -> bool:
@@ -201,7 +245,7 @@ func _execute_authoritative_pickup(peer_id: int, player: Node) -> bool:
 	_pickup_locked = true
 
 	# 1. Utility belt items do not occupy main hotbar slots
-	if utility_type in ["lockpick", "ziptie", "glass_cutter"]:
+	if utility_type in ["lockpick", "ziptie", "glass_cutter", "stethoscope"]:
 		if ModelLoaderHelper.add_utility_item(self, peer_id, utility_type, stack_count):
 			_consume_and_despawn_everywhere(peer_id)
 			return true
@@ -384,7 +428,9 @@ func set_carried_state(carried: bool, by_peer_id: int = 0) -> void:
 func arm_throw_or_drop(by_peer_id: int, impulse: Vector3) -> void:
 	set_carried_state(false, by_peer_id)
 	carrier_peer_id = by_peer_id
-	_prev_linear_velocity = impulse
+	var init_vel: Vector3 = impulse / maxf(mass, 0.1)
+	_prev_linear_velocity = init_vel
+	_peak_airborne_speed = init_vel.length()
 	apply_central_impulse(impulse)
 	if ModelLoaderHelper.is_online_multiplayer(self):
 		_rpc_sync_drop_impulse.rpc(global_position, global_rotation, impulse, by_peer_id)
@@ -398,17 +444,57 @@ func _rpc_sync_drop_impulse(pos: Vector3, rot: Vector3, impulse: Vector3, by_pee
 	global_position = pos
 	global_rotation = rot
 	set_carried_state(false, by_peer_id)
-	_prev_linear_velocity = impulse
+	var init_vel: Vector3 = impulse / maxf(mass, 0.1)
+	_prev_linear_velocity = init_vel
+	_peak_airborne_speed = init_vel.length()
 	apply_central_impulse(impulse)
 
 
 func emit_manual_drop_impact(impact_speed: float = 6.0) -> float:
+	if _spawn_grace_timer <= 0.0 and not is_being_carried and is_fragile and impact_speed > 5.5:
+		apply_impact_dent(impact_speed)
 	var radius: float = _compute_impact_noise_radius(impact_speed)
 	if radius > 0.0:
 		ModelLoaderHelper.emit_world_noise(self, global_position, radius, "item_impact", carrier_peer_id)
 		ModelLoaderHelper.play_sfx_3d(self, "heavy_thud" if is_heavy_two_handed else "item_pickup", global_position, -1.0, 0.08, false)
 		item_impact_noise_emitted.emit(global_position, radius)
 	return radius
+
+
+func apply_impact_dent(impact_speed: float) -> float:
+	if not is_fragile or is_being_carried or is_sold_or_consumed or impact_speed <= 5.5:
+		return condition_pct
+	var dent: float = clampf((impact_speed - 5.0) * 6.5, 8.0, 35.0)
+	var new_cond: float = clampf(condition_pct - dent, 25.0, 100.0)
+	if absf(new_cond - condition_pct) < 0.05:
+		return condition_pct
+	condition_pct = new_cond
+	_peak_airborne_speed = 0.0
+	var pos: Vector3 = global_position if is_inside_tree() else position
+	ModelLoaderHelper.play_sfx_3d(self, "electronics_dent", pos, -0.5, 0.06, false)
+	_spawn_fragile_dent_sparks()
+	if ModelLoaderHelper.is_online_multiplayer(self) and ModelLoaderHelper.is_host_authority(self) and is_inside_tree():
+		_rpc_sync_condition_dent.rpc(condition_pct, impact_speed)
+	item_condition_dented.emit(condition_pct, impact_speed)
+	return condition_pct
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _rpc_sync_condition_dent(cond_now: float, impact_speed: float) -> void:
+	condition_pct = clampf(cond_now, 25.0, 100.0)
+	var pos: Vector3 = global_position if is_inside_tree() else position
+	ModelLoaderHelper.play_sfx_3d(self, "electronics_dent", pos, -1.0, 0.06, false)
+	_spawn_fragile_dent_sparks()
+	item_condition_dented.emit(condition_pct, impact_speed)
+
+
+func _spawn_fragile_dent_sparks() -> void:
+	if not is_inside_tree():
+		return
+	var fx := _FragileDentSparkFX.new()
+	fx.top_level = true
+	add_child(fx)
+	fx.global_position = global_position + Vector3(0.0, 0.16, 0.0)
 
 
 func _on_body_entered(_body: Node) -> void:
@@ -419,11 +505,19 @@ func _on_body_entered(_body: Node) -> void:
 	if _impact_cooldown > 0.0:
 		return
 
-	var speed: float = maxf(linear_velocity.length(), _prev_linear_velocity.length())
+	var raw_impact_speed: float = maxf(
+		maxf(linear_velocity.length(), _prev_linear_velocity.length()),
+		_peak_airborne_speed
+	)
+	_peak_airborne_speed = 0.0
+	var speed: float = raw_impact_speed
 	if _armed_drop_noise and speed < 3.0:
 		speed = 4.5 if is_heavy_two_handed else 2.8
 	if speed < 2.2:
 		return
+
+	if _spawn_grace_timer <= 0.0 and is_fragile and raw_impact_speed > 5.5 and ModelLoaderHelper.is_host_authority(self):
+		apply_impact_dent(raw_impact_speed)
 
 	var radius: float = _compute_impact_noise_radius(speed)
 	if radius > 0.0:
@@ -486,6 +580,11 @@ func _apply_item_metadata() -> void:
 	if not override_stolen_flag:
 		is_stolen_loot = bool(meta.get("is_stolen_loot", false))
 	is_heavy_two_handed = bool(meta.get("is_heavy", is_heavy_two_handed))
+	is_fragile = bool(meta.get("is_fragile", is_fragile))
+	var reg_chk: Node = ModelLoaderHelper.get_autoload(self, "GameRegistry")
+	if reg_chk != null and reg_chk.has_method("is_fragile_item") and (not reg_chk.has_method("has_item") or bool(reg_chk.call("has_item", item_id))):
+		is_fragile = bool(reg_chk.call("is_fragile_item", item_id))
+	condition_pct = clampf(condition_pct, 25.0, 100.0)
 	if utility_type.is_empty():
 		utility_type = str(meta.get("utility_type", ""))
 	if special_clue_id.is_empty():
@@ -552,3 +651,68 @@ func _rebuild_visuals(meta: Dictionary) -> void:
 			0.20 if is_gold else 0.82
 		)
 		fallback_mesh.visible = true
+
+	_apply_loot_glint_if_eligible()
+
+
+func _apply_loot_glint_if_eligible() -> void:
+	if visual_root == null:
+		return
+	var want_glint: bool = is_light_carryable_loot() and ResourceLoader.exists("res://assets/shaders/loot_glint.gdshader")
+	if not want_glint:
+		_glint_mat = null
+		_set_glint_overlay_recursive(visual_root, null)
+		return
+	if _glint_mat == null:
+		var sh: Shader = load("res://assets/shaders/loot_glint.gdshader") as Shader
+		if sh != null:
+			_glint_mat = ShaderMaterial.new()
+			_glint_mat.shader = sh
+			_glint_mat.set_shader_parameter("glint_intensity", 0.18)
+	if _glint_mat != null:
+		_set_glint_overlay_recursive(visual_root, _glint_mat)
+
+
+func _set_glint_overlay_recursive(node: Node, overlay_mat: Material) -> void:
+	if node is MeshInstance3D:
+		var mi: MeshInstance3D = node as MeshInstance3D
+		if mi.visible:
+			mi.material_overlay = overlay_mat
+	for ch: Node in node.get_children():
+		_set_glint_overlay_recursive(ch, overlay_mat)
+
+
+class _FragileDentSparkFX extends Node3D:
+	var _elapsed: float = 0.0
+	var _cubes: Array[MeshInstance3D] = []
+	var _vels: Array[Vector3] = []
+
+	func _ready() -> void:
+		var mat := StandardMaterial3D.new()
+		mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		mat.albedo_color = Color(0.38, 0.92, 1.0, 0.95)
+		var bm := BoxMesh.new()
+		bm.size = Vector3(0.032, 0.032, 0.032)
+		for d: Vector3 in [
+			Vector3(0.9, 1.2, 0.4),
+			Vector3(-0.8, 1.1, -0.5),
+			Vector3(0.3, 1.4, -0.8),
+			Vector3(-0.4, 0.9, 0.9),
+			Vector3(0.0, 1.5, 0.0),
+		]:
+			var mi := MeshInstance3D.new()
+			mi.mesh = bm
+			mi.material_override = mat
+			add_child(mi)
+			_cubes.append(mi)
+			_vels.append(d * 2.1)
+
+	func _process(delta: float) -> void:
+		_elapsed += delta
+		var fade: float = clampf(1.0 - (_elapsed / 0.22), 0.1, 1.0)
+		for i: int in range(_cubes.size()):
+			_vels[i].y -= 9.5 * delta
+			_cubes[i].position += _vels[i] * delta
+			_cubes[i].scale = Vector3.ONE * fade
+		if _elapsed >= 0.22:
+			queue_free()

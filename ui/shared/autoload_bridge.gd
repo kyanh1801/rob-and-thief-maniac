@@ -9,9 +9,35 @@ static func get_autoload(tree: SceneTree, node_name: String) -> Node:
 
 
 static func play_ui_click(tree: SceneTree, vol_db: float = -4.0) -> void:
+	play_sfx_ui(tree, "ui_click", vol_db)
+
+
+static func play_sfx_ui(tree: SceneTree, sfx_id: String, vol_db: float = -3.0) -> void:
 	var sfx: Node = get_autoload(tree, "SfxManager")
 	if sfx != null and sfx.has_method("play_ui"):
-		sfx.call("play_ui", "ui_click", vol_db)
+		sfx.call("play_ui", sfx_id, vol_db)
+
+
+static func has_stethoscope(tree: SceneTree, peer_id: int) -> bool:
+	var pps: Node = get_autoload(tree, "PlayerProfileStore")
+	if pps != null and pps.has_method("get_has_stethoscope"):
+		return bool(pps.call("get_has_stethoscope", peer_id))
+	return false
+
+
+static func process_loot_sale(tree: SceneTree, amount: int) -> void:
+	if amount <= 0 or tree == null:
+		return
+	var gs: Node = get_autoload(tree, "GameSession")
+	if gs == null:
+		return
+	if is_host_authority(tree):
+		if gs.has_method("process_loot_sale"):
+			gs.call("process_loot_sale", amount)
+	elif gs.has_method("_rpc_request_loot_sale"):
+		gs.call("rpc_id", 1, "_rpc_request_loot_sale", amount)
+	elif gs.has_method("process_loot_sale"):
+		gs.call("process_loot_sale", amount)
 
 
 static var _is_quitting: bool = false
@@ -211,6 +237,7 @@ static func get_utility_counts(tree: SceneTree, peer_id: int) -> Dictionary:
 		"lockpick_count": 0,
 		"ziptie_count": 0,
 		"has_glass_cutter": false,
+		"has_stethoscope": false,
 	}
 	var pps: Node = get_autoload(tree, "PlayerProfileStore")
 	if pps == null:
@@ -221,4 +248,6 @@ static func get_utility_counts(tree: SceneTree, peer_id: int) -> Dictionary:
 		out["ziptie_count"] = int(pps.call("get_ziptie_count", peer_id))
 	if pps.has_method("get_has_glass_cutter"):
 		out["has_glass_cutter"] = bool(pps.call("get_has_glass_cutter", peer_id))
+	if pps.has_method("get_has_stethoscope"):
+		out["has_stethoscope"] = bool(pps.call("get_has_stethoscope", peer_id))
 	return out

@@ -561,6 +561,23 @@ func _register_items() -> void:
 		"drop_noise_radius": 2.0,
 		"model_path": "res://assets/models/tools/glass_cutter.glb",
 	})
+	_add_item({
+		"id": "stethoscope",
+		"display_name_vi": "Ống Nghe Phá Két (dB)",
+		"description_vi": "Dụng cụ vĩnh viễn ở ô phụ trợ giúp nghe đỉnh âm thanh dB khi xoay mã két sắt.",
+		"category": "utility",
+		"weight_class": ItemDef.WeightClass.UTILITY_PERMANENT,
+		"base_value": 0,
+		"shop_price": 130,
+		"can_buy_in_shop": true,
+		"shop_stack_amount": 1,
+		"is_stolen_loot": false,
+		"is_heavy_two_hand": false,
+		"occupies_hotbar": false,
+		"mass_kg": 0.5,
+		"drop_noise_radius": 1.6,
+		"model_path": "res://assets/models/tools/stethoscope.glb",
+	})
 
 	# 4. Hotbar Gear (is_stolen_loot = false)
 	_add_item({
@@ -598,6 +615,40 @@ func _register_items() -> void:
 		"drop_noise_radius": 3.5,
 		"model_path": "res://assets/models/tools/hacker_deck.glb",
 	})
+	_add_item({
+		"id": "ac_sleep_gas",
+		"display_name_vi": "Bình Khí Mê Điều Hòa",
+		"description_vi": "Bơm vào cục nóng điều hòa ngoài sân để ru ngủ toàn bộ người trong nhà.",
+		"category": "gear",
+		"weight_class": ItemDef.WeightClass.LIGHT_SLOT,
+		"base_value": 0,
+		"shop_price": 140,
+		"can_buy_in_shop": true,
+		"shop_stack_amount": 1,
+		"is_stolen_loot": false,
+		"is_heavy_two_hand": false,
+		"occupies_hotbar": true,
+		"mass_kg": 1.6,
+		"drop_noise_radius": 2.8,
+		"model_path": "res://assets/models/tools/ac_sleep_gas.glb",
+	})
+	_add_item({
+		"id": "blowtorch",
+		"display_name_vi": "Đèn Khò Cắt Két (Ồn)",
+		"description_vi": "Cắt phá két sắt gắn tường không cần dò mã nhưng phát tiếng ồn lớn.",
+		"category": "gear",
+		"weight_class": ItemDef.WeightClass.LIGHT_SLOT,
+		"base_value": 0,
+		"shop_price": 190,
+		"can_buy_in_shop": true,
+		"shop_stack_amount": 1,
+		"is_stolen_loot": false,
+		"is_heavy_two_hand": false,
+		"occupies_hotbar": true,
+		"mass_kg": 1.8,
+		"drop_noise_radius": 3.2,
+		"model_path": "res://assets/models/tools/blowtorch.glb",
+	})
 
 	# 5. Stolen Light Loot (is_stolen_loot = true)
 	_add_item({
@@ -627,12 +678,75 @@ func _register_items() -> void:
 		"model_path": "res://assets/models/loot/gold_watch.glb",
 	})
 	_add_item({
+		"id": "cash_bundle",
+		"display_name_vi": "Cọc Tiền Đô La",
+		"description_vi": "Xấp tiền mặt mệnh giá lớn buộc đai tìm thấy trong ngăn kéo và két sắt.",
+		"category": "loot_light",
+		"weight_class": ItemDef.WeightClass.LIGHT_SLOT,
+		"base_value": 115,
+		"is_stolen_loot": true,
+		"occupies_hotbar": true,
+		"mass_kg": 0.35,
+		"drop_noise_radius": 1.6,
+		"model_path": "res://assets/models/loot/cash_bundle.glb",
+	})
+	_add_item({
+		"id": "debit_card",
+		"display_name_vi": "Thẻ Ghi Nợ Nội Địa",
+		"description_vi": "Thẻ ngân hàng phổ thông; bán ở căn cứ hoặc quẹt rút trên máy POS Hacker.",
+		"category": "loot_light",
+		"weight_class": ItemDef.WeightClass.LIGHT_SLOT,
+		"base_value": 85,
+		"card_min_balance": 110,
+		"card_max_balance": 260,
+		"is_stolen_loot": true,
+		"occupies_hotbar": true,
+		"required_hacker_lv": 1,
+		"mass_kg": 0.3,
+		"drop_noise_radius": 1.8,
+		"model_path": "res://assets/models/loot/bank_card.glb",
+	})
+	_add_item({
 		"id": "bank_card",
 		"display_name_vi": "Thẻ Ngân Hàng Hạng Đen",
 		"description_vi": "Bán ở căn cứ hoặc dùng Máy Tính Hacker (Cấp 1) quẹt rút tiền nóng ngay.",
 		"category": "loot_light",
 		"weight_class": ItemDef.WeightClass.LIGHT_SLOT,
 		"base_value": 130,
+		"card_min_balance": 180,
+		"card_max_balance": 420,
+		"is_stolen_loot": true,
+		"occupies_hotbar": true,
+		"required_hacker_lv": 1,
+		"mass_kg": 0.3,
+		"drop_noise_radius": 1.8,
+		"model_path": "res://assets/models/loot/bank_card.glb",
+	})
+	_add_item({
+		"id": "gold_card",
+		"display_name_vi": "Thẻ Tín Dụng Hạng Vàng",
+		"description_vi": "Thẻ hạng vàng hạn mức cao; quẹt rút trên máy POS Hacker thưởng đậm.",
+		"category": "loot_light",
+		"weight_class": ItemDef.WeightClass.LIGHT_SLOT,
+		"base_value": 210,
+		"card_min_balance": 320,
+		"card_max_balance": 720,
+		"is_stolen_loot": true,
+		"occupies_hotbar": true,
+		"required_hacker_lv": 1,
+		"mass_kg": 0.3,
+		"drop_noise_radius": 1.8,
+		"model_path": "res://assets/models/loot/bank_card.glb",
+	})
+	_add_item({
+		"id": "black_card",
+		"display_name_vi": "Thẻ Đen Quyền Lực",
+		"description_vi": "Thẻ thượng lưu VIP chứa số dư khổng lồ khi giải ngân qua POS Hacker.",
+		"category": "loot_light",
+		"weight_class": ItemDef.WeightClass.LIGHT_SLOT,
+		"base_value": 380,
+		"card_min_balance": 600,
+		"card_max_balance": 1350,
 		"is_stolen_loot": true,
 		"occupies_hotbar": true,
 		"required_hacker_lv": 1,
@@ -647,6 +761,7 @@ func _register_items() -> void:
 		"category": "loot_light",
 		"weight_class": ItemDef.WeightClass.LIGHT_SLOT,
 		"base_value": 320,
+		"is_fragile": true,
 		"is_stolen_loot": true,
 		"occupies_hotbar": true,
 		"required_hacker_lv": 2,
@@ -701,10 +816,11 @@ func _register_items() -> void:
 	_add_item({
 		"id": "flat_tv",
 		"display_name_vi": "TV Màn Hình Phẳng 65 Inch",
-		"description_vi": "Vật nặng bê 2 tay (cần Khuân Nặng Cấp 1), đánh rơi nổ tiếng rất lớn.",
+		"description_vi": "Vật nặng dễ vỡ bê 2 tay (cần Khuân Nặng Cấp 1), va đập mạnh làm giảm độ mới.",
 		"category": "loot_heavy",
 		"weight_class": ItemDef.WeightClass.HEAVY_TWO_HAND,
 		"base_value": 220,
+		"is_fragile": true,
 		"is_stolen_loot": true,
 		"is_heavy_two_hand": true,
 		"occupies_hotbar": false,
@@ -715,10 +831,11 @@ func _register_items() -> void:
 	_add_item({
 		"id": "microwave",
 		"display_name_vi": "Lò Vi Sóng Cao Cấp",
-		"description_vi": "Vật nặng 2 tay cồng kềnh trong bếp nhà dân & biệt thự.",
+		"description_vi": "Vật nặng 2 tay dễ móp méo trong bếp nhà dân & biệt thự.",
 		"category": "loot_heavy",
 		"weight_class": ItemDef.WeightClass.HEAVY_TWO_HAND,
 		"base_value": 160,
+		"is_fragile": true,
 		"is_stolen_loot": true,
 		"is_heavy_two_hand": true,
 		"occupies_hotbar": false,
@@ -775,6 +892,9 @@ func _add_item(d: Dictionary) -> void:
 	item.weapon_id = String(d.get("weapon_id", ""))
 	item.mass_kg = float(d.get("mass_kg", 1.5))
 	item.drop_noise_radius = float(d.get("drop_noise_radius", 3.0))
+	item.is_fragile = bool(d.get("is_fragile", false))
+	item.card_min_balance = int(d.get("card_min_balance", 0))
+	item.card_max_balance = int(d.get("card_max_balance", 0))
 	item.model_path = String(d.get("model_path", ""))
 	items[item.id] = item
 
@@ -978,6 +1098,36 @@ func is_light_carryable_loot(item_id: String) -> bool:
 	if def == null:
 		return false
 	return def.is_light_carryable_loot()
+
+
+func is_bank_card_item(item_id: String) -> bool:
+	if item_id in ["debit_card", "bank_card", "gold_card", "black_card"]:
+		return true
+	var def: ItemDef = get_item(item_id)
+	if def == null:
+		return false
+	return def.is_bank_card()
+
+
+func is_fragile_item(item_id: String) -> bool:
+	var def: ItemDef = get_item(item_id)
+	if def == null:
+		return false
+	return def.is_fragile
+
+
+func roll_card_hidden_balance(item_id: String, rng_seed: int = -1) -> int:
+	var def: ItemDef = get_item(item_id)
+	if def == null or def.card_max_balance <= 0:
+		return 0
+	var low: int = maxi(def.card_min_balance, 1)
+	var high: int = maxi(def.card_max_balance, low)
+	var rng: RandomNumberGenerator = RandomNumberGenerator.new()
+	if rng_seed >= 0:
+		rng.seed = rng_seed
+	else:
+		rng.randomize()
+	return rng.randi_range(low, high)
 
 
 func get_shop_items() -> Array[ItemDef]:

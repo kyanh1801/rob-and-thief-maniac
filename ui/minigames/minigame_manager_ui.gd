@@ -1,0 +1,314 @@
+extends Control
+
+## Central Tactile Minigame Host (`group "minigame_overlay_host"` inside `ui/hud/hud.tscn`).
+## Hosts Lockpick, Safe Crack dB, Car Hotwire, and Blackbox POS Card Swiper modals.
+## Hidden (`visible = false`, `MOUSE_FILTER_IGNORE`) by default so 1280x720 HUD tests see 0 extra UI!
+
+signal minigame_opened(minigame_id: String)
+signal minigame_closed(minigame_id: String, succeeded: bool)
+
+const LockpickScript: GDScript = preload("res://ui/minigames/lockpick_minigame_ui.gd")
+const SafeCrackScript: GDScript = preload("res://ui/minigames/safe_crack_minigame_ui.gd")
+const HotwireScript: GDScript = preload("res://ui/minigames/hotwire_minigame_ui.gd")
+const PosSwiperScript: GDScript = preload("res://ui/minigames/pos_card_swiper_ui.gd")
+
+var is_open: bool = false
+var active_minigame_id: String = ""
+
+var lockpick_ui: PanelContainer = null
+var safe_crack_ui: PanelContainer = null
+var hotwire_ui: PanelContainer = null
+var pos_swiper_ui: PanelContainer = null
+
+var _dimmer: ColorRect = null
+var _center: CenterContainer = null
+var _pending_on_complete: Callable = Callable()
+var _pending_on_cancel: Callable = Callable()
+
+
+func _ready() -> void:
+	add_to_group("minigame_overlay_host")
+	add_to_group("minigame_manager")
+	visible = false
+	mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_build_children()
+
+
+func _build_children() -> void:
+	_dimmer = ColorRect.new()
+	_dimmer.name = "Dimmer"
+	_dimmer.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_dimmer.color = Color(0.01, 0.02, 0.04, 0.78)
+	_dimmer.mouse_filter = Control.MOUSE_FILTER_STOP
+	add_child(_dimmer)
+
+	_center = CenterContainer.new()
+	_center.name = "CenterModalAnchor"
+	_center.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_center.mouse_filter = Control.MOUSE_FILTER_PASS
+	add_child(_center)
+
+	lockpick_ui = LockpickScript.new()
+	lockpick_ui.name = "LockpickMinigameUI"
+	lockpick_ui.visible = false
+	lockpick_ui.connect("lockpick_completed", _on_lockpick_completed)
+	lockpick_ui.connect("lockpick_canceled", _on_any_canceled)
+	_center.add_child(lockpick_ui)
+
+	safe_crack_ui = SafeCrackScript.new()
+	safe_crack_ui.name = "SafeCrackMinigameUI"
+	safe_crack_ui.visible = false
+	safe_crack_ui.connect("safe_crack_completed", _on_safe_crack_completed)
+	safe_crack_ui.connect("safe_crack_canceled", _on_any_canceled)
+	_center.add_child(safe_crack_ui)
+
+	hotwire_ui = HotwireScript.new()
+	hotwire_ui.name = "HotwireMinigameUI"
+	hotwire_ui.visible = false
+	hotwire_ui.connect("hotwire_completed", _on_hotwire_completed)
+	hotwire_ui.connect("hotwire_canceled", _on_any_canceled)
+	_center.add_child(hotwire_ui)
+
+	pos_swiper_ui = PosSwiperScript.new()
+	pos_swiper_ui.name = "PosCardSwiperUI"
+	pos_swiper_ui.visible = false
+	pos_swiper_ui.connect("pos_transaction_finished", _on_pos_finished)
+	pos_swiper_ui.connect("pos_canceled", _on_any_canceled)
+	_center.add_child(pos_swiper_ui)
+
+
+func is_minigame_active() -> bool:
+	return is_open and visible
+
+
+func get_active_minigame_control() -> Control:
+	match active_minigame_id:
+		"lockpick":
+			return lockpick_ui
+		"safe_crack":
+			return safe_crack_ui
+		"hotwire":
+			return hotwire_ui
+		"pos_swiper":
+			return pos_swiper_ui
+	return null
+
+
+func _unhandled_input(event: InputEvent) -> void:
+	if not is_minigame_active():
+		return
+	var active_ctrl: Control = get_active_minigame_control()
+	if active_ctrl != null and active_ctrl.has_method("handle_key_input"):
+		if bool(active_ctrl.call("handle_key_input", event)):
+			get_viewport().set_input_as_handled()
+			return
+	if event is InputEventKey:
+		var kev: InputEventKey = event as InputEventKey
+		if kev.pressed and not kev.echo and kev.keycode == KEY_ESCAPE:
+			cancel_active_minigame()
+			get_viewport().set_input_as_handled()
+
+
+func _activate_modal(id: String, on_complete: Callable, on_cancel: Callable) -> void:
+	for c: Control in [lockpick_ui, safe_crack_ui, hotwire_ui, pos_swiper_ui]:
+		if c != null:
+			c.visible = false
+	active_minigame_id = id
+	_pending_on_complete = on_complete
+	_pending_on_cancel = on_cancel
+	is_open = true
+	visible = true
+	mouse_filter = Control.MOUSE_FILTER_STOP
+	if DisplayServer.get_name() != "headless":
+		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	minigame_opened.emit(id)
+
+
+func close_all_minigames(succeeded: bool = false) -> void:
+	var prev_id: String = active_minigame_id
+	for c: Control in [lockpick_ui, safe_crack_ui, hotwire_ui, pos_swiper_ui]:
+		if c != null:
+			c.visible = false
+	is_open = false
+	visible = false
+	active_minigame_id = ""
+	mouse_filter = Control.MOUSE_FILTER_IGNORE
+	if DisplayServer.get_name() != "headless":
+		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+	if not prev_id.is_empty():
+		minigame_closed.emit(prev_id, succeeded)
+
+
+func cancel_active_minigame() -> void:
+	if not is_minigame_active():
+		return
+	var cb: Callable = _pending_on_cancel
+	_pending_on_complete = Callable()
+	_pending_on_cancel = Callable()
+	close_all_minigames(false)
+	if cb.is_valid():
+		cb.call()
+
+
+# --- Public Launchers & Aliases for Gameplay Entities & Headless Tests ---
+
+func open_lockpick_minigame(
+	target_door: Object = null,
+	peer_id: int = 1,
+	on_complete: Callable = Callable(),
+	on_cancel: Callable = Callable()
+) -> Control:
+	_activate_modal("lockpick", on_complete, on_cancel)
+	lockpick_ui.call("open_session", target_door, peer_id)
+	return lockpick_ui
+
+
+func start_lockpick_minigame(
+	target_door: Object = null,
+	peer_id: int = 1,
+	on_complete: Callable = Callable(),
+	on_cancel: Callable = Callable()
+) -> Control:
+	return open_lockpick_minigame(target_door, peer_id, on_complete, on_cancel)
+
+
+func open_safe_crack_minigame(
+	target_safe: Object = null,
+	peer_id: int = 1,
+	on_complete: Callable = Callable(),
+	on_cancel: Callable = Callable()
+) -> Control:
+	_activate_modal("safe_crack", on_complete, on_cancel)
+	safe_crack_ui.call("open_session", target_safe, peer_id)
+	return safe_crack_ui
+
+
+func open_safe_crack(
+	target_safe: Object = null,
+	peer_id: int = 1,
+	on_complete: Callable = Callable(),
+	on_cancel: Callable = Callable()
+) -> Control:
+	return open_safe_crack_minigame(target_safe, peer_id, on_complete, on_cancel)
+
+
+func open_hotwire_minigame(
+	target_car: Object = null,
+	peer_id: int = 1,
+	on_complete: Callable = Callable(),
+	on_cancel: Callable = Callable()
+) -> Control:
+	_activate_modal("hotwire", on_complete, on_cancel)
+	hotwire_ui.call("open_session", target_car, peer_id)
+	return hotwire_ui
+
+
+func open_hotwire(
+	target_car: Object = null,
+	peer_id: int = 1,
+	on_complete: Callable = Callable(),
+	on_cancel: Callable = Callable()
+) -> Control:
+	return open_hotwire_minigame(target_car, peer_id, on_complete, on_cancel)
+
+
+var _pending_pos_world_item: Object = null
+
+
+func open_pos_card_swiper(
+	card_or_target: Variant = "bank_card",
+	peer_id: int = 1,
+	slot_index: int = -1,
+	hidden_balance_override: int = -1,
+	on_complete: Callable = Callable(),
+	on_cancel: Callable = Callable()
+) -> Control:
+	_activate_modal("pos_swiper", on_complete, on_cancel)
+	_pending_pos_world_item = null
+	var resolved_card_id: String = "bank_card"
+	if card_or_target is Object and is_instance_valid(card_or_target):
+		var obj: Object = card_or_target as Object
+		if "item_id" in obj:
+			resolved_card_id = str(obj.get("item_id"))
+			_pending_pos_world_item = obj
+	elif typeof(card_or_target) == TYPE_STRING:
+		resolved_card_id = String(card_or_target)
+	var auto_econ: bool = not on_complete.is_valid()
+	pos_swiper_ui.call("open_session", resolved_card_id, peer_id, slot_index, hidden_balance_override, auto_econ)
+	return pos_swiper_ui
+
+
+func open_pos_swiper(
+	card_or_target: Variant = "bank_card",
+	peer_id: int = 1,
+	slot_index: int = -1,
+	hidden_balance_override: int = -1,
+	on_complete: Callable = Callable(),
+	on_cancel: Callable = Callable()
+) -> Control:
+	return open_pos_card_swiper(card_or_target, peer_id, slot_index, hidden_balance_override, on_complete, on_cancel)
+
+
+# --- Internal Completion Handlers ---
+
+func _on_lockpick_completed(target_door: Object, peer_id: int) -> void:
+	var cb: Callable = _pending_on_complete
+	_pending_on_complete = Callable()
+	_pending_on_cancel = Callable()
+	close_all_minigames(true)
+	if cb.is_valid():
+		cb.call()
+		return
+	if target_door != null and is_instance_valid(target_door):
+		if target_door.has_method("complete_lockpick_from_minigame"):
+			target_door.call("complete_lockpick_from_minigame", peer_id)
+		elif target_door.has_method("try_lockpick"):
+			target_door.call("try_lockpick", peer_id)
+		elif target_door.has_method("unlock_door"):
+			target_door.call("unlock_door", peer_id)
+
+
+func _on_safe_crack_completed(_target_safe: Object, _peer_id: int) -> void:
+	var cb: Callable = _pending_on_complete
+	_pending_on_complete = Callable()
+	_pending_on_cancel = Callable()
+	close_all_minigames(true)
+	if cb.is_valid():
+		cb.call()
+
+
+func _on_hotwire_completed(target_car: Object, peer_id: int) -> void:
+	var cb: Callable = _pending_on_complete
+	_pending_on_complete = Callable()
+	_pending_on_cancel = Callable()
+	close_all_minigames(true)
+	if cb.is_valid():
+		cb.call()
+		return
+	if target_car != null and is_instance_valid(target_car):
+		if target_car.has_method("complete_hotwire_from_minigame"):
+			target_car.call("complete_hotwire_from_minigame", peer_id)
+		elif "is_hotwired" in target_car:
+			target_car.set("is_hotwired", true)
+
+
+func _on_pos_finished(success: bool, charged_amount: int, _card_id: String, peer_id: int) -> void:
+	if _pending_pos_world_item != null and is_instance_valid(_pending_pos_world_item):
+		if _pending_pos_world_item.has_method("consume_and_despawn_authoritative"):
+			_pending_pos_world_item.call("consume_and_despawn_authoritative", peer_id, false)
+	_pending_pos_world_item = null
+	var cb: Callable = _pending_on_complete
+	_pending_on_complete = Callable()
+	_pending_on_cancel = Callable()
+	close_all_minigames(success)
+	if cb.is_valid():
+		if cb.get_argument_count() >= 2:
+			cb.call(success, charged_amount)
+		elif cb.get_argument_count() == 1:
+			cb.call(charged_amount)
+		else:
+			cb.call()
+
+
+func _on_any_canceled(_arg0: Variant = null, _arg1: Variant = null) -> void:
+	cancel_active_minigame()

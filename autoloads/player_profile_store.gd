@@ -87,6 +87,7 @@ func _create_default_profile(peer_id: int) -> Dictionary:
 		"lockpick_count": DEFAULT_STARTING_LOCKPICKS,
 		"ziptie_count": 0,
 		"has_glass_cutter": false,
+		"has_stethoscope": false,
 		"hotbar_items": default_hotbar,
 		"selected_hotbar_slot": 0,
 		"ammo_reserve": {
@@ -117,6 +118,7 @@ func _ensure_profile_fields(peer_id: int, prof: Dictionary) -> void:
 	prof["lockpick_count"] = maxi(int(prof.get("lockpick_count", 0)), 0)
 	prof["ziptie_count"] = maxi(int(prof.get("ziptie_count", 0)), 0)
 	prof["has_glass_cutter"] = bool(prof.get("has_glass_cutter", false))
+	prof["has_stethoscope"] = bool(prof.get("has_stethoscope", false))
 	if not prof.has("ammo_reserve") or not (prof["ammo_reserve"] is Dictionary):
 		prof["ammo_reserve"] = {"ammo_pistol": 0, "ammo_rifle": 0, "ammo_50bmg": 0}
 	if not prof.has("magazine_ammo") or not (prof["magazine_ammo"] is Dictionary):
@@ -437,6 +439,21 @@ func set_has_glass_cutter(peer_id: int, val: bool) -> void:
 	_emit_utility_belt(peer_id)
 
 
+func get_has_stethoscope(peer_id: int = 1) -> bool:
+	var prof: Dictionary = ensure_profile(peer_id)
+	return bool(prof.get("has_stethoscope", false))
+
+
+func has_stethoscope_tool(peer_id: int = 1) -> bool:
+	return get_has_stethoscope(peer_id)
+
+
+func set_has_stethoscope(peer_id: int, val: bool) -> void:
+	var prof: Dictionary = ensure_profile(peer_id)
+	prof["has_stethoscope"] = val
+	_emit_utility_belt(peer_id)
+
+
 func _emit_utility_belt(peer_id: int) -> void:
 	utility_belt_changed.emit(
 		peer_id,
@@ -682,6 +699,9 @@ func try_pickup_item(peer_id: int, item_id: String) -> bool:
 	if item_id == "glass_cutter":
 		set_has_glass_cutter(peer_id, true)
 		return true
+	if item_id == "stethoscope":
+		set_has_stethoscope(peer_id, true)
+		return true
 	if item_id.begins_with("ammo_"):
 		add_ammo(peer_id, item_id, def.shop_stack_amount)
 		return true
@@ -696,6 +716,8 @@ func purchase_shop_item(peer_id: int, item_id: String) -> bool:
 		return false
 	if item_id == "glass_cutter" and get_has_glass_cutter(peer_id):
 		return false
+	if item_id == "stethoscope" and get_has_stethoscope(peer_id):
+		return false
 	if def.occupies_hotbar and not has_hotbar_free_slot(peer_id):
 		return false
 	if not spend_wallet_cash(peer_id, def.shop_price):
@@ -707,6 +729,8 @@ func purchase_shop_item(peer_id: int, item_id: String) -> bool:
 		add_zipties(peer_id, def.shop_stack_amount)
 	elif item_id == "glass_cutter":
 		set_has_glass_cutter(peer_id, true)
+	elif item_id == "stethoscope":
+		set_has_stethoscope(peer_id, true)
 	elif item_id.begins_with("ammo_"):
 		add_ammo(peer_id, item_id, def.shop_stack_amount)
 	else:
@@ -731,6 +755,7 @@ func confiscate_all_player_gear(peer_id: int) -> Dictionary:
 	var saved_lockpicks: int = get_lockpick_count(peer_id)
 	var saved_zipties: int = get_ziptie_count(peer_id)
 	var saved_cutter: bool = get_has_glass_cutter(peer_id)
+	var saved_stethoscope: bool = get_has_stethoscope(peer_id)
 	var saved_ammo: Dictionary = (prof.get("ammo_reserve", {}) as Dictionary).duplicate(true)
 	var saved_mag: Dictionary = (prof.get("magazine_ammo", {}) as Dictionary).duplicate(true)
 	var saved_heavy: String = String(prof.get("carried_heavy_item_id", ""))
@@ -742,6 +767,7 @@ func confiscate_all_player_gear(peer_id: int) -> Dictionary:
 		"lockpick_count": saved_lockpicks,
 		"ziptie_count": saved_zipties,
 		"has_glass_cutter": saved_cutter,
+		"has_stethoscope": saved_stethoscope,
 		"ammo_reserve": saved_ammo,
 		"magazine_ammo": saved_mag,
 		"carried_heavy_item_id": saved_heavy,
@@ -755,6 +781,7 @@ func confiscate_all_player_gear(peer_id: int) -> Dictionary:
 	prof["lockpick_count"] = 0
 	prof["ziptie_count"] = 0
 	prof["has_glass_cutter"] = false
+	prof["has_stethoscope"] = false
 	prof["ammo_reserve"] = {
 		"ammo_pistol": 0,
 		"ammo_rifle": 0,
@@ -783,6 +810,7 @@ func restore_confiscated_gear(peer_id: int, pkg: Dictionary) -> void:
 	prof["lockpick_count"] = get_lockpick_count(peer_id) + maxi(int(pkg.get("lockpick_count", 0)), 0)
 	prof["ziptie_count"] = get_ziptie_count(peer_id) + maxi(int(pkg.get("ziptie_count", 0)), 0)
 	prof["has_glass_cutter"] = get_has_glass_cutter(peer_id) or bool(pkg.get("has_glass_cutter", false))
+	prof["has_stethoscope"] = get_has_stethoscope(peer_id) or bool(pkg.get("has_stethoscope", false))
 
 	var cur_ammo: Dictionary = (prof.get("ammo_reserve", {}) as Dictionary).duplicate(true)
 	var pkg_ammo: Dictionary = pkg.get("ammo_reserve", {}) as Dictionary
@@ -882,6 +910,17 @@ func _sync_profile_mutation(peer_id: int) -> void:
 		_rpc_client_push_profile_to_host.rpc_id(1, peer_id, ensure_profile(peer_id))
 
 
+func _forward_peer_profile_to_other_clients(origin_peer_id: int) -> void:
+	if NetworkManager == null or not NetworkManager.is_online_multiplayer or not NetworkManager.is_host():
+		return
+	if not is_inside_tree() or multiplayer == null or multiplayer.multiplayer_peer == null:
+		return
+	var payload: Dictionary = ensure_profile(origin_peer_id)
+	for p: int in NetworkManager.get_connected_peers():
+		if p != 1 and p != origin_peer_id:
+			_rpc_sync_peer_profile.rpc_id(p, origin_peer_id, payload)
+
+
 @rpc("any_peer", "call_local", "reliable")
 func sync_peer_profile_rpc(peer_id: int, prof_data: Dictionary) -> void:
 	var sender: int = multiplayer.get_remote_sender_id() if is_inside_tree() and multiplayer != null else 0
@@ -894,15 +933,8 @@ func sync_peer_profile_rpc(peer_id: int, prof_data: Dictionary) -> void:
 	_resize_hotbar_to_skill(peer_id)
 	_emit_all_for_peer(peer_id)
 	_applying_remote_rpc = prev_guard
-	if (
-		sender != 0
-		and NetworkManager != null
-		and NetworkManager.is_online_multiplayer
-		and NetworkManager.is_host()
-		and is_inside_tree()
-		and multiplayer.multiplayer_peer != null
-	):
-		_rpc_sync_peer_profile.rpc(peer_id, profiles[peer_id] as Dictionary)
+	if sender != 0:
+		_forward_peer_profile_to_other_clients(peer_id)
 
 
 @rpc("any_peer", "call_remote", "reliable")
@@ -919,8 +951,7 @@ func _rpc_client_push_profile_to_host(peer_id: int, prof_data: Dictionary) -> vo
 	_resize_hotbar_to_skill(peer_id)
 	_emit_all_for_peer(peer_id)
 	_applying_remote_rpc = prev_guard
-	if NetworkManager.is_online_multiplayer and is_inside_tree() and multiplayer != null and multiplayer.multiplayer_peer != null:
-		_rpc_sync_peer_profile.rpc(peer_id, profiles[peer_id] as Dictionary)
+	_forward_peer_profile_to_other_clients(peer_id)
 
 
 @rpc("authority", "call_remote", "reliable")
