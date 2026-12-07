@@ -155,7 +155,7 @@ transform = Transform3D(0, 0, -1, 0, 1, 0, 1, 0, 0, 12.5, 0, 6)
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 19, 1.125, 11.5)
 
 [node name="SecurityCamera" parent="RichHouse_01" instance=ExtResource("7_cam")]
-transform = Transform3D(0, 0, 1, 0, 1, 0, -1, 0, 0, 13.4, 3.2, 6)
+transform = Transform3D(0, 0, -1, 0, 1, 0, 1, 0, 0, 13.4, 3.2, 6)
 
 [node name="RichGuardInterior" parent="RichHouse_01" instance=ExtResource("10_guard")]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 16.5, 0, 6)
@@ -200,7 +200,7 @@ transform = Transform3D(0, 0, 1, 0, 1, 0, -1, 0, 0, -12.5, 0, -14)
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -19, 1.125, -8.5)
 
 [node name="SecurityCamera" parent="RichHouse_02" instance=ExtResource("7_cam")]
-transform = Transform3D(0, 0, -1, 0, 1, 0, 1, 0, 0, -13.4, 3.2, -14)
+transform = Transform3D(0, 0, 1, 0, 1, 0, -1, 0, 0, -13.4, 3.2, -14)
 
 [node name="RichGuardInterior" parent="RichHouse_02" instance=ExtResource("10_guard")]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -16.5, 0, -14)

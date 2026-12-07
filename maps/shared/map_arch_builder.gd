@@ -759,6 +759,134 @@ static func add_street_lamp(parent: Node3D, node_name: String, pos: Vector3, lig
 	return root_n
 
 
+static var _grass_mesh_cache: Mesh = null
+static var _grass_mat_cache: Material = null
+
+
+static func _get_or_build_grass_mesh_and_mat() -> Dictionary:
+	if _grass_mesh_cache == null:
+		var glb_inst: Node3D = _try_instantiate_glb("res://assets/models/props/grass_tuft.glb")
+		if glb_inst != null:
+			var found_mi: MeshInstance3D = _find_first_mesh_instance(glb_inst)
+			if found_mi != null and found_mi.mesh != null:
+				_grass_mesh_cache = found_mi.mesh
+			glb_inst.free()
+		if _grass_mesh_cache == null:
+			_grass_mesh_cache = _build_fallback_grass_tuft_mesh()
+
+	if _grass_mat_cache == null:
+		var shader_path: String = "res://assets/shaders/wind_grass.gdshader"
+		var sh: Shader = null
+		if ResourceLoader.exists(shader_path):
+			sh = load(shader_path) as Shader
+		elif FileAccess.file_exists(shader_path):
+			var s_code: String = FileAccess.get_file_as_string(shader_path)
+			if not s_code.is_empty():
+				sh = Shader.new()
+				sh.code = s_code
+		if sh != null:
+			var smat: ShaderMaterial = ShaderMaterial.new()
+			smat.shader = sh
+			_grass_mat_cache = smat
+		else:
+			var fmat: StandardMaterial3D = make_flat_mat(Color(0.24, 0.56, 0.28), 0.88, 0.02)
+			fmat.vertex_color_use_as_albedo = true
+			fmat.cull_mode = BaseMaterial3D.CULL_DISABLED
+			_grass_mat_cache = fmat
+
+	return {"mesh": _grass_mesh_cache, "mat": _grass_mat_cache}
+
+
+static func _find_first_mesh_instance(node: Node) -> MeshInstance3D:
+	if node is MeshInstance3D:
+		return node as MeshInstance3D
+	for ch: Node in node.get_children():
+		var res: MeshInstance3D = _find_first_mesh_instance(ch)
+		if res != null:
+			return res
+	return null
+
+
+static func _build_fallback_grass_tuft_mesh() -> ArrayMesh:
+	var st: SurfaceTool = SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var base_c: Color = Color(0.12, 0.28, 0.14, 1.0)
+	var tip_c: Color = Color(0.32, 0.68, 0.30, 1.0)
+	for b_i: int in range(4):
+		var ang: float = float(b_i) * (TAU / 4.0) + 0.35
+		var dx: float = cos(ang) * 0.05
+		var dz: float = sin(ang) * 0.05
+		var tx: float = cos(ang + 0.4) * 0.10
+		var tz: float = sin(ang + 0.4) * 0.10
+		st.set_normal(Vector3(0.0, 1.0, 0.0))
+		st.set_color(base_c)
+		st.add_vertex(Vector3(-dz, 0.0, dx))
+		st.set_color(base_c)
+		st.add_vertex(Vector3(dz, 0.0, -dx))
+		st.set_color(tip_c)
+		st.add_vertex(Vector3(tx, 0.32, tz))
+	return st.commit()
+
+
+## Scatters faceted wind-animated `grass_tuft.glb` (`wind_grass.gdshader`) via a single GPU `MultiMeshInstance3D`!
+## Strictly skips `absf(x) <= min_abs_x` (roads/sidewalks) and all `excluded_rects` (house/garage footprints).
+static func populate_lawn_grass_multimesh(
+	parent: Node3D,
+	node_name: String,
+	area_bounds: Rect2,
+	excluded_rects: Array[Rect2],
+	target_count: int = 380,
+	rng_seed: int = 1337,
+	min_abs_x: float = 7.9
+) -> MultiMeshInstance3D:
+	var pair: Dictionary = _get_or_build_grass_mesh_and_mat()
+	var g_mesh: Mesh = pair["mesh"] as Mesh
+	var g_mat: Material = pair["mat"] as Material
+
+	var rng: RandomNumberGenerator = RandomNumberGenerator.new()
+	rng.seed = rng_seed
+
+	var valid_xforms: Array[Transform3D] = []
+	var max_attempts: int = maxi(target_count * 12, 400)
+	var attempts: int = 0
+	while valid_xforms.size() < target_count and attempts < max_attempts:
+		attempts += 1
+		var px: float = rng.randf_range(area_bounds.position.x, area_bounds.end.x)
+		if min_abs_x > 0.01 and absf(px) <= min_abs_x:
+			continue
+		var pz: float = rng.randf_range(area_bounds.position.y, area_bounds.end.y)
+		var pt2: Vector2 = Vector2(px, pz)
+		var blocked: bool = false
+		for ex: Rect2 in excluded_rects:
+			if ex.has_point(pt2):
+				blocked = true
+				break
+		if blocked:
+			continue
+
+		var yaw: float = rng.randf_range(0.0, TAU)
+		var sc_xz: float = rng.randf_range(1.15, 1.60)
+		var sc_y: float = rng.randf_range(1.15, 1.60)
+		var basis: Basis = Basis(Vector3.UP, yaw).scaled(Vector3(sc_xz, sc_y, sc_xz))
+		valid_xforms.append(Transform3D(basis, Vector3(px, 0.0, pz)))
+
+	var mm: MultiMesh = MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.mesh = g_mesh
+	mm.instance_count = valid_xforms.size()
+	for i: int in range(valid_xforms.size()):
+		mm.set_instance_transform(i, valid_xforms[i])
+
+	var mmi: MultiMeshInstance3D = MultiMeshInstance3D.new()
+	mmi.name = node_name
+	mmi.multimesh = mm
+	mmi.material_override = g_mat
+	mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mmi.set_meta("grass_transforms", valid_xforms)
+	parent.add_child(mmi)
+	return mmi
+
+
 static func create_daytime_hideout_environment(parent: Node3D) -> void:
 	var env_node: WorldEnvironment = WorldEnvironment.new()
 	env_node.name = "DaytimeWorldEnvironment"

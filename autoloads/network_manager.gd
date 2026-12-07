@@ -40,6 +40,9 @@ var auto_change_scene_tree: bool = true
 
 var _enet_peer: ENetMultiplayerPeer = null
 var _scene_ready_peers: Dictionary = {}
+var _fade_layer: CanvasLayer = null
+var _fade_rect: ColorRect = null
+var _fade_tween: Tween = null
 
 
 func _init() -> void:
@@ -399,6 +402,8 @@ func _apply_scene_transition(
 	var should_switch_tree: bool = auto_change_scene_tree and is_inside_tree()
 	if should_switch_tree and (get_tree().current_scene != null or force_tree_change):
 		if ResourceLoader.exists(scene_path):
+			if DisplayServer.get_name() != "headless":
+				_play_scene_transition_fade(0.25)
 			err = get_tree().change_scene_to_file(scene_path)
 
 	var my_id: int = get_local_peer_id()
@@ -528,3 +533,41 @@ func _on_connection_failed() -> void:
 func _on_server_disconnected() -> void:
 	disconnect_network()
 	server_disconnected_event.emit()
+
+
+func _ensure_transition_fade_layer() -> void:
+	if _fade_layer != null and is_instance_valid(_fade_layer):
+		return
+	_fade_layer = CanvasLayer.new()
+	_fade_layer.name = "SceneTransitionFadeLayer"
+	_fade_layer.layer = 120
+	add_child(_fade_layer)
+
+	_fade_rect = ColorRect.new()
+	_fade_rect.name = "FadeCurtainRect"
+	_fade_rect.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_fade_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_fade_rect.color = Color(0.03, 0.04, 0.06, 0.0)
+	_fade_rect.visible = false
+	_fade_layer.add_child(_fade_rect)
+
+
+func _play_scene_transition_fade(duration_sec: float = 0.25) -> void:
+	if DisplayServer.get_name() == "headless" or not auto_change_scene_tree or not is_inside_tree():
+		return
+	_ensure_transition_fade_layer()
+	if _fade_rect == null or not is_instance_valid(_fade_rect):
+		return
+	if _fade_tween != null and _fade_tween.is_valid():
+		_fade_tween.kill()
+	_fade_rect.visible = true
+	_fade_rect.color = Color(0.03, 0.04, 0.06, 1.0)
+	_fade_tween = create_tween()
+	_fade_tween.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	_fade_tween.tween_property(_fade_rect, "color:a", 0.0, maxf(duration_sec, 0.05))
+	_fade_tween.tween_callback(_hide_fade_rect_after_tween)
+
+
+func _hide_fade_rect_after_tween() -> void:
+	if _fade_rect != null and is_instance_valid(_fade_rect):
+		_fade_rect.visible = false

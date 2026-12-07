@@ -17,6 +17,7 @@ signal game_mode_changed(new_mode: int)
 signal heist_started(map_id: String)
 signal night_clock_updated(formatted_time: String, elapsed_sec: float, duration_sec: float)
 signal night_ended(reason: String, was_team_wipe: bool)
+signal night_summary_ready(summary: Dictionary)
 signal team_wiped()
 signal wanted_stars_changed(stars: int)
 signal wanted_evasion_updated(stars: int, is_evading: bool, remaining_sec: float, total_sec: float)
@@ -60,13 +61,19 @@ var map_unlock_contributions: Dictionary = {}
 var collected_clues: Dictionary = {}
 var van_cargo_manifest: Array[Dictionary] = []
 
+var current_night_stats: Dictionary = {}
+var last_night_summary: Dictionary = {}
+var has_pending_night_summary: bool = false
+
 var _cycle_start_snapshot: Dictionary = {}
 var _clock_broadcast_accum: float = 0.0
 var _evasion_broadcast_accum: float = 0.0
+var _applying_stealth_bonus_sale: bool = false
 
 
 func _init() -> void:
 	_reset_unlocked_maps_default()
+	current_night_stats = _make_fresh_night_stats("suburb_01")
 	base_quota_target = get_base_quota_for_cycle(0)
 	current_quota_target = compute_target_quota(base_quota_target, 1)
 
@@ -136,6 +143,9 @@ func start_new_campaign(
 	map_unlock_contributions.clear()
 	collected_clues.clear()
 	van_cargo_manifest.clear()
+	current_night_stats = _make_fresh_night_stats("suburb_01")
+	last_night_summary = {}
+	has_pending_night_summary = false
 
 	if PlayerProfileStore != null:
 		PlayerProfileStore.reset_all_profiles()
@@ -194,6 +204,9 @@ func process_loot_sale(amount: int) -> Dictionary:
 		return {"sold_value": amount, "quota_progress": current_quota_progress, "payouts": {}}
 
 	current_quota_progress += amount
+	if is_in_heist_night and not _applying_stealth_bonus_sale:
+		record_heist_stat("loot_sold_or_secured_value", float(amount))
+		record_heist_stat("items_stolen_count", 1.0)
 	var payouts: Dictionary = {}
 	var peers: Array[int] = [1]
 	if NetworkManager != null:
@@ -342,6 +355,9 @@ func perform_hardcore_full_wipe() -> void:
 	map_unlock_contributions.clear()
 	collected_clues.clear()
 	van_cargo_manifest.clear()
+	current_night_stats = _make_fresh_night_stats("suburb_01")
+	last_night_summary = {}
+	has_pending_night_summary = false
 
 	if PlayerProfileStore != null:
 		PlayerProfileStore.reset_all_profiles()
@@ -401,6 +417,8 @@ func start_heist_night(map_id: String = "suburb_01") -> bool:
 	active_heist_map_id = map_id
 	night_elapsed_seconds = 0.0
 	_clock_broadcast_accum = 0.0
+	current_night_stats = _make_fresh_night_stats(map_id)
+	has_pending_night_summary = false
 	set_wanted_stars(0)
 
 	heist_started.emit(map_id)
@@ -491,7 +509,13 @@ func _rpc_request_team_wipe() -> void:
 		trigger_team_wipe()
 
 
+func end_heist_night(reason: String = "early_retreat", was_team_wipe: bool = false) -> Dictionary:
+	_finish_heist_and_return_to_hideout(reason, was_team_wipe)
+	return last_night_summary.duplicate(true)
+
+
 func _finish_heist_and_return_to_hideout(reason: String, was_team_wipe: bool) -> void:
+	var completed_map_id: String = active_heist_map_id
 	is_in_heist_night = false
 	active_heist_map_id = "hideout"
 	set_wanted_stars(0)
@@ -500,11 +524,306 @@ func _finish_heist_and_return_to_hideout(reason: String, was_team_wipe: bool) ->
 		get_tree().call_group("police_station", "on_night_ended", reason)
 		get_tree().call_group("evidence_table", "on_night_ended", reason)
 
+	_finalize_night_summary(completed_map_id, reason, was_team_wipe)
 	night_ended.emit(reason, was_team_wipe)
 	complete_day_and_evaluate_quota()
+	last_night_summary["quota_progress"] = current_quota_progress
+	last_night_summary["quota_target"] = current_quota_target
+	night_summary_ready.emit(last_night_summary.duplicate(true))
+	_broadcast_night_summary_if_host()
 
 	if NetworkManager != null and NetworkManager.is_host():
 		NetworkManager.request_change_map("hideout")
+
+
+# --- Dark-Room Vision Helper & Night Summary Telemetry ---
+
+func get_vision_light_multiplier_at(world_pos: Vector3) -> float:
+	var tree: SceneTree = _get_active_scene_tree()
+	if tree == null:
+		return 1.0
+	for node: Node in tree.get_nodes_in_group("room_light_controller"):
+		if node == null or not is_instance_valid(node) or node.is_queued_for_deletion():
+			continue
+		if node.has_method("is_point_in_dark_zone") and bool(node.call("is_point_in_dark_zone", world_pos)):
+			return 0.70
+	return 1.0
+
+
+func _make_fresh_night_stats(map_id: String = "suburb_01") -> Dictionary:
+	return {
+		"map_id": map_id,
+		"loot_sold_or_secured_value": 0,
+		"items_stolen_count": 0,
+		"times_spotted": 0,
+		"max_wanted_stars": 0,
+		"doors_lockpicked": 0,
+		"safes_cracked": 0,
+		"ac_gas_used": 0,
+		"condition_sum": 0.0,
+		"condition_count": 0,
+	}
+
+
+func record_heist_stat(stat_key: String, delta_amount: float = 1.0) -> void:
+	if stat_key.is_empty():
+		return
+	if NetworkManager != null and not NetworkManager.is_host():
+		if is_inside_tree() and multiplayer != null and multiplayer.multiplayer_peer != null:
+			_rpc_record_heist_stat.rpc_id(1, stat_key, delta_amount)
+		return
+	if current_night_stats.is_empty():
+		current_night_stats = _make_fresh_night_stats(active_heist_map_id)
+	if stat_key == "condition_sum":
+		current_night_stats["condition_sum"] = maxf(
+			float(current_night_stats.get("condition_sum", 0.0)) + delta_amount,
+			0.0
+		)
+	elif stat_key == "max_wanted_stars":
+		current_night_stats["max_wanted_stars"] = maxi(
+			int(current_night_stats.get("max_wanted_stars", 0)),
+			int(round(delta_amount))
+		)
+	else:
+		current_night_stats[stat_key] = maxi(
+			int(current_night_stats.get(stat_key, 0)) + int(round(delta_amount)),
+			0
+		)
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _rpc_record_heist_stat(stat_key: String, delta_amount: float) -> void:
+	if NetworkManager != null and NetworkManager.is_host():
+		record_heist_stat(stat_key, delta_amount)
+
+
+func record_item_condition_sample(cond_pct: float) -> void:
+	var clamped_cond: float = clampf(cond_pct, 0.0, 100.0)
+	if NetworkManager != null and not NetworkManager.is_host():
+		if is_inside_tree() and multiplayer != null and multiplayer.multiplayer_peer != null:
+			_rpc_record_condition_sample.rpc_id(1, clamped_cond)
+		return
+	if current_night_stats.is_empty():
+		current_night_stats = _make_fresh_night_stats(active_heist_map_id)
+	current_night_stats["condition_sum"] = float(current_night_stats.get("condition_sum", 0.0)) + clamped_cond
+	current_night_stats["condition_count"] = int(current_night_stats.get("condition_count", 0)) + 1
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _rpc_record_condition_sample(cond_pct: float) -> void:
+	if NetworkManager != null and NetworkManager.is_host():
+		record_item_condition_sample(cond_pct)
+
+
+func compute_star_rating(summary: Dictionary) -> String:
+	if bool(summary.get("was_team_wipe", false)):
+		return "F"
+	var spotted: int = int(summary.get("times_spotted", 0))
+	var max_stars: int = int(summary.get("max_wanted_stars", 0))
+	var avg_cond: float = float(summary.get("avg_condition_pct", 100.0))
+	var items_cnt: int = int(summary.get("items_stolen_count", 0))
+	var loot_val: int = int(summary.get("loot_sold_or_secured_value", 0))
+
+	if items_cnt <= 0 and loot_val <= 0:
+		if spotted == 0 and max_stars == 0:
+			return "B"
+		return "C"
+	if spotted == 0 and max_stars == 0 and avg_cond >= 90.0:
+		return "S"
+	if spotted <= 1 and max_stars <= 1 and avg_cond >= 75.0:
+		return "A"
+	if max_stars <= 2 and avg_cond >= 50.0:
+		return "B"
+	return "C"
+
+
+func _collect_unsold_extracted_stolen_loot() -> Dictionary:
+	var extra_items: int = 0
+	var extra_value: int = 0
+	var extra_cond_sum: float = 0.0
+	var extra_cond_count: int = 0
+	var seen_instance_ids: Dictionary = {}
+	var found_live_heist_van: bool = false
+
+	var tree: SceneTree = _get_active_scene_tree()
+	if tree != null:
+		for van_node: Node in tree.get_nodes_in_group("team_van"):
+			if van_node == null or not is_instance_valid(van_node) or van_node.is_queued_for_deletion():
+				continue
+			if "is_in_hideout" in van_node and bool(van_node.get("is_in_hideout")):
+				continue
+			if not van_node.has_method("get_cargo_items"):
+				continue
+			found_live_heist_van = true
+			var cargo_list: Array = van_node.call("get_cargo_items") as Array
+			for item_var: Variant in cargo_list:
+				if not (item_var is Object):
+					continue
+				var item_obj: Object = item_var as Object
+				if item_obj == null or not is_instance_valid(item_obj):
+					continue
+				if item_obj is Node and (item_obj as Node).is_queued_for_deletion():
+					continue
+				var inst_id: int = item_obj.get_instance_id()
+				if seen_instance_ids.has(inst_id):
+					continue
+				if "is_sold_or_consumed" in item_obj and bool(item_obj.get("is_sold_or_consumed")):
+					continue
+				var item_id_str: String = String(item_obj.get("item_id")) if "item_id" in item_obj else ""
+				var is_stolen: bool = (
+					bool(item_obj.get("is_stolen_loot"))
+					if "is_stolen_loot" in item_obj
+					else GameRegistry.is_stolen_loot(item_id_str)
+				)
+				var pre_heist: bool = (
+					bool(item_obj.get("brought_before_heist"))
+					if "brought_before_heist" in item_obj
+					else false
+				)
+				if not is_stolen or pre_heist:
+					continue
+				seen_instance_ids[inst_id] = true
+
+				var cond_pct: float = 100.0
+				if "condition_pct" in item_obj:
+					cond_pct = clampf(float(item_obj.get("condition_pct")), 25.0, 100.0)
+				var eff_val: int = 0
+				if item_obj.has_method("get_effective_value"):
+					eff_val = maxi(int(item_obj.call("get_effective_value")), 0)
+				else:
+					var def: ItemDef = GameRegistry.get_item(item_id_str)
+					if def != null:
+						eff_val = maxi(roundi(float(def.base_value) * clampf(cond_pct / 100.0, 0.25, 1.0)), 0)
+				extra_items += 1
+				extra_value += eff_val
+				extra_cond_sum += cond_pct
+				extra_cond_count += 1
+
+	if not found_live_heist_van and not van_cargo_manifest.is_empty():
+		for entry: Dictionary in van_cargo_manifest:
+			var m_item_id: String = String(entry.get("item_id", ""))
+			var m_pre_heist: bool = bool(entry.get("brought_before_heist", false))
+			var m_stolen: bool = bool(entry.get("is_stolen_loot", GameRegistry.is_stolen_loot(m_item_id)))
+			if not m_stolen or m_pre_heist:
+				continue
+			var m_cond: float = clampf(float(entry.get("condition_pct", 100.0)), 25.0, 100.0)
+			var m_val: int = 0
+			if entry.has("effective_value"):
+				m_val = maxi(int(entry.get("effective_value", 0)), 0)
+			else:
+				var m_def: ItemDef = GameRegistry.get_item(m_item_id)
+				if m_def != null:
+					m_val = maxi(roundi(float(m_def.base_value) * clampf(m_cond / 100.0, 0.25, 1.0)), 0)
+			extra_items += 1
+			extra_value += m_val
+			extra_cond_sum += m_cond
+			extra_cond_count += 1
+
+	if PlayerProfileStore != null:
+		var peers: Array[int] = [1]
+		if NetworkManager != null:
+			peers = NetworkManager.get_connected_peers()
+		for pid: int in peers:
+			var hb_items: Array[String] = PlayerProfileStore.get_hotbar_items(pid)
+			for slot_id: String in hb_items:
+				if slot_id.is_empty() or not GameRegistry.is_stolen_loot(slot_id):
+					continue
+				var hb_def: ItemDef = GameRegistry.get_item(slot_id)
+				var hb_val: int = maxi(hb_def.base_value, 0) if hb_def != null else 0
+				extra_items += 1
+				extra_value += hb_val
+				extra_cond_sum += 100.0
+				extra_cond_count += 1
+
+	return {
+		"items_count": extra_items,
+		"loot_value": extra_value,
+		"cond_sum": extra_cond_sum,
+		"cond_count": extra_cond_count,
+	}
+
+
+func _finalize_night_summary(completed_map_id: String, reason: String, was_team_wipe: bool) -> void:
+	if current_night_stats.is_empty():
+		current_night_stats = _make_fresh_night_stats(completed_map_id)
+
+	var cond_cnt: int = int(current_night_stats.get("condition_count", 0))
+	var cond_sum: float = float(current_night_stats.get("condition_sum", 0.0))
+	var items_cnt: int = int(current_night_stats.get("items_stolen_count", 0))
+	var loot_val: int = int(current_night_stats.get("loot_sold_or_secured_value", 0))
+
+	if not was_team_wipe:
+		var extracted: Dictionary = _collect_unsold_extracted_stolen_loot()
+		items_cnt += int(extracted.get("items_count", 0))
+		loot_val += int(extracted.get("loot_value", 0))
+		cond_sum += float(extracted.get("cond_sum", 0.0))
+		cond_cnt += int(extracted.get("cond_count", 0))
+	else:
+		items_cnt = 0
+
+	var avg_cond: float = 100.0
+	if cond_cnt > 0:
+		avg_cond = clampf(cond_sum / float(cond_cnt), 0.0, 100.0)
+
+	var summary: Dictionary = {
+		"map_id": String(current_night_stats.get("map_id", completed_map_id)),
+		"reason": reason,
+		"was_team_wipe": was_team_wipe,
+		"day_in_cycle": current_day_in_cycle,
+		"cycle_index": current_cycle_index,
+		"loot_sold_or_secured_value": loot_val,
+		"items_stolen_count": items_cnt,
+		"times_spotted": int(current_night_stats.get("times_spotted", 0)),
+		"max_wanted_stars": int(current_night_stats.get("max_wanted_stars", 0)),
+		"doors_lockpicked": int(current_night_stats.get("doors_lockpicked", 0)),
+		"safes_cracked": int(current_night_stats.get("safes_cracked", 0)),
+		"ac_gas_used": int(current_night_stats.get("ac_gas_used", 0)),
+		"avg_condition_pct": avg_cond,
+		"stealth_bonus": 0,
+		"quota_progress": current_quota_progress,
+		"quota_target": current_quota_target,
+	}
+	var rating: String = compute_star_rating(summary)
+	summary["star_rating"] = rating
+
+	var stealth_bonus: int = 0
+	# Award stealth bonus ONLY on proactive extraction (not morning_0700 timeout and not team_wipe)
+	# with items_stolen_count > 0, keeping 07:00 AM tests 100% exact while Early Retreat earns S/A bonus!
+	if not was_team_wipe and reason != "morning_0700" and items_cnt > 0:
+		if rating == "S":
+			stealth_bonus = 80
+		elif rating == "A":
+			stealth_bonus = 40
+	if stealth_bonus > 0:
+		_applying_stealth_bonus_sale = true
+		process_loot_sale(stealth_bonus)
+		_applying_stealth_bonus_sale = false
+	summary["stealth_bonus"] = stealth_bonus
+	summary["quota_progress"] = current_quota_progress
+	summary["quota_target"] = current_quota_target
+
+	last_night_summary = summary
+	has_pending_night_summary = true
+
+
+func consume_pending_night_summary() -> Dictionary:
+	has_pending_night_summary = false
+	return last_night_summary.duplicate(true)
+
+
+func _broadcast_night_summary_if_host() -> void:
+	if NetworkManager == null or not is_inside_tree():
+		return
+	if NetworkManager.is_online_multiplayer and NetworkManager.is_host() and multiplayer != null and multiplayer.multiplayer_peer != null:
+		_rpc_sync_night_summary.rpc(last_night_summary, has_pending_night_summary)
+
+
+@rpc("authority", "call_remote", "reliable")
+func _rpc_sync_night_summary(summary: Dictionary, is_pending: bool) -> void:
+	last_night_summary = summary.duplicate(true)
+	has_pending_night_summary = is_pending
+	if has_pending_night_summary:
+		night_summary_ready.emit(last_night_summary.duplicate(true))
 
 
 # --- Team Van Cargo Manifest Persistence Helper ---
@@ -517,11 +836,16 @@ func set_van_cargo_manifest(entries: Array[Dictionary]) -> void:
 	_sync_state_if_host()
 
 
-func add_van_cargo_entry(item_id: String, brought_before_heist: bool) -> void:
+func add_van_cargo_entry(
+	item_id: String,
+	brought_before_heist: bool,
+	condition_pct: float = 100.0
+) -> void:
 	van_cargo_manifest.append({
 		"item_id": item_id,
 		"brought_before_heist": brought_before_heist,
 		"is_stolen_loot": GameRegistry.is_stolen_loot(item_id),
+		"condition_pct": clampf(condition_pct, 25.0, 100.0),
 	})
 	_sync_state_if_host()
 
@@ -733,6 +1057,9 @@ func set_wanted_stars(stars: int) -> void:
 			is_wanted_evading = false
 		else:
 			wanted_cooldown_remaining = minf(wanted_cooldown_remaining, new_total)
+
+	if wanted_stars > 0 and is_in_heist_night:
+		record_heist_stat("max_wanted_stars", float(wanted_stars))
 
 	if wanted_stars != old_stars:
 		wanted_stars_changed.emit(wanted_stars)

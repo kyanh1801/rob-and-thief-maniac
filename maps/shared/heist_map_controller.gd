@@ -5,9 +5,13 @@ extends Node3D
 ## - "suburb_01" (Map 1: Khu Ngoại Ô Nhỏ — 3 Suburban Houses + 2 Rich Houses + Police Station)
 ## - "mansion_district" (Map 2: Khu Biệt Thự Cao Cấp — Quota Milestone 1 + $800)
 ## - "secret_vault" (Special Map: Kho Bạc Ngầm Bí Mật — 3/3 Secret Dossiers)
-## Wave 3 "Indie Craft" Overhaul: SSAO + soft shadows, triplanar stylized textures, pitched gable roofs
-## with chimneys, porch lanterns, window/door trims, interior partitions & rugs, furniture (`sofa_couch`,
-## `kitchen_fridge`, `floor_lamp`), yard trees/mailboxes/bins, precinct neon facade, and ZERO floating billboards!
+## Wave 5 Deep Simulation & Anti-Slop Polish:
+## - SearchableContainer3D (`drawer_desk` & `kitchen_cabinet`), MountedSafe3D, LightSwitch3D,
+##   BreakerBox3D, AlarmKeypad3D + flush non-billboard AlarmCodeNote, and outdoor ACUnit3D
+## - GPU `MultiMeshInstance3D` swaying wind grass (`grass_tuft.glb` + `wind_grass.gdshader`)
+## - Dynamic Night-to-Dawn sky progression (`21:00 -> 07:00`, `update_sky_for_night_progress`)
+
+const AlarmNoteScript: GDScript = preload("res://maps/shared/alarm_code_note_3d.gd")
 
 @export_enum("suburb_01", "mansion_district", "secret_vault") var map_preset: String = "suburb_01"
 
@@ -20,12 +24,16 @@ const SPAWN_OFFSETS_FROM_VAN: Array[Vector3] = [
 
 @onready var team_van: TeamVan3D = get_node_or_null("TeamVan3D") as TeamVan3D
 var _cargo_saved_on_exit: bool = false
+var _footprint_exclusions: Array[Rect2] = []
+var _last_sky_progress: float = -1.0
 
 
 func _ready() -> void:
 	add_to_group("heist_map")
+	_footprint_exclusions.clear()
 	_build_environment_and_architecture()
 	_build_district_navigation_region()
+	update_sky_for_night_progress(0.0)
 
 	if team_van != null:
 		team_van.is_in_hideout = false
@@ -51,6 +59,56 @@ func _ready() -> void:
 			var icb: Callable = Callable(self, "_on_player_info_updated")
 			if not nm.is_connected("player_info_updated", icb):
 				nm.connect("player_info_updated", icb)
+
+
+func _process(_delta: float) -> void:
+	var gs: Node = AutoloadBridge.get_autoload(get_tree(), "GameSession")
+	if gs == null or not ("night_elapsed_seconds" in gs):
+		return
+	var elapsed: float = float(gs.get("night_elapsed_seconds"))
+	var dur: float = 660.0
+	if "night_duration_seconds" in gs and float(gs.get("night_duration_seconds")) > 10.0:
+		dur = float(gs.get("night_duration_seconds"))
+	var prog: float = clampf(elapsed / dur, 0.0, 1.0)
+	if absf(prog - _last_sky_progress) >= 0.004:
+		update_sky_for_night_progress(prog)
+
+
+## Smoothly transitions NightWorldEnvironment & CrispMoonLight from starry midnight blue (`0.0..0.72`)
+## into a warm golden-amber dawn (`0.72..1.0` / `04:15 -> 07:00`)!
+func update_sky_for_night_progress(progress_0_to_1: float) -> void:
+	var p: float = clampf(progress_0_to_1, 0.0, 1.0)
+	_last_sky_progress = p
+
+	var dawn_t: float = 0.0
+	if p > 0.72:
+		dawn_t = smoothstep(0.72, 1.0, p)
+
+	var env_node: WorldEnvironment = get_node_or_null("NightWorldEnvironment") as WorldEnvironment
+	if env_node != null and env_node.environment != null:
+		var env: Environment = env_node.environment
+		if env.sky != null and env.sky.sky_material is ProceduralSkyMaterial:
+			var sm: ProceduralSkyMaterial = env.sky.sky_material as ProceduralSkyMaterial
+			sm.sky_top_color = Color(0.02, 0.04, 0.10).lerp(Color(0.18, 0.34, 0.62), dawn_t)
+			sm.sky_horizon_color = Color(0.06, 0.11, 0.22).lerp(Color(0.98, 0.60, 0.32), dawn_t)
+			sm.ground_bottom_color = Color(0.01, 0.02, 0.04).lerp(Color(0.14, 0.12, 0.12), dawn_t)
+			sm.ground_horizon_color = Color(0.04, 0.07, 0.14).lerp(Color(0.52, 0.34, 0.24), dawn_t)
+
+		env.ambient_light_color = Color(0.18, 0.24, 0.38).lerp(Color(0.62, 0.50, 0.44), dawn_t)
+		env.ambient_light_energy = lerpf(0.54, 0.74, dawn_t)
+		var base_fog: float = 0.009 if map_preset != "secret_vault" else 0.011
+		env.fog_light_color = Color(0.05, 0.09, 0.18).lerp(Color(0.62, 0.40, 0.26), dawn_t)
+		env.fog_density = lerpf(base_fog, base_fog * 0.72, dawn_t)
+
+	var moon: DirectionalLight3D = get_node_or_null("CrispMoonLight") as DirectionalLight3D
+	if moon != null:
+		moon.light_color = Color(0.66, 0.80, 1.0).lerp(Color(1.0, 0.78, 0.48), dawn_t)
+		moon.light_energy = lerpf(0.76, 1.06, dawn_t)
+		moon.rotation_degrees = Vector3(
+			lerpf(-52.0, -24.0, dawn_t),
+			lerpf(32.0, -42.0, dawn_t),
+			0.0
+		)
 
 
 func _on_peers_changed(_peers: Array) -> void:
@@ -110,6 +168,52 @@ func _persist_van_cargo_to_session(was_team_wipe: bool) -> void:
 		gs.set_meta("van_cargo_manifest", manifest)
 
 
+func _spawn_wave5_interactable(
+	parent: Node3D,
+	scene_path: String,
+	script_path: String,
+	node_name: String,
+	local_pos: Vector3,
+	rot_y_deg: float,
+	props: Dictionary = {},
+	nav_obstacle_size: Vector3 = Vector3.ZERO
+) -> Node3D:
+	var inst: Node3D = null
+	if ResourceLoader.exists(scene_path):
+		var ps: PackedScene = load(scene_path) as PackedScene
+		if ps != null:
+			inst = ps.instantiate() as Node3D
+	if inst == null and ResourceLoader.exists(script_path):
+		var scr: GDScript = load(script_path) as GDScript
+		if scr != null:
+			var obj: Variant = scr.new()
+			if obj is Node3D:
+				inst = obj as Node3D
+	if inst == null:
+		return null
+
+	inst.name = node_name
+	inst.position = local_pos
+	inst.rotation_degrees.y = rot_y_deg
+	for k: Variant in props.keys():
+		var prop_key: String = str(k)
+		if prop_key in inst:
+			inst.set(prop_key, props[k])
+	if nav_obstacle_size.length_squared() > 0.01:
+		inst.add_to_group("nav_wall_obstacle")
+		inst.set_meta("nav_box_size", nav_obstacle_size)
+	parent.add_child(inst)
+	return inst
+
+
+func _configure_light_zone_world_aabb(ctrl_node: Node3D, world_aabb: AABB) -> void:
+	if ctrl_node == null or not is_instance_valid(ctrl_node):
+		return
+	if "zone_aabb_local" in ctrl_node:
+		var local_box: AABB = ctrl_node.global_transform.affine_inverse() * world_aabb
+		ctrl_node.set("zone_aabb_local", local_box)
+
+
 func _build_environment_and_architecture() -> void:
 	if get_node_or_null("NightWorldEnvironment") == null:
 		var fog_d: float = 0.009 if map_preset != "secret_vault" else 0.011
@@ -128,8 +232,6 @@ func _build_environment_and_architecture() -> void:
 			_build_secret_vault_geometry(arch)
 
 
-## Builds textured grass terrain, asphalt road, concrete sidewalks + curbs, precinct forecourt,
-## street lamps, and outer perimeter forest silhouette (`road_north_cutoff_z` stops before PoliceStation!).
 func _build_street_spine(arch: Node3D, z_terrain_min: float, road_north_cutoff_z: float, z_max: float) -> void:
 	var grass_mat: StandardMaterial3D = MapArchBuilder.make_textured_mat("grass_turf.png", Color(0.22, 0.38, 0.24), 0.24, 0.94, 0.0)
 	var road_mat: StandardMaterial3D = MapArchBuilder.make_textured_mat("asphalt_road.png", Color(0.26, 0.28, 0.33), 0.30, 0.88, 0.04)
@@ -154,7 +256,6 @@ func _build_street_spine(arch: Node3D, z_terrain_min: float, road_north_cutoff_z
 	MapArchBuilder.add_static_box(arch, "CurbWest", Vector3(-5.55, 0.05, road_mid), Vector3(0.18, 0.10, road_span), curb_mat, false)
 	MapArchBuilder.add_static_box(arch, "CurbEast", Vector3(5.55, 0.05, road_mid), Vector3(0.18, 0.10, road_span), curb_mat, false)
 
-	# Stone forecourt apron between road end and Police Station front entrance
 	MapArchBuilder.add_static_box(arch, "StationForecourt", Vector3(0.0, 0.015, road_north_cutoff_z - 1.5), Vector3(15.6, 0.03, 3.2), plaza_mat, false)
 
 	var dash_z: float = road_north_cutoff_z + 3.0
@@ -174,7 +275,9 @@ func _build_street_spine(arch: Node3D, z_terrain_min: float, road_north_cutoff_z
 		lamp_z -= 16.0
 		idx += 1
 
-	# Outer Forest Perimeter Trees (Muck-style pine & oak silhouettes framing the neighborhood)
+	# Chop Shop exclusion rect near van start
+	_footprint_exclusions.append(Rect2(-12.5, z_max - 14.0, 9.0, 11.0))
+
 	var tree_z: float = z_max - 4.0
 	var t_idx: int = 0
 	while tree_z >= z_terrain_min + 6.0:
@@ -192,8 +295,8 @@ func _build_street_spine(arch: Node3D, z_terrain_min: float, road_north_cutoff_z
 		t_idx += 1
 
 
-## Adds mounted architectural `"POLICE"` illuminated fascia header + Red/Blue emergency wall beacons on PoliceStation!
 func _build_police_facade_accents(arch: Node3D, station_center_z: float) -> void:
+	_footprint_exclusions.append(Rect2(-8.5, station_center_z - 7.0, 17.0, 15.0))
 	var front_z: float = station_center_z + 6.0
 	var p_root: Node3D = Node3D.new()
 	p_root.name = "PolicePrecinctFacade"
@@ -233,20 +336,21 @@ func _build_police_facade_accents(arch: Node3D, station_center_z: float) -> void
 	b_light.omni_range = 7.5
 	p_root.add_child(b_light)
 
-	# Flanking precinct pine trees outside the station walls
 	MapArchBuilder.add_scenic_prop(p_root, "PrecinctPineW", Vector3(-9.2, 0.0, -1.5), 12.0, "res://assets/models/props/pine_tree.glb", Vector3(0.5, 2.2, 0.5), Color(0.16, 0.42, 0.22), true, true)
 	MapArchBuilder.add_scenic_prop(p_root, "PrecinctPineE", Vector3(9.2, 0.0, -1.5), -18.0, "res://assets/models/props/pine_tree.glb", Vector3(0.5, 2.2, 0.5), Color(0.16, 0.42, 0.22), true, true)
 
 
-## Builds a crafted 10m x 9m suburban house with pitched gable roof + chimney, plaster siding, wood trims,
-## front porch + lantern, interior partition half-wall, rug, bed, desks, fridge, sofa, floor lamp, and yard props!
 func _build_suburban_house_shell(
 	arch: Node3D,
 	house_name: String,
 	center: Vector3,
 	face_east: bool,
-	wall_color: Color
+	wall_color: Color,
+	drawer_loot: PackedStringArray = PackedStringArray(["debit_card", "gold_ring"]),
+	cabinet_loot: PackedStringArray = PackedStringArray(["gold_watch", "cash_bundle"])
 ) -> void:
+	_footprint_exclusions.append(Rect2(center.x - 6.8, center.z - 5.8, 13.6, 11.6))
+
 	var h_root: Node3D = Node3D.new()
 	h_root.name = house_name
 	h_root.position = center
@@ -267,23 +371,11 @@ func _build_suburban_house_shell(
 	MapArchBuilder.add_static_box(h_root, "LivingRug", Vector3(front_sign * 1.8, 0.032, 1.8), Vector3(2.8, 0.015, 2.2), rug_mat, false)
 	MapArchBuilder.add_static_box(h_root, "HouseRoof", Vector3(0.0, 3.68, 0.0), Vector3(10.4, 0.24, 9.4), roof_mat, true, false)
 
-	# Pitched Gable Roof + Overhangs + Brick Chimney
 	MapArchBuilder.add_pitched_gable_roof(
-		h_root,
-		"Suburban",
-		3.80,
-		11.0,
-		1.85,
-		9.9,
-		roof_mat,
-		trim_mat,
-		brick_mat,
-		Vector2(back_dir * 2.8, -2.2)
+		h_root, "Suburban", 3.80, 11.0, 1.85, 9.9, roof_mat, trim_mat, brick_mat, Vector2(back_dir * 2.8, -2.2)
 	)
 
 	MapArchBuilder.add_static_box(h_root, "WallNorth", Vector3(0.0, 1.8, -4.5), Vector3(10.0, 3.6, 0.3), wall_mat, true)
-
-	# South wall with 1.66m tall window opening (y = 0.24m..1.90m, width 1.54m) + step ramps + wood trim!
 	MapArchBuilder.add_wall_with_window_x(
 		h_root, "WallSouthWin", Vector3(0.0, 0.0, 4.5), 10.0, 3.6, 0.3, 0.0, 1.54, 0.24, 1.66, wall_mat
 	)
@@ -298,7 +390,6 @@ func _build_suburban_house_shell(
 		MapArchBuilder.add_wall_with_doorway_z(h_root, "WallWestFront", Vector3(-5.0, 0.0, 0.0), 9.0, 3.6, 0.3, 0.0, 1.32, 2.28, wall_mat)
 		MapArchBuilder.add_door_frame_trim_z(h_root, "FrontDoorTrim", Vector3(-5.0, 0.0, 0.0), 0.0, 1.32, 2.28, 0.3, trim_mat)
 
-	# Exterior Stone Baseboard, Front Porch Step, Porch Canopy & Warm Porch Lantern
 	MapArchBuilder.add_static_box(h_root, "BaseboardNorth", Vector3(0.0, 0.16, -4.66), Vector3(10.2, 0.32, 0.08), stone_mat, false)
 	MapArchBuilder.add_static_box(h_root, "PorchStep", Vector3(front_sign * 5.75, 0.025, 0.0), Vector3(1.4, 0.05, 2.4), stone_mat, false)
 	MapArchBuilder.add_static_box(h_root, "PorchCanopy", Vector3(front_sign * 5.65, 2.62, 0.0), Vector3(1.2, 0.12, 2.3), trim_mat, false)
@@ -311,11 +402,9 @@ func _build_suburban_house_shell(
 	porch_light.omni_range = 5.8
 	h_root.add_child(porch_light)
 
-	# Waist-High Interior Room Partition Half-Wall (separating back bedroom & kitchen while keeping central hall wide open!)
 	MapArchBuilder.add_static_box(h_root, "InteriorHalfWall", Vector3(back_dir * 4.05, 0.62, 0.25), Vector3(1.65, 1.24, 0.20), wall_mat, true)
 	MapArchBuilder.add_static_box(h_root, "HalfWallCap", Vector3(back_dir * 4.05, 1.26, 0.25), Vector3(1.72, 0.06, 0.26), trim_mat, false)
 
-	# Core Loot-Bearing Furniture (exact coordinates preserved!)
 	MapArchBuilder.add_furniture_prop(
 		h_root, "SingleBed", Vector3(back_dir * 3.2, 0.0, -2.6), 0.0, "res://assets/models/props/bed_single.glb", Vector3(1.15, 0.65, 2.05), Color(0.36, 0.44, 0.62)
 	)
@@ -326,7 +415,6 @@ func _build_suburban_house_shell(
 		h_root, "ApplianceCounter", Vector3(back_dir * 2.4, 0.0, 2.2), 0.0, "res://assets/models/props/wood_desk.glb", Vector3(1.42, 0.75, 0.74), Color(0.38, 0.26, 0.16)
 	)
 
-	# Wave 3 Rich Interior Props (`kitchen_fridge`, `sofa_couch`, `floor_lamp`, Framed Wall Pictures)
 	MapArchBuilder.add_furniture_prop(
 		h_root, "KitchenFridge", Vector3(back_dir * 4.15, 0.0, 3.55), front_sign * 90.0, "res://assets/models/props/kitchen_fridge.glb", Vector3(0.84, 1.82, 0.80), Color(0.80, 0.84, 0.88)
 	)
@@ -340,13 +428,56 @@ func _build_suburban_house_shell(
 	MapArchBuilder.add_framed_wall_art(h_root, "BackWallArt", Vector3(back_dir * 4.82, 2.05, -2.4), front_sign * 90.0, Vector2(1.10, 0.76), Color(0.36, 0.52, 0.38), Color(0.86, 0.78, 0.52))
 
 	var warm_lamp: OmniLight3D = OmniLight3D.new()
-	warm_lamp.position = Vector3(front_sign * 3.8, 1.85, -3.4)
+	warm_lamp.name = "InteriorRoomLight"
+	warm_lamp.position = Vector3(front_sign * 2.2, 2.85, -1.2)
 	warm_lamp.light_color = Color(1.0, 0.84, 0.56)
 	warm_lamp.light_energy = 0.92
 	warm_lamp.omni_range = 9.5
 	h_root.add_child(warm_lamp)
 
-	# Yard Details: Curbside Mailbox, Trash Bin, Low Picket Fence & Yard Tree
+	# Wave 5 Deep Simulation Props: Searchable Drawer Desk, Kitchen Cabinet, Room Light Switch, & Backyard AC Unit!
+	var interior_world_aabb: AABB = AABB(center + Vector3(-4.85, -0.2, -4.35), Vector3(9.7, 3.8, 8.7))
+	_spawn_wave5_interactable(
+		h_root,
+		"res://entities/interactables/searchable_container_3d.tscn",
+		"res://entities/interactables/searchable_container_3d.gd",
+		"HallDrawerDesk",
+		Vector3(front_sign * 4.25, 0.0, -1.85),
+		-front_sign * 90.0,
+		{"container_style": "drawer_desk", "contained_item_ids": drawer_loot},
+		Vector3(1.25, 0.82, 0.68)
+	)
+	_spawn_wave5_interactable(
+		h_root,
+		"res://entities/interactables/searchable_container_3d.tscn",
+		"res://entities/interactables/searchable_container_3d.gd",
+		"KitchenCabinet",
+		Vector3(back_dir * 2.25, 0.0, 3.82),
+		180.0,
+		{"container_style": "kitchen_cabinet", "contained_item_ids": cabinet_loot},
+		Vector3(1.28, 0.92, 0.65)
+	)
+	var sw_node: Node3D = _spawn_wave5_interactable(
+		h_root,
+		"res://entities/interactables/light_switch_3d.tscn",
+		"res://entities/interactables/light_switch_3d.gd",
+		"RoomLightSwitch",
+		Vector3(front_sign * 4.82, 1.32, 0.95),
+		-front_sign * 90.0
+	)
+	_configure_light_zone_world_aabb(sw_node, interior_world_aabb)
+
+	_spawn_wave5_interactable(
+		h_root,
+		"res://entities/interactables/ac_unit_3d.tscn",
+		"res://entities/interactables/ac_unit_3d.gd",
+		"BackyardACUnit",
+		Vector3(back_dir * 2.1, 0.0, -5.05),
+		180.0,
+		{"house_interior_aabb_world": interior_world_aabb},
+		Vector3(0.95, 0.85, 0.52)
+	)
+
 	MapArchBuilder.add_scenic_prop(
 		h_root, "StreetMailbox", Vector3(front_sign * 8.1, 0.0, -1.8), -front_sign * 90.0, "res://assets/models/props/street_mailbox.glb", Vector3(0.38, 1.15, 0.38), Color(0.22, 0.38, 0.68), true, true
 	)
@@ -362,14 +493,17 @@ func _build_suburban_house_shell(
 	MapArchBuilder.add_static_box(h_root, "PicketRailN", Vector3(0.0, 0.55, -5.8), Vector3(7.8, 0.08, 0.06), trim_mat, false)
 
 
-## Builds a 13m x 11m High-Risk Rich Villa with pitched slate roof + garage gable, stone/brick facade,
-## gold cornice, woven foyer rug, sofa, fridge, floor lamp, wrought-iron yard posts, and ZERO floating billboards!
 func _build_rich_villa_shell(
 	arch: Node3D,
 	villa_name: String,
 	center: Vector3,
-	face_east: bool
+	face_east: bool,
+	pin_code: String = "4826",
+	safe_combo: PackedInt32Array = PackedInt32Array([24, 68, 15]),
+	safe_loot: PackedStringArray = PackedStringArray(["black_card", "crypto_wallet", "cash_bundle"])
 ) -> void:
+	_footprint_exclusions.append(Rect2(center.x - 8.2, center.z - 13.0, 16.4, 19.6))
+
 	var v_root: Node3D = Node3D.new()
 	v_root.name = villa_name
 	v_root.position = center
@@ -395,16 +529,7 @@ func _build_rich_villa_shell(
 	MapArchBuilder.add_static_box(v_root, "GoldCornice", Vector3(0.0, 4.34, 0.0), Vector3(13.8, 0.14, 11.8), gold_trim, false)
 
 	MapArchBuilder.add_pitched_gable_roof(
-		v_root,
-		"VillaMain",
-		4.60,
-		14.0,
-		2.15,
-		12.0,
-		roof_slate_mat,
-		gold_trim,
-		stone_brick_mat,
-		Vector2(vault_side * 3.8, -3.0)
+		v_root, "VillaMain", 4.60, 14.0, 2.15, 12.0, roof_slate_mat, gold_trim, stone_brick_mat, Vector2(vault_side * 3.8, -3.0)
 	)
 
 	MapArchBuilder.add_static_box(v_root, "WallNorth", Vector3(0.0, 2.2, -5.5), Vector3(13.0, 4.4, 0.34), marble_mat, true)
@@ -436,7 +561,6 @@ func _build_rich_villa_shell(
 		MapArchBuilder.add_static_box(v_root, "GarageNorthW", Vector3(-3.2, 1.7, garage_z - 3.0), Vector3(7.0, 3.4, 0.3), stone_brick_mat, true)
 		MapArchBuilder.add_static_box(v_root, "GarageCornerPillar", Vector3(-6.45, 1.7, garage_z + 2.85), Vector3(0.42, 3.4, 0.42), stone_brick_mat, true)
 
-	# Porch Step & Columns + Exterior Wall Sconces
 	MapArchBuilder.add_static_box(v_root, "EntryPorchSlab", Vector3(front_sign * 7.25, 0.025, 0.0), Vector3(1.5, 0.05, 3.2), stone_brick_mat, false)
 	MapArchBuilder.add_static_box(v_root, "EntryCanopy", Vector3(front_sign * 7.15, 2.85, 0.0), Vector3(1.3, 0.16, 3.0), marble_mat, false)
 	for sz_sconce: float in [-1.45, 1.45]:
@@ -447,7 +571,6 @@ func _build_rich_villa_shell(
 		sc_light.omni_range = 5.5
 		v_root.add_child(sc_light)
 
-	# Core Loot-Bearing Furniture (exact coordinates preserved!)
 	MapArchBuilder.add_furniture_prop(
 		v_root, "ExecutiveVaultDesk", Vector3(vault_side * 4.2, 0.0, 0.0), 90.0, "res://assets/models/props/wood_desk.glb", Vector3(1.42, 0.75, 0.74), Color(0.36, 0.22, 0.14)
 	)
@@ -458,7 +581,6 @@ func _build_rich_villa_shell(
 		v_root, "MasterBed", Vector3(-vault_side * 3.8, 0.0, -3.5), 0.0, "res://assets/models/props/bed_single.glb", Vector3(1.15, 0.65, 2.05), Color(0.52, 0.18, 0.24)
 	)
 
-	# Wave 3 Luxury Interior Props & Framed Paintings
 	MapArchBuilder.add_furniture_prop(
 		v_root, "LuxurySofa", Vector3(-vault_side * 4.75, 0.0, 2.6), front_sign * 90.0, "res://assets/models/props/sofa_couch.glb", Vector3(1.85, 0.85, 0.85), Color(0.52, 0.18, 0.22)
 	)
@@ -471,7 +593,96 @@ func _build_rich_villa_shell(
 	MapArchBuilder.add_framed_wall_art(v_root, "VaultPainting", Vector3(vault_side * 6.28, 2.35, 0.0), -vault_side * 90.0, Vector2(1.85, 1.15), Color(0.16, 0.22, 0.38), Color(0.95, 0.76, 0.26))
 	MapArchBuilder.add_framed_wall_art(v_root, "FoyerPainting", Vector3(-vault_side * 2.5, 2.35, -5.28), 0.0, Vector2(1.65, 1.05), Color(0.42, 0.16, 0.22), Color(0.92, 0.78, 0.38))
 
-	# Wrought-Iron Decorative Courtyard Pillars & Yard Landscaping
+	var chandelier: OmniLight3D = OmniLight3D.new()
+	chandelier.name = "VillaInteriorChandelier"
+	chandelier.position = Vector3(0.0, 3.8, 0.0)
+	chandelier.light_color = Color(1.0, 0.90, 0.68)
+	chandelier.light_energy = 1.28
+	chandelier.omni_range = 12.2
+	v_root.add_child(chandelier)
+
+	# Wave 5 Deep Simulation Props: MountedSafe3D, Searchable Drawer & Cabinet, LightSwitch, BreakerBox, AlarmKeypad + Desk PIN Note, & ACUnit!
+	var villa_world_aabb: AABB = AABB(center + Vector3(-6.35, -0.2, -5.35), Vector3(12.7, 4.5, 10.7))
+
+	_spawn_wave5_interactable(
+		v_root,
+		"res://entities/interactables/mounted_safe_3d.tscn",
+		"res://entities/interactables/mounted_safe_3d.gd",
+		"VillaMountedSafe",
+		Vector3(vault_side * 5.65, 0.0, -1.65),
+		-vault_side * 90.0,
+		{"combo_digits": safe_combo, "contained_item_ids": safe_loot},
+		Vector3(0.88, 1.05, 0.82)
+	)
+	_spawn_wave5_interactable(
+		v_root,
+		"res://entities/interactables/searchable_container_3d.tscn",
+		"res://entities/interactables/searchable_container_3d.gd",
+		"VillaDrawerDesk",
+		Vector3(-vault_side * 1.65, 0.0, -4.65),
+		0.0,
+		{"container_style": "drawer_desk", "contained_item_ids": PackedStringArray(["gold_card", "gold_watch"])},
+		Vector3(1.28, 0.82, 0.68)
+	)
+	_spawn_wave5_interactable(
+		v_root,
+		"res://entities/interactables/searchable_container_3d.tscn",
+		"res://entities/interactables/searchable_container_3d.gd",
+		"VillaKitchenCabinet",
+		Vector3(-vault_side * 5.65, 0.0, -2.25),
+		front_sign * 90.0,
+		{"container_style": "kitchen_cabinet", "contained_item_ids": PackedStringArray(["gold_ring", "debit_card"])},
+		Vector3(1.28, 0.92, 0.65)
+	)
+
+	var v_switch: Node3D = _spawn_wave5_interactable(
+		v_root,
+		"res://entities/interactables/light_switch_3d.tscn",
+		"res://entities/interactables/light_switch_3d.gd",
+		"VillaLightSwitch",
+		Vector3(front_sign * 6.28, 1.35, -1.15),
+		-front_sign * 90.0
+	)
+	_configure_light_zone_world_aabb(v_switch, villa_world_aabb)
+
+	var v_breaker: Node3D = _spawn_wave5_interactable(
+		v_root,
+		"res://entities/interactables/breaker_box_3d.tscn",
+		"res://entities/interactables/breaker_box_3d.gd",
+		"VillaBreakerBox",
+		Vector3(front_sign * 6.70, 1.45, -4.25),
+		front_sign * 90.0
+	)
+	_configure_light_zone_world_aabb(v_breaker, villa_world_aabb)
+
+	var v_keypad: Node3D = _spawn_wave5_interactable(
+		v_root,
+		"res://entities/interactables/alarm_keypad_3d.tscn",
+		"res://entities/interactables/alarm_keypad_3d.gd",
+		"VillaAlarmKeypad",
+		Vector3(front_sign * 6.28, 1.42, 1.18),
+		-front_sign * 90.0,
+		{"pin_code": pin_code, "house_id": villa_name, "monitor_radius": 9.5}
+	)
+
+	# Flush Non-Billboard Desk AlarmCodeNote lying flat on VillaDrawerDesk tabletop (`y = 0.77m`)!
+	var pin_note: StaticBody3D = AlarmNoteScript.new()
+	pin_note.name = "AlarmCodeNote"
+	pin_note.position = Vector3(-vault_side * 1.65, 0.77, -4.65)
+	v_root.add_child(pin_note)
+	pin_note.call("setup_note", villa_name, pin_code, v_keypad)
+
+	_spawn_wave5_interactable(
+		v_root,
+		"res://entities/interactables/ac_unit_3d.tscn",
+		"res://entities/interactables/ac_unit_3d.gd",
+		"VillaACUnit",
+		Vector3(vault_side * 3.2, 0.0, -6.10),
+		180.0,
+		{"house_interior_aabb_world": villa_world_aabb},
+		Vector3(0.95, 0.85, 0.52)
+	)
+
 	for fz: float in [2.6, 4.8]:
 		MapArchBuilder.add_static_box(v_root, "WroughtPost_%s" % str(fz), Vector3(front_sign * 8.6, 0.65, fz), Vector3(0.28, 1.3, 0.28), stone_brick_mat, false)
 	MapArchBuilder.add_static_box(v_root, "WroughtRail", Vector3(front_sign * 8.6, 0.95, 3.7), Vector3(0.08, 0.12, 2.2), iron_mat, false)
@@ -482,49 +693,75 @@ func _build_rich_villa_shell(
 		v_root, "VillaGardenPine", Vector3(vault_side * 8.4, 0.0, 2.5), 15.0, "res://assets/models/props/pine_tree.glb", Vector3(0.5, 2.4, 0.5), Color(0.16, 0.42, 0.22), true, true, 1.15
 	)
 
-	var chandelier: OmniLight3D = OmniLight3D.new()
-	chandelier.position = Vector3(0.0, 3.8, 0.0)
-	chandelier.light_color = Color(1.0, 0.90, 0.68)
-	chandelier.light_energy = 1.28
-	chandelier.omni_range = 13.0
-	v_root.add_child(chandelier)
-
 
 func _build_suburb_01_geometry(arch: Node3D) -> void:
 	_build_street_spine(arch, -60.0, -38.0, 54.0)
 	_build_police_facade_accents(arch, -46.0)
 
-	_build_suburban_house_shell(arch, "SuburbanHouse_01_Shell", Vector3(-16.0, 0.0, 27.0), true, Color(0.46, 0.52, 0.60))
-	_build_suburban_house_shell(arch, "SuburbanHouse_02_Shell", Vector3(16.0, 0.0, 27.0), false, Color(0.56, 0.48, 0.40))
-	_build_suburban_house_shell(arch, "SuburbanHouse_03_Shell", Vector3(-16.0, 0.0, 8.0), true, Color(0.44, 0.55, 0.48))
+	_build_suburban_house_shell(
+		arch, "SuburbanHouse_01_Shell", Vector3(-16.0, 0.0, 27.0), true, Color(0.46, 0.52, 0.60),
+		PackedStringArray(["debit_card", "gold_ring"]), PackedStringArray(["gold_watch", "cash_bundle"])
+	)
+	_build_suburban_house_shell(
+		arch, "SuburbanHouse_02_Shell", Vector3(16.0, 0.0, 27.0), false, Color(0.56, 0.48, 0.40),
+		PackedStringArray(["gold_ring", "cash_bundle"]), PackedStringArray(["debit_card", "gold_watch"])
+	)
+	_build_suburban_house_shell(
+		arch, "SuburbanHouse_03_Shell", Vector3(-16.0, 0.0, 8.0), true, Color(0.44, 0.55, 0.48),
+		PackedStringArray(["debit_card", "gold_watch"]), PackedStringArray(["gold_ring", "cash_bundle"])
+	)
 
-	_build_rich_villa_shell(arch, "RichHouse_01_East_Shell", Vector3(19.0, 0.0, 6.0), false)
-	_build_rich_villa_shell(arch, "RichHouse_02_West_Shell", Vector3(-19.0, 0.0, -14.0), true)
+	_build_rich_villa_shell(
+		arch, "RichHouse_01_East_Shell", Vector3(19.0, 0.0, 6.0), false, "4826",
+		PackedInt32Array([24, 68, 15]), PackedStringArray(["black_card", "crypto_wallet", "cash_bundle"])
+	)
+	_build_rich_villa_shell(
+		arch, "RichHouse_02_West_Shell", Vector3(-19.0, 0.0, -14.0), true, "7391",
+		PackedInt32Array([42, 15, 80]), PackedStringArray(["gold_card", "black_card", "cash_bundle"])
+	)
 
-	# Neighborhood Pocket Park Trees Between Lots (carefully clear of all roads, driveways, & windows)
 	MapArchBuilder.add_scenic_prop(arch, "LotPine_SW", Vector3(-13.5, 0.0, 39.0), 10.0, "res://assets/models/props/pine_tree.glb", Vector3(0.5, 2.2, 0.5), Color(0.16, 0.42, 0.22), true, true)
 	MapArchBuilder.add_scenic_prop(arch, "LotOak_SE", Vector3(13.5, 0.0, 38.5), -20.0, "res://assets/models/props/oak_tree.glb", Vector3(0.5, 2.2, 0.5), Color(0.20, 0.46, 0.24), true, true)
 	MapArchBuilder.add_scenic_prop(arch, "LotPine_MidE", Vector3(15.0, 0.0, 18.0), 32.0, "res://assets/models/props/pine_tree.glb", Vector3(0.5, 2.2, 0.5), Color(0.16, 0.42, 0.22), true, true)
 	MapArchBuilder.add_scenic_prop(arch, "LotOak_NorthE", Vector3(14.5, 0.0, -16.0), -14.0, "res://assets/models/props/oak_tree.glb", Vector3(0.5, 2.2, 0.5), Color(0.20, 0.46, 0.24), true, true)
 	MapArchBuilder.add_scenic_prop(arch, "LotPine_NorthW", Vector3(-13.0, 0.0, -31.0), 22.0, "res://assets/models/props/pine_tree.glb", Vector3(0.5, 2.2, 0.5), Color(0.16, 0.42, 0.22), true, true)
 
+	MapArchBuilder.populate_lawn_grass_multimesh(
+		arch, "DistrictWindGrass", Rect2(-26.8, -36.5, 53.6, 85.5), _footprint_exclusions, 1550, 101, 7.9
+	)
+
 
 func _build_mansion_district_geometry(arch: Node3D) -> void:
 	_build_street_spine(arch, -62.0, -39.5, 54.0)
 	_build_police_facade_accents(arch, -48.0)
 
-	_build_rich_villa_shell(arch, "Mansion_East_A_Shell", Vector3(19.0, 0.0, 22.0), false)
-	_build_rich_villa_shell(arch, "Mansion_West_B_Shell", Vector3(-19.0, 0.0, 18.0), true)
-	_build_rich_villa_shell(arch, "Mansion_East_C_Shell", Vector3(19.0, 0.0, -8.0), false)
+	_build_rich_villa_shell(
+		arch, "Mansion_East_A_Shell", Vector3(19.0, 0.0, 22.0), false, "5194",
+		PackedInt32Array([30, 75, 12]), PackedStringArray(["black_card", "crypto_wallet", "cash_bundle"])
+	)
+	_build_rich_villa_shell(
+		arch, "Mansion_West_B_Shell", Vector3(-19.0, 0.0, 18.0), true, "8642",
+		PackedInt32Array([18, 64, 36]), PackedStringArray(["black_card", "gold_card", "cash_bundle"])
+	)
+	_build_rich_villa_shell(
+		arch, "Mansion_East_C_Shell", Vector3(19.0, 0.0, -8.0), false, "9037",
+		PackedInt32Array([55, 20, 88]), PackedStringArray(["black_card", "crypto_wallet", "gold_card"])
+	)
 
 	MapArchBuilder.add_scenic_prop(arch, "BoulevardPine1", Vector3(-13.5, 0.0, 35.0), 15.0, "res://assets/models/props/pine_tree.glb", Vector3(0.5, 2.2, 0.5), Color(0.16, 0.42, 0.22), true, true, 1.15)
 	MapArchBuilder.add_scenic_prop(arch, "BoulevardOak2", Vector3(13.5, 0.0, 36.0), -25.0, "res://assets/models/props/oak_tree.glb", Vector3(0.5, 2.2, 0.5), Color(0.20, 0.46, 0.24), true, true, 1.15)
 	MapArchBuilder.add_scenic_prop(arch, "BoulevardPine3", Vector3(-14.5, 0.0, -24.0), 40.0, "res://assets/models/props/pine_tree.glb", Vector3(0.5, 2.2, 0.5), Color(0.16, 0.42, 0.22), true, true, 1.15)
 
+	MapArchBuilder.populate_lawn_grass_multimesh(
+		arch, "DistrictWindGrass", Rect2(-26.8, -37.5, 53.6, 86.5), _footprint_exclusions, 1550, 202, 7.9
+	)
+
 
 func _build_secret_vault_geometry(arch: Node3D) -> void:
 	_build_street_spine(arch, -62.0, -39.5, 52.0)
 	_build_police_facade_accents(arch, -48.0)
+
+	_footprint_exclusions.append(Rect2(-17.0, -9.0, 34.0, 26.0))
 
 	var steel_mat: StandardMaterial3D = MapArchBuilder.make_textured_mat("concrete_floor.png", Color(0.24, 0.28, 0.35), 0.35, 0.45, 0.72)
 	var floor_vault_mat: StandardMaterial3D = MapArchBuilder.make_textured_mat("concrete_floor.png", Color(0.32, 0.35, 0.42), 0.30, 0.55, 0.28)
@@ -561,12 +798,33 @@ func _build_secret_vault_geometry(arch: Node3D) -> void:
 		vault, "VaultTableCenter", Vector3(0.0, 0.0, 5.2), 0.0, "res://assets/models/props/wood_desk.glb", Vector3(1.42, 0.75, 0.74), Color(0.24, 0.28, 0.35)
 	)
 
+	var vault_world_aabb: AABB = AABB(Vector3(-15.7, -0.2, -7.7), Vector3(31.4, 5.2, 23.4))
+	_spawn_wave5_interactable(
+		vault, "res://entities/interactables/mounted_safe_3d.tscn", "res://entities/interactables/mounted_safe_3d.gd",
+		"VaultMountedSafeWest", Vector3(-14.9, 0.0, 0.0), 90.0,
+		{"combo_digits": PackedInt32Array([10, 50, 90]), "contained_item_ids": PackedStringArray(["black_card", "crypto_wallet", "cash_bundle"])},
+		Vector3(0.88, 1.05, 0.82)
+	)
+	_spawn_wave5_interactable(
+		vault, "res://entities/interactables/mounted_safe_3d.tscn", "res://entities/interactables/mounted_safe_3d.gd",
+		"VaultMountedSafeEast", Vector3(14.9, 0.0, 0.0), -90.0,
+		{"combo_digits": PackedInt32Array([77, 33, 11]), "contained_item_ids": PackedStringArray(["black_card", "crypto_wallet", "cash_bundle"])},
+		Vector3(0.88, 1.05, 0.82)
+	)
+	var vb_node: Node3D = _spawn_wave5_interactable(
+		vault, "res://entities/interactables/breaker_box_3d.tscn", "res://entities/interactables/breaker_box_3d.gd",
+		"VaultBreakerBox", Vector3(-16.25, 1.45, 9.0), -90.0
+	)
+	_configure_light_zone_world_aabb(vb_node, vault_world_aabb)
+
 	for lp: Vector3 in [Vector3(0.0, 4.9, 0.0), Vector3(-9.0, 4.9, 0.0), Vector3(9.0, 4.9, 0.0)]:
 		MapArchBuilder.add_hanging_industrial_lamp(vault, "VaultSpotlight_%s" % str(lp.x), lp, 0.85, Color(1.0, 0.86, 0.48), 2.5, 16.0, 58.0)
 
+	MapArchBuilder.populate_lawn_grass_multimesh(
+		arch, "DistrictWindGrass", Rect2(-26.8, -37.5, 53.6, 85.0), _footprint_exclusions, 900, 303, 7.9
+	)
 
-## Generates a synchronous, stitched walkable NavigationRegion3D (`NavigationMesh`) covering
-## streets, sidewalks, yards, Police Station lobby, and straight through doorways into houses!
+
 func _build_district_navigation_region() -> void:
 	if get_node_or_null("DistrictNavRegion") != null:
 		return
@@ -575,8 +833,8 @@ func _build_district_navigation_region() -> void:
 	var x_min: float = -26.5
 	var z_min: float = -52.5
 	var step: float = 0.5
-	var cols: int = 106 # -26.5 .. +26.5
-	var rows: int = 204 # -52.5 .. +49.5
+	var cols: int = 106
+	var rows: int = 204
 
 	var walkable: PackedByteArray = PackedByteArray()
 	walkable.resize(cols * rows)

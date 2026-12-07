@@ -1,8 +1,10 @@
-[gd_scene load_steps=4 format=3]
+[gd_scene load_steps=6 format=3]
 
 [ext_resource type="Script" path="res://ui/hud/hud.gd" id="1_hud"]
 [ext_resource type="PackedScene" path="res://ui/hud/pause_menu.tscn" id="2_pause"]
 [ext_resource type="Script" path="res://ui/hud/hud_combat_fx_drawer.gd" id="3_fx"]
+[ext_resource type="Script" path="res://ui/minigames/minigame_manager_ui.gd" id="4_mg"]
+[ext_resource type="Script" path="res://ui/hud/night_summary_ui.gd" id="5_sum"]
 
 [node name="HUD" type="CanvasLayer"]
 layer = 10
@@ -219,6 +221,26 @@ max_value = 100.0
 value = 25.0
 show_percentage = false
 
+[node name="GasWarnBanner" type="PanelContainer" parent="RootControl"]
+visible = false
+layout_mode = 1
+anchors_preset = 5
+anchor_left = 0.5
+anchor_right = 0.5
+offset_left = -210.0
+offset_top = 122.0
+offset_right = 210.0
+offset_bottom = 156.0
+grow_horizontal = 2
+mouse_filter = 2
+
+[node name="GasWarnLabel" type="Label" parent="RootControl/GasWarnBanner"]
+layout_mode = 2
+theme_override_colors/font_color = Color(0.36, 0.94, 1, 1)
+theme_override_font_sizes/font_size = 12
+text = "CẢNH BÁO KHÍ MÊ ĐIỀU HÒA: 45% — RỜI PHÒNG NGAY!"
+horizontal_alignment = 1
+
 [node name="TopRightCard" type="PanelContainer" parent="RootControl"]
 layout_mode = 1
 anchors_preset = 1
@@ -276,7 +298,7 @@ anchors_preset = 2
 anchor_top = 1.0
 anchor_bottom = 1.0
 offset_left = 12.0
-offset_top = -238.0
+offset_top = -256.0
 offset_right = 292.0
 offset_bottom = -82.0
 grow_vertical = 0
@@ -300,6 +322,14 @@ layout_mode = 2
 theme_override_colors/font_color = Color(0.3, 0.82, 1, 1)
 theme_override_font_sizes/font_size = 12
 text = "Tay Không"
+clip_text = true
+
+[node name="ConditionLabel" type="Label" parent="RootControl/BottomLeftCard/VBox"]
+visible = false
+layout_mode = 2
+theme_override_colors/font_color = Color(0.98, 0.82, 0.28, 1)
+theme_override_font_sizes/font_size = 11
+text = "ĐỘ MỚI: 85%"
 clip_text = true
 
 [node name="HpRow" type="HBoxContainer" parent="RootControl/BottomLeftCard/VBox"]
@@ -618,5 +648,27 @@ max_length = 140
 custom_minimum_size = Vector2(52, 0)
 layout_mode = 2
 text = "Gửi"
+
+[node name="MinigameManager" type="Control" parent="."]
+visible = false
+layout_mode = 3
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+script = ExtResource("4_mg")
+
+[node name="NightSummaryModal" type="Control" parent="."]
+visible = false
+layout_mode = 3
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+script = ExtResource("5_sum")
 
 [node name="PauseMenu" parent="." instance=ExtResource("2_pause")]

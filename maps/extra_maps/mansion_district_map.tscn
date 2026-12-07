@@ -45,7 +45,7 @@ transform = Transform3D(0, 0, -1, 0, 1, 0, 1, 0, 0, 12.5, 0, 22)
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 19, 1.125, 27.5)
 
 [node name="CameraFoyer" parent="Mansion_East_A" instance=ExtResource("7_cam")]
-transform = Transform3D(0, 0, 1, 0, 1, 0, -1, 0, 0, 13.4, 3.2, 22)
+transform = Transform3D(0, 0, -1, 0, 1, 0, 1, 0, 0, 13.4, 3.2, 22)
 
 [node name="GuardA1" parent="Mansion_East_A" instance=ExtResource("9_guard")]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 16.5, 0, 22)
@@ -98,10 +98,10 @@ transform = Transform3D(0, 0, 1, 0, 1, 0, -1, 0, 0, -12.5, 0, 18)
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -19, 1.125, 23.5)
 
 [node name="CameraHall" parent="Mansion_West_B" instance=ExtResource("7_cam")]
-transform = Transform3D(0, 0, -1, 0, 1, 0, 1, 0, 0, -13.4, 3.2, 18)
+transform = Transform3D(0, 0, 1, 0, 1, 0, -1, 0, 0, -13.4, 3.2, 18)
 
 [node name="CameraVault" parent="Mansion_West_B" instance=ExtResource("7_cam")]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -22, 3.2, 13.5)
+transform = Transform3D(-1, 0, 0, 0, 1, 0, 0, 0, -1, -22, 3.2, 13.5)
 
 [node name="GuardB1" parent="Mansion_West_B" instance=ExtResource("9_guard")]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -16.5, 0, 18)
@@ -145,7 +145,7 @@ transform = Transform3D(0, 0, -1, 0, 1, 0, 1, 0, 0, 12.5, 0, -8)
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 19, 1.125, -2.5)
 
 [node name="CameraMain" parent="Mansion_East_C" instance=ExtResource("7_cam")]
-transform = Transform3D(0, 0, 1, 0, 1, 0, -1, 0, 0, 13.4, 3.2, -8)
+transform = Transform3D(0, 0, -1, 0, 1, 0, 1, 0, 0, 13.4, 3.2, -8)
 
 [node name="GuardC1" parent="Mansion_East_C" instance=ExtResource("9_guard")]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 16.5, 0, -8)

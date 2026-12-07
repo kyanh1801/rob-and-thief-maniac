@@ -15,6 +15,8 @@ const CHAT_IDLE_FADE_SECONDS: float = 6.0
 @onready var root_control: Control = $RootControl
 @onready var damage_flash_root: Control = $DamageFlashOverlay
 @onready var combat_fx_drawer: Control = $RootControl/DirectionalHitIndicator
+@onready var minigame_manager: Control = $MinigameManager
+@onready var night_summary_modal: Control = $NightSummaryModal
 @onready var pause_menu: CanvasLayer = $PauseMenu as CanvasLayer
 
 @onready var wanted_card: PanelContainer = $RootControl/TopCenterAnchor/WantedCard
@@ -25,6 +27,8 @@ const CHAT_IDLE_FADE_SECONDS: float = 6.0
 @onready var suspicion_card: PanelContainer = $RootControl/SuspicionCard
 @onready var suspicion_label: Label = $RootControl/SuspicionCard/VBox/SuspicionLabel
 @onready var suspicion_bar: ProgressBar = $RootControl/SuspicionCard/VBox/SuspicionBar
+@onready var gas_warn_card: PanelContainer = $RootControl/GasWarnBanner
+@onready var gas_warn_label: Label = $RootControl/GasWarnBanner/GasWarnLabel
 
 @onready var economy_card: PanelContainer = $RootControl/TopRightCard
 @onready var clock_label: Label = $RootControl/TopRightCard/VBox/ClockRow/ClockLabel
@@ -36,6 +40,7 @@ const CHAT_IDLE_FADE_SECONDS: float = 6.0
 @onready var status_card: PanelContainer = $RootControl/BottomLeftCard
 @onready var stance_label: Label = $RootControl/BottomLeftCard/VBox/StanceLabel
 @onready var ammo_label: Label = $RootControl/BottomLeftCard/VBox/AmmoLabel
+@onready var condition_label: Label = $RootControl/BottomLeftCard/VBox/ConditionLabel
 @onready var hp_label: Label = $RootControl/BottomLeftCard/VBox/HpRow/HpLabel
 @onready var hp_bar: ProgressBar = $RootControl/BottomLeftCard/VBox/HpRow/HpBar
 @onready var armor_label: Label = $RootControl/BottomLeftCard/VBox/ArmorRow/ArmorLabel
@@ -96,6 +101,8 @@ func _ready() -> void:
 	_rebuild_hotbar_slots(5)
 	wanted_card.visible = false
 	suspicion_card.visible = false
+	gas_warn_card.visible = false
+	condition_label.visible = false
 	toast_card.visible = false
 	mic_warn_card.visible = false
 	carry_obscure_rect.visible = false
@@ -122,6 +129,7 @@ func _apply_styles() -> void:
 	var sleek_border: Color = Color(0.86, 0.91, 0.98, 0.78)
 	UIThemeBuilder.style_panel(wanted_card, Color(0.08, 0.05, 0.09, 0.88), UIThemeBuilder.ACCENT_RED, 2, 6, 6)
 	UIThemeBuilder.style_panel(suspicion_card, Color(0.06, 0.07, 0.11, 0.86), UIThemeBuilder.ACCENT_GOLD, 1, 6, 5)
+	UIThemeBuilder.style_panel(gas_warn_card, Color(0.04, 0.14, 0.19, 0.90), UIThemeBuilder.ACCENT_CYAN, 2, 6, 5)
 	UIThemeBuilder.style_panel(economy_card, sleek_bg, sleek_border, 1, 6, 7)
 	UIThemeBuilder.style_panel(status_card, sleek_bg, sleek_border, 1, 6, 7)
 	UIThemeBuilder.style_panel(hotbar_card, sleek_bg, sleek_border, 1, 6, 6)
@@ -166,6 +174,12 @@ func _unhandled_input(event: InputEvent) -> void:
 
 
 func _handle_escape_or_pause() -> void:
+	if minigame_manager != null and minigame_manager.has_method("is_minigame_active") and bool(minigame_manager.call("is_minigame_active")):
+		minigame_manager.call("cancel_active_minigame")
+		return
+	if night_summary_modal != null and "is_open" in night_summary_modal and bool(night_summary_modal.get("is_open")):
+		night_summary_modal.call("close_summary")
+		return
 	if _chat_open:
 		_set_chat_focus(false)
 		return
@@ -266,7 +280,9 @@ func _process(delta: float) -> void:
 	_apply_chat_visual_state()
 
 	is_pause_menu_open = is_pause_open()
-	var modal_blocking: bool = _is_terminal_open() or is_pause_menu_open
+	var mg_blocking: bool = minigame_manager != null and minigame_manager.has_method("is_minigame_active") and bool(minigame_manager.call("is_minigame_active"))
+	var sum_blocking: bool = night_summary_modal != null and "is_open" in night_summary_modal and bool(night_summary_modal.get("is_open"))
+	var modal_blocking: bool = _is_terminal_open() or is_pause_menu_open or mg_blocking or sum_blocking
 	root_control.visible = not modal_blocking
 
 	var peer_id: int = AutoloadBridge.get_local_peer_id(get_tree())
@@ -459,7 +475,8 @@ func _update_clock_and_economy(peer_id: int) -> void:
 			in_night = bool(gs.get("is_in_heist_night"))
 		elif "is_heist_active" in gs:
 			in_night = bool(gs.get("is_heist_active"))
-		if in_night and gs.has_method("get_formatted_clock"):
+		var in_hideout: bool = (get_tree() != null and not get_tree().get_nodes_in_group("hideout_map").is_empty())
+		if in_night and not in_hideout and gs.has_method("get_formatted_clock"):
 			clock_str = "ĐÊM %s -> 07:00" % str(gs.call("get_formatted_clock"))
 		if "current_day_in_cycle" in gs:
 			day_num = clampi(int(gs.get("current_day_in_cycle")), 1, 3)
@@ -573,6 +590,7 @@ func _update_player_vitals_and_mic(delta: float, peer_id: int, local_player: Nod
 		stance_label.text = special_stance
 
 	_update_ammo_readout(peer_id, local_player)
+	_update_fragile_condition_and_gas_warning(local_player)
 
 	hp_bar.max_value = hp_max
 	hp_bar.value = clampf(hp_cur, 0.0, hp_max)
@@ -627,6 +645,61 @@ func _update_player_vitals_and_mic(delta: float, peer_id: int, local_player: Nod
 		else:
 			UIThemeBuilder.style_progress_bar(mic_bar, UIThemeBuilder.ACCENT_GREEN)
 			mic_warn_card.visible = false
+
+
+func _update_fragile_condition_and_gas_warning(local_player: Node) -> void:
+	# 1. AC Sleep Gas Exposure Warning Banner (`gas_exposure_meter > 0.05`)
+	var gas_meter: float = 0.0
+	var is_gassed: bool = false
+	if local_player != null:
+		if "gas_exposure_meter" in local_player:
+			gas_meter = clampf(float(local_player.get("gas_exposure_meter")), 0.0, 1.0)
+		if "is_sleep_gassed" in local_player and typeof(local_player.get("is_sleep_gassed")) == TYPE_BOOL:
+			is_gassed = bool(local_player.get("is_sleep_gassed"))
+
+	if is_gassed or gas_meter > 0.05:
+		gas_warn_card.visible = true
+		if is_gassed:
+			gas_warn_label.text = "BỊ NGẤT DO KHÍ MÊ ĐIỀU HÒA — ĐANG HỒI TỈNH..."
+			gas_warn_label.modulate = UIThemeBuilder.ACCENT_RED
+		else:
+			gas_warn_label.text = "CẢNH BÁO KHÍ MÊ ĐIỀU HÒA: %d%% — RỜI PHÒNG NGAY!" % clampi(roundi(gas_meter * 100.0), 1, 100)
+			gas_warn_label.modulate = UIThemeBuilder.ACCENT_RED if gas_meter >= 0.65 else UIThemeBuilder.ACCENT_CYAN
+	else:
+		gas_warn_card.visible = false
+
+	# 2. Fragile / Dented Carried Loot Condition Badge (`ĐỘ MỚI: 85%`)
+	var active_loot: Object = null
+	if local_player != null:
+		for prop_name: String in ["carried_heavy_node", "carried_object", "carried_light_node", "carried_light_item"]:
+			if prop_name in local_player:
+				var candidate: Variant = local_player.get(prop_name)
+				if candidate is Object and is_instance_valid(candidate):
+					active_loot = candidate as Object
+					break
+
+	var show_cond: bool = false
+	var cond_pct: float = 100.0
+	if active_loot != null and "condition_pct" in active_loot:
+		cond_pct = clampf(float(active_loot.get("condition_pct")), 0.0, 100.0)
+		var fragile_flag: bool = bool(active_loot.get("is_fragile")) if ("is_fragile" in active_loot) else false
+		show_cond = fragile_flag or (cond_pct < 99.5)
+	elif local_player != null and "carried_item_condition_pct" in local_player:
+		cond_pct = clampf(float(local_player.get("carried_item_condition_pct")), 0.0, 100.0)
+		show_cond = cond_pct < 99.5
+
+	if show_cond:
+		condition_label.visible = true
+		var cond_int: int = clampi(roundi(cond_pct), 1, 100)
+		condition_label.text = "ĐỘ MỚI: %d%%" % cond_int
+		if cond_int >= 90:
+			condition_label.modulate = UIThemeBuilder.ACCENT_GREEN
+		elif cond_int >= 60:
+			condition_label.modulate = UIThemeBuilder.ACCENT_GOLD
+		else:
+			condition_label.modulate = UIThemeBuilder.ACCENT_RED
+	else:
+		condition_label.visible = false
 
 
 func _update_ammo_readout(peer_id: int, local_player: Node) -> void:
@@ -895,9 +968,16 @@ func _resolve_item_short_name(entry: Variant) -> String:
 		"medkit": "Medkit",
 		"walkie_talkie": "Bộ Đàm",
 		"hacker_deck": "Hacker",
+		"ac_sleep_gas": "Khí Mê AC",
+		"blowtorch": "Đèn Khò",
+		"stethoscope": "Ống Nghe",
 		"gold_ring": "Nhẫn Vàng",
 		"gold_watch": "Đồng Hồ",
+		"debit_card": "Thẻ Nội Địa",
 		"bank_card": "Thẻ NH",
+		"gold_card": "Thẻ Vàng",
+		"black_card": "Thẻ Đen",
+		"cash_bundle": "Cọc Tiền",
 		"crypto_wallet": "Ví Crypto",
 		"secret_dossier_1": "Hồ Sơ #1",
 		"secret_dossier_2": "Hồ Sơ #2",

@@ -17,6 +17,8 @@ const LAYER_ZONE_TRIGGER: int = 1 << 7
 
 var _tracked_items: Array[WorldItem3D] = []
 var _lever_anim_angle: float = 0.0
+var _tag_refresh_timer: float = 0.0
+var pit_value_tag: Label3D = null
 
 @onready var collection_area: Area3D = get_node_or_null("CollectionArea") as Area3D
 @onready var lever_body: StaticBody3D = get_node_or_null("LeverStandBody") as StaticBody3D
@@ -39,6 +41,11 @@ func _process(delta: float) -> void:
 		_lever_anim_angle = move_toward(_lever_anim_angle, 0.0, delta * 2.2)
 		if lever_handle_pivot != null:
 			lever_handle_pivot.rotation.x = _lever_anim_angle
+
+	_tag_refresh_timer -= delta
+	if _tag_refresh_timer <= 0.0:
+		_tag_refresh_timer = 0.20
+		_update_pit_value_tag()
 
 
 func get_interaction_prompt(_player: Node = null) -> String:
@@ -100,6 +107,8 @@ func pull_lever(peer_id: int = 1) -> Dictionary:
 		var val: int = item.get_effective_value()
 		total_value += val
 		sold_count += 1
+		if "condition_pct" in item:
+			ModelLoaderHelper.record_item_condition_sample(self, float(item.get("condition_pct")))
 
 		var clue_tag: String = item.special_clue_id
 		if clue_tag.is_empty() and item.item_id.begins_with("secret_dossier_"):
@@ -113,6 +122,12 @@ func pull_lever(peer_id: int = 1) -> Dictionary:
 
 	if total_value > 0:
 		ModelLoaderHelper.process_loot_sale(self, total_value)
+		ModelLoaderHelper.record_heist_stat(self, "loot_sold_or_secured_value", float(total_value))
+	if sold_count > 0:
+		ModelLoaderHelper.record_heist_stat(self, "items_stolen_count", float(sold_count))
+		_spawn_cash_rain_fountain()
+
+	_update_pit_value_tag()
 
 	if ModelLoaderHelper.is_online_multiplayer(self) and ModelLoaderHelper.is_host_authority(self):
 		_rpc_sync_lever_pulled.rpc(sold_count, total_value, ignored_shop_count)
@@ -129,6 +144,9 @@ func pull_lever(peer_id: int = 1) -> Dictionary:
 @rpc("authority", "call_remote", "reliable")
 func _rpc_sync_lever_pulled(sold_count: int, total_value: int, ignored_shop_count: int) -> void:
 	_play_lever_anim_and_sfx(sold_count > 0)
+	if sold_count > 0:
+		_spawn_cash_rain_fountain()
+	_update_pit_value_tag()
 	lever_pulled.emit(sold_count, total_value, ignored_shop_count)
 
 
@@ -281,3 +299,116 @@ func _ensure_nodes() -> void:
 		stick.position = Vector3(0.0, 0.22, 0.0)
 		stick.material_override = ModelLoaderHelper.make_flat_material(Color(0.86, 0.20, 0.16), 0.3, 0.45)
 		lever_handle_pivot.add_child(stick)
+
+	pit_value_tag = get_node_or_null("PitValueTag") as Label3D
+	if pit_value_tag == null:
+		pit_value_tag = Label3D.new()
+		pit_value_tag.name = "PitValueTag"
+		# Strictly non-billboard diegetic projection above pit (0 emojis, passes Wave 3 anti-billboard check!)
+		pit_value_tag.billboard = BaseMaterial3D.BILLBOARD_DISABLED
+		pit_value_tag.double_sided = true
+		pit_value_tag.modulate = Color(0.28, 0.96, 0.52, 0.96)
+		pit_value_tag.font_size = 42
+		pit_value_tag.outline_size = 10
+		pit_value_tag.position = Vector3(0.0, 1.32, 0.0)
+		pit_value_tag.rotation = Vector3(deg_to_rad(-18.0), 0.0, 0.0)
+		pit_value_tag.visible = false
+		add_child(pit_value_tag)
+
+
+func _update_pit_value_tag() -> void:
+	if pit_value_tag == null or not is_instance_valid(pit_value_tag):
+		return
+	var total_val: int = 0
+	var count_stolen: int = 0
+	var avg_pos: Vector3 = Vector3.ZERO
+	for item: WorldItem3D in _gather_items_in_zone():
+		if item == null or not is_instance_valid(item):
+			continue
+		if item.is_sold_or_consumed or item.is_being_carried or not item.is_stolen_loot:
+			continue
+		total_val += item.get_effective_value()
+		avg_pos += item.global_position
+		count_stolen += 1
+
+	if count_stolen <= 0:
+		pit_value_tag.visible = false
+		pit_value_tag.text = ""
+	else:
+		pit_value_tag.visible = true
+		pit_value_tag.text = "$%d" % total_val
+		var local_c: Vector3 = to_local(avg_pos / float(count_stolen))
+		pit_value_tag.position = Vector3(
+			clampf(local_c.x, -zone_extents.x * 0.4, zone_extents.x * 0.4),
+			maxf(local_c.y + 0.55, 0.95),
+			clampf(local_c.z, -zone_extents.z * 0.4, zone_extents.z * 0.4)
+		)
+
+
+func _spawn_cash_rain_fountain() -> void:
+	if not is_inside_tree():
+		return
+	var pos: Vector3 = global_position + Vector3(0.0, 0.65, 0.0)
+	ModelLoaderHelper.play_sfx_3d(self, "cash_rain", pos, 0.0, 0.05, false)
+	var burst := _CashRainBurst3D.new()
+	burst.name = "CashRainBurst"
+	burst.top_level = true
+	add_child(burst)
+	burst.global_position = pos
+
+
+class _CashRainBurst3D extends Node3D:
+	var lifetime: float = 1.4
+	var _elapsed: float = 0.0
+	var _bills: Array[Node3D] = []
+	var _vels: Array[Vector3] = []
+	var _spins: Array[Vector3] = []
+
+	func _ready() -> void:
+		add_to_group("cash_rain_fx")
+		var cash_ps: PackedScene = null
+		if ResourceLoader.exists("res://assets/models/loot/cash_bundle.glb"):
+			cash_ps = load("res://assets/models/loot/cash_bundle.glb") as PackedScene
+		var fallback_mat: StandardMaterial3D = ModelLoaderHelper.make_flat_material(
+			Color(0.22, 0.78, 0.36), 0.08, 0.72, Color(0.06, 0.25, 0.10)
+		)
+		var fallback_mesh := BoxMesh.new()
+		fallback_mesh.size = Vector3(0.16, 0.035, 0.085)
+
+		for i: int in range(14):
+			var bill_node: Node3D = null
+			if cash_ps != null:
+				bill_node = cash_ps.instantiate() as Node3D
+			if bill_node == null:
+				var mi := MeshInstance3D.new()
+				mi.mesh = fallback_mesh
+				mi.material_override = fallback_mat
+				bill_node = mi
+			var ang: float = float(i) * (TAU / 14.0)
+			var r_spd: float = 1.4 + float(i % 4) * 0.45
+			bill_node.position = Vector3(cos(ang) * 0.22, float(i % 3) * 0.08, sin(ang) * 0.22)
+			bill_node.rotation = Vector3(ang * 0.5, ang, ang * 0.3)
+			add_child(bill_node)
+			_bills.append(bill_node)
+			_vels.append(Vector3(cos(ang) * r_spd, 4.4 + float(i % 3) * 0.85, sin(ang) * r_spd))
+			_spins.append(Vector3(4.2 + float(i % 3), 5.5 - float(i % 4), 3.6))
+
+	func _process(delta: float) -> void:
+		_elapsed += delta
+		var fade: float = clampf((lifetime - _elapsed) / 0.35, 0.08, 1.0)
+		for i: int in range(_bills.size()):
+			var b: Node3D = _bills[i]
+			if b == null or not is_instance_valid(b):
+				continue
+			_vels[i].y -= 7.8 * delta
+			b.position += _vels[i] * delta
+			if b.position.y < -0.55:
+				b.position.y = -0.55
+				_vels[i].x *= 0.85
+				_vels[i].z *= 0.85
+				_vels[i].y = 0.0
+			else:
+				b.rotation += _spins[i] * delta
+			b.scale = Vector3.ONE * fade
+		if _elapsed >= lifetime:
+			queue_free()

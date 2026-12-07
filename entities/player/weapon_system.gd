@@ -891,7 +891,138 @@ func ping_target(target: Node, duration: float = 5.0) -> bool:
 	return apply_ping_outline(target, duration)
 
 
-## Hacker Deck Lv1 & Lv2 Operations
+## Hacker Deck Lv1 & Lv2 Operations + Wave 5 Multi-Tier Bank Card POS Swiper
+
+func _get_default_card_base_value(card_item_id: String) -> int:
+	var reg: Node = ModelLoaderHelper.get_autoload(self, "GameRegistry")
+	if reg != null and reg.has_method("get_item"):
+		var idef: Variant = reg.call("get_item", card_item_id)
+		if idef != null and "base_value" in idef and int(idef.get("base_value")) > 0:
+			return int(idef.get("base_value"))
+	match card_item_id:
+		"debit_card":
+			return 85
+		"gold_card":
+			return 210
+		"black_card":
+			return 380
+		_:
+			return 130
+
+
+func _is_owner_live_input() -> bool:
+	if owner_player != null and is_instance_valid(owner_player) and "_is_live_input_interaction" in owner_player:
+		return bool(owner_player.get("_is_live_input_interaction"))
+	return false
+
+
+func _find_hotbar_bank_card_entry(peer_id: int) -> Dictionary:
+	var pps: Node = ModelLoaderHelper.get_autoload(self, "PlayerProfileStore")
+	if pps == null:
+		return {}
+	var hb_items: Array = []
+	if pps.has_method("get_hotbar_items"):
+		var raw_hb: Variant = pps.call("get_hotbar_items", peer_id)
+		if raw_hb is Array:
+			hb_items = raw_hb as Array
+
+	# Priority order: black_card > gold_card > bank_card > debit_card
+	for tier_id: String in ["black_card", "gold_card", "bank_card", "debit_card"]:
+		for idx: int in range(hb_items.size()):
+			if str(hb_items[idx]) == tier_id:
+				var hidden_bal: int = -1
+				if owner_player != null and "_slot_item_metadata" in owner_player:
+					var meta_dict: Variant = owner_player.get("_slot_item_metadata")
+					if meta_dict is Dictionary and (meta_dict as Dictionary).has(idx):
+						var entry_meta: Variant = (meta_dict as Dictionary)[idx]
+						if entry_meta is Dictionary and str((entry_meta as Dictionary).get("item_id", "")) == tier_id:
+							hidden_bal = int((entry_meta as Dictionary).get("card_hidden_balance", -1))
+				return {"card_id": tier_id, "slot_idx": idx, "hidden_balance": hidden_bal}
+		if pps.has_method("has_hotbar_item") and bool(pps.call("has_hotbar_item", peer_id, tier_id)):
+			return {"card_id": tier_id, "slot_idx": -1, "hidden_balance": -1}
+	return {}
+
+
+func _try_open_live_pos_swiper(
+	card_id: String,
+	peer_id: int,
+	slot_idx: int = -1,
+	hidden_bal: int = -1,
+	world_card: Node = null
+) -> bool:
+	if not is_inside_tree() or get_tree() == null:
+		return false
+	var mg: Node = get_tree().get_first_node_in_group("minigame_overlay_host")
+	if mg == null:
+		return false
+
+	var weak_wc: WeakRef = weakref(world_card) if world_card != null else null
+	var on_done := func(success: bool, charged_amount: int) -> void:
+		var wc_node: Node = (weak_wc.get_ref() as Node) if (weak_wc != null and weak_wc.get_ref() is Node) else null
+		complete_pos_card_charge(peer_id, card_id, charged_amount if success else 0, not success, slot_idx, wc_node)
+
+	for fn_name: String in ["open_pos_card_swiper", "open_pos_swiper", "start_pos_card_swiper"]:
+		if mg.has_method(fn_name):
+			for md: Dictionary in mg.get_method_list():
+				if String(md.get("name", "")) == fn_name:
+					var argc: int = (md.get("args", []) as Array).size()
+					if argc >= 5:
+						mg.call(fn_name, card_id, peer_id, slot_idx, hidden_bal, on_done)
+					elif argc == 4:
+						mg.call(fn_name, card_id, peer_id, slot_idx, hidden_bal)
+					elif argc == 3:
+						mg.call(fn_name, card_id, peer_id, slot_idx)
+					elif argc == 2:
+						mg.call(fn_name, card_id, peer_id)
+					else:
+						mg.call(fn_name, card_id)
+					return true
+	return false
+
+
+func complete_pos_card_charge(
+	peer_id: int,
+	card_item_id: String,
+	charged_amount: int,
+	locked_out: bool = false,
+	slot_idx: int = -1,
+	world_card: Node = null
+) -> bool:
+	if world_card != null and is_instance_valid(world_card) and world_card.has_method("consume_and_despawn_authoritative"):
+		world_card.call("consume_and_despawn_authoritative", peer_id, false)
+	else:
+		var pps: Node = ModelLoaderHelper.get_autoload(self, "PlayerProfileStore")
+		if pps != null:
+			var removed_at_slot: bool = false
+			if slot_idx >= 0 and pps.has_method("get_hotbar_items") and pps.has_method("remove_hotbar_item_at"):
+				var hb_arr: Variant = pps.call("get_hotbar_items", peer_id)
+				if hb_arr is Array and slot_idx < (hb_arr as Array).size() and str((hb_arr as Array)[slot_idx]) == card_item_id:
+					pps.call("remove_hotbar_item_at", peer_id, slot_idx)
+					removed_at_slot = true
+			if not removed_at_slot and pps.has_method("remove_hotbar_item"):
+				pps.call("remove_hotbar_item", peer_id, card_item_id)
+		if owner_player != null and is_instance_valid(owner_player):
+			if slot_idx >= 0 and "_slot_item_metadata" in owner_player:
+				var m_dict: Variant = owner_player.get("_slot_item_metadata")
+				if m_dict is Dictionary:
+					(m_dict as Dictionary).erase(slot_idx)
+			if owner_player.has_method("refresh_from_profile"):
+				owner_player.call("refresh_from_profile")
+
+	if locked_out or charged_amount <= 0:
+		ModelLoaderHelper.play_sfx_ui(self, "pos_denied", -1.5)
+		_notify_owner("Thẻ ngân hàng bị KHÓA sau 3 lần quẹt quá số dư ($0)!")
+		hacker_action_performed.emit("bank_card_locked", null, 0)
+		return false
+
+	ModelLoaderHelper.play_sfx_ui(self, "cash_lever", -1.5)
+	ModelLoaderHelper.process_loot_sale(self, charged_amount)
+	ModelLoaderHelper.record_heist_stat(self, "loot_sold_or_secured_value", float(charged_amount))
+	ModelLoaderHelper.record_heist_stat(self, "items_stolen_count", 1.0)
+	_notify_owner("Đã quẹt rút nóng POS thành công: +%d$ Quota!" % charged_amount)
+	hacker_action_performed.emit("cashout_bank_card", null, charged_amount)
+	return true
+
 
 func use_hacker_deck_primary(origin: Vector3, dir: Vector3) -> bool:
 	var peer_id: int = _get_owner_peer_id()
@@ -900,6 +1031,7 @@ func use_hacker_deck_primary(origin: Vector3, dir: Vector3) -> bool:
 		_notify_owner("Cần Skill Hacker Cấp 1 để dùng Máy tính công nghệ cao!")
 		return false
 
+	var is_live: bool = _is_owner_live_input()
 	var world: World3D = _resolve_world_3d()
 	if world != null:
 		var excluded: Array[RID] = []
@@ -925,11 +1057,15 @@ func use_hacker_deck_primary(origin: Vector3, dir: Vector3) -> bool:
 					return true
 			elif col is WorldItem3D:
 				var wi: WorldItem3D = col as WorldItem3D
-				if wi.item_id == "bank_card":
-					var payout: int = maxi(wi.get_effective_value(), 130)
+				if ModelLoaderHelper.is_bank_card_item(self, wi.item_id):
+					if is_live and _try_open_live_pos_swiper(wi.item_id, peer_id, -1, wi.get_or_roll_card_balance(), wi):
+						return true
+					var payout: int = maxi(wi.get_effective_value(), _get_default_card_base_value(wi.item_id))
 					wi.consume_and_despawn_authoritative(peer_id, false)
 					ModelLoaderHelper.play_sfx_ui(self, "cash_lever", -2.0)
 					ModelLoaderHelper.process_loot_sale(self, payout)
+					ModelLoaderHelper.record_heist_stat(self, "loot_sold_or_secured_value", float(payout))
+					ModelLoaderHelper.record_heist_stat(self, "items_stolen_count", 1.0)
 					_notify_owner("Đã quẹt rút nóng Thẻ ngân hàng: +%d$ Quota!" % payout)
 					hacker_action_performed.emit("cashout_bank_card", null, payout)
 					return true
@@ -941,6 +1077,8 @@ func use_hacker_deck_primary(origin: Vector3, dir: Vector3) -> bool:
 					wi.consume_and_despawn_authoritative(peer_id, false)
 					ModelLoaderHelper.play_sfx_ui(self, "cash_lever", -1.0)
 					ModelLoaderHelper.process_loot_sale(self, crypto_payout)
+					ModelLoaderHelper.record_heist_stat(self, "loot_sold_or_secured_value", float(crypto_payout))
+					ModelLoaderHelper.record_heist_stat(self, "items_stolen_count", 1.0)
 					_notify_owner("Đã hack Ví Crypto thành công: +%d$ Quota!" % crypto_payout)
 					hacker_action_performed.emit("hack_crypto_wallet", null, crypto_payout)
 					return true
@@ -952,6 +1090,18 @@ func use_hacker_deck_primary(origin: Vector3, dir: Vector3) -> bool:
 					_notify_owner("Đã Ping đánh dấu mục tiêu xuyên tường (5s)!")
 					hacker_action_performed.emit("ping", n, 0)
 					return true
+
+	if is_live:
+		var card_entry: Dictionary = _find_hotbar_bank_card_entry(peer_id)
+		if not card_entry.is_empty():
+			if _try_open_live_pos_swiper(
+				str(card_entry["card_id"]),
+				peer_id,
+				int(card_entry["slot_idx"]),
+				int(card_entry["hidden_balance"]),
+				null
+			):
+				return true
 
 	return hack_cashout_from_hotbar(peer_id)
 
@@ -969,18 +1119,28 @@ func hack_cashout_from_hotbar(peer_id: int = 1) -> bool:
 		var payout_crypto: int = 480
 		ModelLoaderHelper.play_sfx_ui(self, "cash_lever", -1.0)
 		ModelLoaderHelper.process_loot_sale(self, payout_crypto)
+		ModelLoaderHelper.record_heist_stat(self, "loot_sold_or_secured_value", float(payout_crypto))
+		ModelLoaderHelper.record_heist_stat(self, "items_stolen_count", 1.0)
+		if owner_player != null and owner_player.has_method("refresh_from_profile"):
+			owner_player.call("refresh_from_profile")
 		_notify_owner("Đã giải mã Ví Crypto trong túi: +%d$ Quota!" % payout_crypto)
 		hacker_action_performed.emit("hack_crypto_wallet", null, payout_crypto)
 		return true
 
-	if pps.has_method("has_hotbar_item") and bool(pps.call("has_hotbar_item", peer_id, "bank_card")):
-		pps.call("remove_hotbar_item", peer_id, "bank_card")
-		var payout_card: int = 130
-		ModelLoaderHelper.play_sfx_ui(self, "cash_lever", -2.0)
-		ModelLoaderHelper.process_loot_sale(self, payout_card)
-		_notify_owner("Đã quẹt rút tiền Thẻ ngân hàng: +%d$ Quota!" % payout_card)
-		hacker_action_performed.emit("cashout_bank_card", null, payout_card)
-		return true
+	if pps.has_method("has_hotbar_item"):
+		for card_id: String in ["black_card", "gold_card", "bank_card", "debit_card"]:
+			if bool(pps.call("has_hotbar_item", peer_id, card_id)):
+				pps.call("remove_hotbar_item", peer_id, card_id)
+				var payout_card: int = _get_default_card_base_value(card_id)
+				ModelLoaderHelper.play_sfx_ui(self, "cash_lever", -2.0)
+				ModelLoaderHelper.process_loot_sale(self, payout_card)
+				ModelLoaderHelper.record_heist_stat(self, "loot_sold_or_secured_value", float(payout_card))
+				ModelLoaderHelper.record_heist_stat(self, "items_stolen_count", 1.0)
+				if owner_player != null and owner_player.has_method("refresh_from_profile"):
+					owner_player.call("refresh_from_profile")
+				_notify_owner("Đã quẹt rút tiền Thẻ ngân hàng: +%d$ Quota!" % payout_card)
+				hacker_action_performed.emit("cashout_bank_card", null, payout_card)
+				return true
 
 	if pps.has_method("has_hotbar_item") and bool(pps.call("has_hotbar_item", peer_id, "crypto_wallet")) and hacker_lv < 2:
 		_notify_owner("Cần Skill Hacker Cấp 2 để hack Ví Crypto!")
