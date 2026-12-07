@@ -23,6 +23,8 @@ signal low_hp_heartbeat_pulsed(current_hp: float, max_hp: float)
 signal light_item_carried(item: Node3D)
 signal light_item_pocketed(item_id: String, slot_idx: int)
 signal hiding_state_changed(is_hidden: bool, spot_pos: Vector3, spot_label: String)
+signal sleep_gas_collapsed(peer_id: int)
+signal sleep_gas_recovered(peer_id: int)
 signal player_downed(peer_id: int)
 signal player_revived(peer_id: int)
 signal player_jailed(peer_id: int, jail_pos: Vector3)
@@ -66,6 +68,7 @@ const LIGHT_LOOT_HOTBAR_ANCHOR_POS: Vector3 = Vector3(0.0, 0.03, -0.24)
 const DAMAGE_PUNCH_DURATION: float = 0.22
 const LOW_HP_THRESHOLD: float = 35.0
 const LOW_HP_HEARTBEAT_INTERVAL: float = 0.95
+const SLEEP_GAS_COLLAPSE_DURATION: float = 4.5
 
 @export var peer_id: int = 1
 @export var max_hp: float = 100.0
@@ -90,6 +93,10 @@ var is_jailed: bool = false
 var is_ragdolled: bool = false
 var active_hiding_spot_pos: Vector3 = Vector3.ZERO
 var active_hiding_spot_label: String = ""
+var _is_live_input_interaction: bool = false
+var gas_exposure_meter: float = 0.0
+var is_sleep_gassed: bool = false
+var carried_item_condition_pct: float = 100.0
 
 var hotbar_items: Array[String] = ["", "", "", "", ""]
 var _slot_item_metadata: Dictionary = {}
@@ -136,6 +143,25 @@ var _low_hp_sway_accum: float = 0.0
 var _low_hp_heartbeat_timer: float = 0.0
 var _pre_hide_exit_pos: Vector3 = Vector3.INF
 var _hide_move_release_grace: float = 0.0
+var _sleep_gas_collapse_timer: float = 0.0
+var _sleep_gas_exposed_grace: float = 0.0
+var _sleep_gas_warned_this_bout: bool = false
+
+# Cached 3rd-person Co-op limb & weapon socket references
+var _tp_left_leg: Node3D = null
+var _tp_right_leg: Node3D = null
+var _tp_left_arm: Node3D = null
+var _tp_right_arm: Node3D = null
+var _tp_torso: Node3D = null
+var _tp_head: Node3D = null
+var _tp_weapon_socket: Node3D = null
+var _tp_torso_rest_y: float = 0.96
+var _tp_head_rest_y: float = 1.50
+var _tp_walk_phase: float = 0.0
+var _tp_attack_swing_timer: float = 0.0
+var _tp_attack_is_ranged: bool = false
+var _tp_prev_world_pos: Vector3 = Vector3.INF
+var _fp_left_hand: Node3D = null
 
 static var _drop_seq_counter: int = 0
 
@@ -212,11 +238,21 @@ func is_local_player_authority() -> bool:
 func _unhandled_input(event: InputEvent) -> void:
 	if not is_local_player_authority():
 		return
+	if _is_minigame_overlay_active():
+		if (
+			(InputMap.has_action("ui_cancel") and event.is_action_pressed("ui_cancel"))
+			or (InputMap.has_action("pause_menu") and event.is_action_pressed("pause_menu"))
+			or (event is InputEventKey and (event as InputEventKey).pressed and not (event as InputEventKey).echo and (event as InputEventKey).keycode == KEY_ESCAPE)
+		):
+			_close_active_minigame_overlay()
+			if get_viewport() != null:
+				get_viewport().set_input_as_handled()
+		return
 	if _is_ui_blocking_gameplay_input():
 		return
 
 	if event is InputEventMouseMotion and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
-		if state != State.CUFFED_JAILED:
+		if state != State.CUFFED_JAILED and not is_sleep_gassed:
 			var mm: InputEventMouseMotion = event as InputEventMouseMotion
 			if state == State.DRIVING_CAR:
 				# Fix P1.2: 360° horizontal orbit in 3rd-person [V], and ±65° windshield look in 1st-person!
@@ -235,7 +271,9 @@ func _unhandled_input(event: InputEvent) -> void:
 	if event.is_action_pressed("toggle_camera"):
 		try_toggle_camera()
 	elif event.is_action_pressed("interact"):
+		_is_live_input_interaction = true
 		try_interact()
+		_is_live_input_interaction = false
 	elif is_hidden_in_spot and event.is_action_pressed("jump"):
 		exit_hiding_spot()
 	elif is_hidden_in_spot and (
@@ -250,17 +288,26 @@ func _unhandled_input(event: InputEvent) -> void:
 	elif event.is_action_pressed("drop_throw"):
 		drop_or_throw_active(true)
 	elif event.is_action_pressed("use_utility"):
+		_is_live_input_interaction = true
 		try_use_utility()
+		_is_live_input_interaction = false
 	elif event.is_action_pressed("ping_mark"):
 		try_ping_mark()
 	elif InputMap.has_action("reload_weapon") and event.is_action_pressed("reload_weapon"):
 		try_reload()
 	elif event.is_action_pressed("primary_attack"):
+		_is_live_input_interaction = true
 		try_primary_action()
+		_is_live_input_interaction = false
 	elif event.is_action_pressed("aim_secondary"):
 		try_secondary_action()
 	else:
 		_check_hotbar_slot_hotkeys(event)
+
+
+func _process(delta: float) -> void:
+	_update_carried_condition_cache()
+	_update_3p_coop_character_pose(delta)
 
 
 func _physics_process(delta: float) -> void:
@@ -269,6 +316,8 @@ func _physics_process(delta: float) -> void:
 		_slow_timer = maxf(0.0, _slow_timer - delta)
 		if _slow_timer <= 0.0:
 			_active_slow_ratio = 0.0
+	step_sleep_gas_state(delta)
+	_update_carried_condition_cache()
 
 	if being_carried_by != null and is_instance_valid(being_carried_by):
 		return
@@ -325,6 +374,17 @@ func _physics_move_local(delta: float) -> void:
 	if state == State.CUFFED_JAILED:
 		velocity = Vector3(0.0, velocity.y - _gravity * delta if not is_on_floor() else 0.0, 0.0)
 		move_and_slide()
+		return
+
+	if is_sleep_gassed:
+		is_sprinting = false
+		velocity.x = move_toward(velocity.x, 0.0, 28.0 * delta)
+		velocity.z = move_toward(velocity.z, 0.0, 28.0 * delta)
+		if not is_on_floor():
+			velocity.y -= _gravity * delta
+		move_and_slide()
+		_update_head_height(delta)
+		_update_viewmodel_walk_bob(delta, false)
 		return
 
 	var input_vec: Vector2 = Vector2.ZERO
@@ -535,6 +595,8 @@ func _update_head_height(delta: float) -> void:
 		target_y = 0.88
 	elif state == State.DOWNED_CRAWLING:
 		target_y = 0.48
+	elif is_sleep_gassed:
+		target_y = 0.52
 	elif is_crouching or is_hidden_in_spot:
 		target_y = 0.88
 	head_pivot.position.y = lerpf(head_pivot.position.y, target_y, minf(1.0, delta * 14.0))
@@ -581,6 +643,8 @@ func play_viewmodel_pocket_anim() -> void:
 ## Procedural Viewmodel Swing, Recoil & Reload Animations (P1.1 & P1.2)
 
 func play_viewmodel_attack_anim(weapon_id: String, is_ranged: bool) -> void:
+	_tp_attack_swing_timer = 0.20 if is_ranged else 0.28
+	_tp_attack_is_ranged = is_ranged
 	if fp_hands_root == null or not is_inside_tree():
 		return
 	if _vm_tween != null and _vm_tween.is_valid():
@@ -727,7 +791,104 @@ func can_sprint_while_carrying() -> bool:
 
 
 func can_use_weapons() -> bool:
-	return state == State.NORMAL and not is_hidden_in_spot
+	return state == State.NORMAL and not is_hidden_in_spot and not is_sleep_gassed
+
+
+## Wave 5: AC Sleep Gas Exposure, Collapse & Fragile Carried Condition Helpers
+
+func apply_sleep_gas_exposure(delta: float, rate_per_sec: float = 0.34) -> void:
+	_apply_sleep_gas_exposure_local(delta, rate_per_sec)
+	if ModelLoaderHelper.is_online_multiplayer(self) and not is_local_player_authority():
+		_rpc_apply_sleep_gas_exposure.rpc_id(peer_id, delta, rate_per_sec)
+
+
+@rpc("any_peer", "call_local", "reliable")
+func _rpc_apply_sleep_gas_exposure(delta: float, rate_per_sec: float = 0.34) -> void:
+	_apply_sleep_gas_exposure_local(delta, rate_per_sec)
+
+
+func _apply_sleep_gas_exposure_local(delta: float, rate_per_sec: float = 0.34) -> void:
+	if state == State.CUFFED_JAILED or state == State.DOWNED_CRAWLING or is_sleep_gassed:
+		return
+	var dt: float = maxf(delta, 0.0)
+	if dt <= 0.0:
+		return
+	_sleep_gas_exposed_grace = 0.30
+	gas_exposure_meter = clampf(gas_exposure_meter + dt * maxf(rate_per_sec, 0.01), 0.0, 1.0)
+	if gas_exposure_meter >= 0.40 and not _sleep_gas_warned_this_bout and gas_exposure_meter < 1.0:
+		_sleep_gas_warned_this_bout = true
+		notify_message("CẢNH BÁO: Khí mê điều hòa đang ngấm! Rời khỏi phòng ngay!")
+	if gas_exposure_meter >= 1.0:
+		_trigger_sleep_gas_collapse()
+
+
+func _trigger_sleep_gas_collapse() -> void:
+	if is_sleep_gassed:
+		return
+	if is_hidden_in_spot:
+		exit_hiding_spot()
+	if state == State.CARRYING_HEAVY:
+		drop_carried_object(false)
+	elif state == State.CARRYING_LIGHT:
+		drop_carried_light_item(false)
+
+	is_sleep_gassed = true
+	gas_exposure_meter = 1.0
+	_sleep_gas_collapse_timer = SLEEP_GAS_COLLAPSE_DURATION
+	is_sprinting = false
+	velocity.x = 0.0
+	velocity.z = 0.0
+	var collapse_pos: Vector3 = global_position if is_inside_tree() else position
+	ModelLoaderHelper.play_sfx_3d(self, "heavy_thud", collapse_pos, -2.5, 0.06, false)
+	notify_message("BẠN BỊ NGẤT TẠM THỜI DO HÍT KHÍ MÊ ĐIỀU HÒA (4.5s)!")
+	sleep_gas_collapsed.emit(peer_id)
+
+
+func step_sleep_gas_state(delta: float) -> void:
+	var dt: float = maxf(delta, 0.0)
+	if dt <= 0.0:
+		return
+	if is_sleep_gassed:
+		_sleep_gas_collapse_timer = maxf(0.0, _sleep_gas_collapse_timer - dt)
+		if _sleep_gas_collapse_timer <= 0.0:
+			is_sleep_gassed = false
+			gas_exposure_meter = 0.0
+			_sleep_gas_warned_this_bout = false
+			notify_message("Đã tỉnh lại sau khi ngất vì khí mê!")
+			sleep_gas_recovered.emit(peer_id)
+		return
+
+	if _sleep_gas_exposed_grace > 0.0:
+		_sleep_gas_exposed_grace = maxf(0.0, _sleep_gas_exposed_grace - dt)
+	elif gas_exposure_meter > 0.0:
+		gas_exposure_meter = maxf(0.0, gas_exposure_meter - dt * 0.28)
+		if gas_exposure_meter < 0.15:
+			_sleep_gas_warned_this_bout = false
+
+
+func _update_carried_condition_cache() -> void:
+	var active_wi: WorldItem3D = null
+	if carried_heavy_node is WorldItem3D and is_instance_valid(carried_heavy_node):
+		active_wi = carried_heavy_node as WorldItem3D
+	elif carried_light_item is WorldItem3D and is_instance_valid(carried_light_item):
+		active_wi = carried_light_item as WorldItem3D
+	if active_wi != null:
+		carried_item_condition_pct = clampf(active_wi.condition_pct, 0.0, 100.0)
+	else:
+		carried_item_condition_pct = 100.0
+
+
+func get_carried_item_condition_pct() -> float:
+	_update_carried_condition_cache()
+	return carried_item_condition_pct
+
+
+func is_carrying_fragile_item() -> bool:
+	if carried_heavy_node is WorldItem3D and is_instance_valid(carried_heavy_node):
+		return (carried_heavy_node as WorldItem3D).is_fragile
+	if carried_light_item is WorldItem3D and is_instance_valid(carried_light_item):
+		return (carried_light_item as WorldItem3D).is_fragile
+	return false
 
 
 ## Wave 4: Live Player Hiding in Bushes & Closets + Public Sidewalk Innocence Check
@@ -965,6 +1126,7 @@ func _apply_camera_mode_visuals() -> void:
 		equipped_model_anchor.visible = (state == State.NORMAL and not _equipped_is_light_loot)
 	if light_loot_cradle_anchor != null:
 		light_loot_cradle_anchor.visible = (state == State.NORMAL and _equipped_is_light_loot)
+	_sync_fp_left_hand_visibility()
 
 	if not is_local_player_authority():
 		if visual_root_3p != null:
@@ -1124,8 +1286,14 @@ func drop_carried_object(throw_forward: bool = false) -> Node3D:
 
 	if dropped is WorldItem3D:
 		var wi: WorldItem3D = dropped as WorldItem3D
+		var mass_scale: float = maxf(wi.mass, 1.0)
+		var throw_vel: Vector3 = (
+			(forward_dir * 6.8 + Vector3(0.0, 2.0, 0.0))
+			if throw_forward
+			else (forward_dir * 1.4 + Vector3(0.0, 0.35, 0.0))
+		)
 		wi.global_position = drop_pos
-		wi.arm_throw_or_drop(peer_id, impulse)
+		wi.arm_throw_or_drop(peer_id, throw_vel * mass_scale)
 	elif dropped.has_method("drop_body"):
 		dropped.call("drop_body", drop_pos, impulse, false)
 		ModelLoaderHelper.play_sfx_3d(self, "heavy_thud", drop_pos, -1.0, 0.06, false)
@@ -1889,7 +2057,7 @@ func _is_hiding_cover_target(node: Node) -> bool:
 
 
 func try_interact() -> bool:
-	if state == State.CUFFED_JAILED:
+	if state == State.CUFFED_JAILED or is_sleep_gassed:
 		return false
 
 	if is_hidden_in_spot:
@@ -1949,7 +2117,7 @@ func try_interact() -> bool:
 
 
 func try_use_utility() -> bool:
-	if state != State.NORMAL:
+	if state != State.NORMAL or is_sleep_gassed:
 		return false
 	var target: Node = _get_raycast_interact_target()
 	if target == null:
@@ -2000,7 +2168,9 @@ func _handle_continuous_auto_fire() -> void:
 		return
 	var eq: String = get_equipped_item_id()
 	if weapon_system.is_weapon_automatic(eq) and Input.is_action_pressed("primary_attack"):
+		_is_live_input_interaction = true
 		weapon_system.execute_primary_action(eq, _get_aim_origin(), _get_aim_direction())
+		_is_live_input_interaction = false
 
 
 func get_interaction_prompt() -> String:
@@ -2042,6 +2212,21 @@ func update_armor_visuals(tier: int) -> void:
 			(armor_node as Node3D).visible = (armor_tier == lv_idx)
 
 
+func _sync_fp_left_hand_visibility() -> void:
+	if _fp_left_hand == null and fp_hands_root != null:
+		_fp_left_hand = fp_hands_root.find_child("LeftHand", true, false) as Node3D
+	if _fp_left_hand == null:
+		return
+	var eq_id: String = get_equipped_item_id()
+	var hide_left: bool = (
+		state == State.NORMAL
+		and not eq_id.is_empty()
+		and eq_id != "fists"
+		and not _equipped_is_light_loot
+	)
+	_fp_left_hand.visible = not hide_left
+
+
 func _refresh_equipped_viewmodel() -> void:
 	if equipped_model_anchor == null:
 		return
@@ -2052,6 +2237,9 @@ func _refresh_equipped_viewmodel() -> void:
 		equipped_model_anchor.visible = (state == State.NORMAL and not _equipped_is_light_loot)
 		if light_loot_cradle_anchor != null:
 			light_loot_cradle_anchor.visible = (state == State.NORMAL and _equipped_is_light_loot)
+		if _tp_weapon_socket != null:
+			_tp_weapon_socket.visible = (state == State.NORMAL and not _equipped_is_light_loot and not is_hidden_in_spot and not is_sleep_gassed)
+		_sync_fp_left_hand_visibility()
 		return
 
 	_equipped_viewmodel_id = eq_id
@@ -2062,10 +2250,16 @@ func _refresh_equipped_viewmodel() -> void:
 	if light_loot_cradle_anchor != null:
 		for child2 in light_loot_cradle_anchor.get_children():
 			child2.queue_free()
+	if _tp_weapon_socket != null:
+		for child3 in _tp_weapon_socket.get_children():
+			child3.queue_free()
 
 	equipped_model_anchor.visible = (state == State.NORMAL and not _equipped_is_light_loot)
 	if light_loot_cradle_anchor != null:
 		light_loot_cradle_anchor.visible = (state == State.NORMAL and _equipped_is_light_loot)
+	if _tp_weapon_socket != null:
+		_tp_weapon_socket.visible = (state == State.NORMAL and not _equipped_is_light_loot and not is_hidden_in_spot and not is_sleep_gassed)
+	_sync_fp_left_hand_visibility()
 
 	if eq_id.is_empty() or eq_id == "fists":
 		return
@@ -2098,6 +2292,22 @@ func _refresh_equipped_viewmodel() -> void:
 		inst.scale = Vector3(0.88, 0.88, 0.88)
 		equipped_model_anchor.add_child(inst)
 
+	if _tp_weapon_socket != null and not _equipped_is_light_loot:
+		var inst_3p: Node3D = ModelLoaderHelper.instantiate_glb_or_null(paths)
+		if inst_3p == null:
+			var fb_3p := MeshInstance3D.new()
+			var bm_3p := BoxMesh.new()
+			bm_3p.size = meta.get("size", Vector3(0.08, 0.12, 0.36))
+			fb_3p.mesh = bm_3p
+			var col_3p: Color = meta.get("color", Color(0.28, 0.32, 0.38))
+			fb_3p.material_override = ModelLoaderHelper.make_flat_material(col_3p, 0.55, 0.42)
+			inst_3p = fb_3p
+		inst_3p.name = "EquippedWeapon3P"
+		inst_3p.position = Vector3.ZERO
+		inst_3p.rotation = Vector3.ZERO
+		inst_3p.scale = Vector3(0.86, 0.86, 0.86)
+		_tp_weapon_socket.add_child(inst_3p)
+
 
 ## Internal Helpers & Node Construction
 
@@ -2112,6 +2322,7 @@ func _set_state_internal(new_state: int) -> void:
 		equipped_model_anchor.visible = (state == State.NORMAL and not _equipped_is_light_loot)
 	if light_loot_cradle_anchor != null:
 		light_loot_cradle_anchor.visible = (state == State.NORMAL and _equipped_is_light_loot)
+	_sync_fp_left_hand_visibility()
 	if visual_root_3p != null:
 		visual_root_3p.rotation.x = deg_to_rad(-78.0) if state == State.DOWNED_CRAWLING else 0.0
 	if not can_use_third_person_camera() and is_third_person:
@@ -2192,6 +2403,9 @@ func _find_nearby_hiding_spot(max_horiz_dist: float = 1.85) -> Node3D:
 func _update_interaction_prompt_scan() -> void:
 	if state == State.CUFFED_JAILED:
 		current_prompt_text = "Đang bị giam — Chờ đồng đội giải cứu!"
+		return
+	if is_sleep_gassed:
+		current_prompt_text = "Đang ngất do Khí Mê Điều Hòa — Chờ hồi tỉnh..."
 		return
 	if is_hidden_in_spot:
 		current_prompt_text = "[E] / [WASD] Chui ra khỏi chỗ nấp"
@@ -2288,9 +2502,35 @@ func _update_voice_speaker_position() -> void:
 		vrb.call("set_local_speaker_position", global_position)
 
 
+func _is_minigame_overlay_active() -> bool:
+	if not is_inside_tree() or get_tree() == null:
+		return false
+	var mg: Node = get_tree().get_first_node_in_group("minigame_overlay_host")
+	if mg != null and mg.has_method("is_minigame_active") and bool(mg.call("is_minigame_active")):
+		return true
+	return false
+
+
+func _close_active_minigame_overlay() -> void:
+	if not is_inside_tree() or get_tree() == null:
+		return
+	var mg: Node = get_tree().get_first_node_in_group("minigame_overlay_host")
+	if mg == null:
+		return
+	for fn_name: String in ["cancel_active_minigame", "close_active_minigame", "close_all_minigames"]:
+		if mg.has_method(fn_name):
+			mg.call(fn_name)
+			return
+
+
 func _is_ui_blocking_gameplay_input() -> bool:
 	if not is_inside_tree() or get_tree() == null:
 		return false
+	if _is_minigame_overlay_active():
+		return true
+	var ns: Node = get_tree().get_first_node_in_group("night_summary_ui")
+	if ns != null and "is_open" in ns and bool(ns.get("is_open")):
+		return true
 	var term: Node = get_tree().get_first_node_in_group("hideout_terminals_ui")
 	if term != null and "is_open" in term and bool(term.get("is_open")):
 		return true
@@ -2465,6 +2705,146 @@ func _setup_character_models() -> void:
 			equipped_model_anchor.reparent(right_hand as Node3D, false)
 			equipped_model_anchor.position = Vector3.ZERO
 			equipped_model_anchor.rotation = Vector3.ZERO
+		_fp_left_hand = fp_hands_root.find_child("LeftHand", true, false) as Node3D
+
+	_cache_3p_limb_nodes()
+
+
+func _cache_3p_limb_nodes() -> void:
+	if visual_root_3p == null:
+		return
+	_tp_left_leg = visual_root_3p.find_child("LeftLeg", true, false) as Node3D
+	_tp_right_leg = visual_root_3p.find_child("RightLeg", true, false) as Node3D
+	_tp_left_arm = visual_root_3p.find_child("LeftArm", true, false) as Node3D
+	_tp_right_arm = visual_root_3p.find_child("RightArm", true, false) as Node3D
+	_tp_torso = visual_root_3p.find_child("Torso", true, false) as Node3D
+	_tp_head = visual_root_3p.find_child("PillHead", true, false) as Node3D
+	if _tp_head == null:
+		_tp_head = visual_root_3p.find_child("Head", true, false) as Node3D
+	if _tp_torso != null:
+		_tp_torso_rest_y = _tp_torso.position.y
+	if _tp_head != null:
+		_tp_head_rest_y = _tp_head.position.y
+	if _tp_right_arm != null:
+		_tp_weapon_socket = _tp_right_arm.get_node_or_null("ThirdPersonWeaponSocket") as Node3D
+		if _tp_weapon_socket == null:
+			_tp_weapon_socket = Node3D.new()
+			_tp_weapon_socket.name = "ThirdPersonWeaponSocket"
+			_tp_weapon_socket.position = Vector3(0.0, -0.45, -0.04)
+			_tp_weapon_socket.rotation_degrees = Vector3(-90.0, 0.0, 0.0)
+			_tp_right_arm.add_child(_tp_weapon_socket)
+
+
+func _update_3p_coop_character_pose(delta: float) -> void:
+	if visual_root_3p == null:
+		return
+	var dt: float = clampf(delta, 0.0, 0.08)
+	if dt <= 0.0:
+		return
+
+	if _tp_attack_swing_timer > 0.0:
+		_tp_attack_swing_timer = maxf(0.0, _tp_attack_swing_timer - dt)
+
+	var cur_pos: Vector3 = global_position if is_inside_tree() else position
+	var horiz_spd: float = Vector2(velocity.x, velocity.z).length()
+	if not is_local_player_authority() and _tp_prev_world_pos != Vector3.INF and _tp_prev_world_pos.is_finite():
+		var delta_pos_spd: float = Vector2(cur_pos.x - _tp_prev_world_pos.x, cur_pos.z - _tp_prev_world_pos.z).length() / maxf(dt, 0.008)
+		horiz_spd = maxf(horiz_spd, delta_pos_spd)
+	_tp_prev_world_pos = cur_pos
+
+	if horiz_spd > 0.12:
+		var freq_scale: float = 2.45 if is_sprinting else (2.05 if is_crouching else 2.20)
+		_tp_walk_phase = fmod(_tp_walk_phase + dt * clampf(horiz_spd * freq_scale, 1.8, 17.5), TAU)
+
+	if _tp_weapon_socket != null:
+		_tp_weapon_socket.visible = (state == State.NORMAL and not _equipped_is_light_loot and not is_hidden_in_spot and not is_sleep_gassed)
+
+	# 1. Downed Crawling Dynamic Limb Sprawl
+	if state == State.DOWNED_CRAWLING:
+		visual_root_3p.rotation.x = lerpf(visual_root_3p.rotation.x, deg_to_rad(-78.0), minf(1.0, dt * 10.0))
+		visual_root_3p.position.y = lerpf(visual_root_3p.position.y, 0.08, minf(1.0, dt * 10.0))
+		var crawl_amt: float = clampf(horiz_spd / DOWNED_CRAWL_SPEED, 0.0, 1.0)
+		var cw: float = sin(_tp_walk_phase) * crawl_amt
+		if _tp_left_arm != null:
+			_tp_left_arm.rotation = Vector3(deg_to_rad(124.0 + 22.0 * cw), 0.0, deg_to_rad(-22.0))
+		if _tp_right_arm != null:
+			_tp_right_arm.rotation = Vector3(deg_to_rad(124.0 - 22.0 * cw), 0.0, deg_to_rad(22.0))
+		if _tp_left_leg != null:
+			_tp_left_leg.rotation = Vector3(deg_to_rad(-14.0 - 16.0 * cw), 0.0, deg_to_rad(-18.0))
+		if _tp_right_leg != null:
+			_tp_right_leg.rotation = Vector3(deg_to_rad(-14.0 + 16.0 * cw), 0.0, deg_to_rad(18.0))
+		if _tp_head != null:
+			_tp_head.rotation.x = deg_to_rad(38.0)
+		return
+
+	# 2. AC Sleep Gas Collapse Slump
+	if is_sleep_gassed:
+		visual_root_3p.rotation.x = lerpf(visual_root_3p.rotation.x, deg_to_rad(-74.0), minf(1.0, dt * 8.0))
+		visual_root_3p.position.y = lerpf(visual_root_3p.position.y, 0.08, minf(1.0, dt * 8.0))
+		if _tp_left_arm != null:
+			_tp_left_arm.rotation = Vector3(deg_to_rad(26.0), 0.0, deg_to_rad(-28.0))
+		if _tp_right_arm != null:
+			_tp_right_arm.rotation = Vector3(deg_to_rad(20.0), 0.0, deg_to_rad(28.0))
+		if _tp_left_leg != null:
+			_tp_left_leg.rotation = Vector3(deg_to_rad(8.0), 0.0, deg_to_rad(-15.0))
+		if _tp_right_leg != null:
+			_tp_right_leg.rotation = Vector3(deg_to_rad(-6.0), 0.0, deg_to_rad(15.0))
+		return
+
+	# 3. Upright / Crouched / Carrying / Armed Locomotion
+	var crouch_blend: float = 1.0 if (is_crouching or is_hidden_in_spot) else 0.0
+	var root_target_y: float = -0.22 * crouch_blend
+	visual_root_3p.rotation.x = lerpf(visual_root_3p.rotation.x, 0.0, minf(1.0, dt * 11.0))
+	visual_root_3p.position.y = lerpf(visual_root_3p.position.y, root_target_y, minf(1.0, dt * 12.0))
+
+	var move_ratio: float = clampf(horiz_spd / 4.6, 0.0, 1.30)
+	var stride_deg: float = 40.0 if is_sprinting else (22.0 if crouch_blend > 0.5 else 30.0)
+	var stride_rad: float = deg_to_rad(stride_deg) * move_ratio
+	var wave: float = sin(_tp_walk_phase) if horiz_spd > 0.12 else 0.0
+
+	if _tp_torso != null:
+		var torso_lean_deg: float = -15.0 if crouch_blend > 0.5 else (-8.0 if (is_sprinting and horiz_spd > 0.5) else 0.0)
+		_tp_torso.rotation.x = lerpf(_tp_torso.rotation.x, deg_to_rad(torso_lean_deg), minf(1.0, dt * 10.0))
+		_tp_torso.rotation.y = lerpf(_tp_torso.rotation.y, -wave * 0.06, minf(1.0, dt * 10.0))
+
+	if _tp_head != null:
+		var target_head_x: float = clampf(head_pitch * 0.60, deg_to_rad(-40.0), deg_to_rad(40.0))
+		_tp_head.rotation.x = lerpf(_tp_head.rotation.x, target_head_x, minf(1.0, dt * 12.0))
+
+	if _tp_left_leg != null and _tp_right_leg != null:
+		var crouch_hip_bias: float = deg_to_rad(18.0) * crouch_blend
+		_tp_left_leg.rotation.x = lerpf(_tp_left_leg.rotation.x, crouch_hip_bias + wave * stride_rad, minf(1.0, dt * 14.0))
+		_tp_right_leg.rotation.x = lerpf(_tp_right_leg.rotation.x, crouch_hip_bias - wave * stride_rad, minf(1.0, dt * 14.0))
+		_tp_left_leg.rotation.z = lerpf(_tp_left_leg.rotation.z, 0.0, minf(1.0, dt * 12.0))
+		_tp_right_leg.rotation.z = lerpf(_tp_right_leg.rotation.z, 0.0, minf(1.0, dt * 12.0))
+
+	if _tp_left_arm != null and _tp_right_arm != null:
+		var eq_id: String = get_equipped_item_id()
+		var target_l_arm := Vector3(-wave * stride_rad * 0.75, 0.0, deg_to_rad(-4.0))
+		var target_r_arm := Vector3(wave * stride_rad * 0.75, 0.0, deg_to_rad(4.0))
+
+		if state == State.CARRYING_HEAVY:
+			target_l_arm = Vector3(deg_to_rad(68.0), deg_to_rad(-16.0), deg_to_rad(10.0))
+			target_r_arm = Vector3(deg_to_rad(68.0), deg_to_rad(16.0), deg_to_rad(-10.0))
+		elif state == State.CARRYING_LIGHT or _equipped_is_light_loot:
+			target_l_arm = Vector3(deg_to_rad(54.0), deg_to_rad(-18.0), deg_to_rad(8.0))
+			target_r_arm = Vector3(deg_to_rad(54.0), deg_to_rad(18.0), deg_to_rad(-8.0))
+		elif state == State.NORMAL and not eq_id.is_empty() and eq_id != "fists":
+			var is_gun: bool = eq_id in ["silenced_pistol", "ak47", "barrett_50cal"]
+			var is_two_hand_rifle: bool = eq_id in ["ak47", "barrett_50cal"]
+			var swing_boost: float = 0.0
+			if _tp_attack_swing_timer > 0.0:
+				swing_boost = deg_to_rad(14.0) if _tp_attack_is_ranged else deg_to_rad(-48.0 * sin((_tp_attack_swing_timer / 0.28) * PI))
+			if is_gun:
+				var aim_rx: float = deg_to_rad(78.0) + clampf(head_pitch * 0.72, deg_to_rad(-38.0), deg_to_rad(38.0)) + swing_boost
+				target_r_arm = Vector3(aim_rx, deg_to_rad(6.0), 0.0)
+				if is_two_hand_rifle:
+					target_l_arm = Vector3(aim_rx - deg_to_rad(6.0), deg_to_rad(-24.0), deg_to_rad(12.0))
+			else:
+				target_r_arm = Vector3(deg_to_rad(38.0) + swing_boost + wave * stride_rad * 0.22, deg_to_rad(8.0), deg_to_rad(6.0))
+
+		_tp_left_arm.rotation = _tp_left_arm.rotation.lerp(target_l_arm, minf(1.0, dt * 14.0))
+		_tp_right_arm.rotation = _tp_right_arm.rotation.lerp(target_r_arm, minf(1.0, dt * 14.0))
 
 
 func _build_procedural_burglar_fallback(parent_root: Node3D) -> void:
@@ -2516,3 +2896,30 @@ func _build_procedural_burglar_fallback(parent_root: Node3D) -> void:
 		eye.position = Vector3(float(eye_idx) * 0.08, 0.05, -0.17)
 		eye.material_override = ModelLoaderHelper.make_flat_material(Color(0.98, 0.98, 0.98), 0.05, 0.2)
 		pill_head.add_child(eye)
+
+	var limb_mat: StandardMaterial3D = ModelLoaderHelper.make_flat_material(Color(0.15, 0.17, 0.21), 0.0, 0.9)
+	for side_arm: int in [-1, 1]:
+		var arm_pivot := Node3D.new()
+		arm_pivot.name = "LeftArm" if side_arm < 0 else "RightArm"
+		arm_pivot.position = Vector3(float(side_arm) * 0.31, 1.24, 0.0)
+		var arm_mi := MeshInstance3D.new()
+		var arm_bm := BoxMesh.new()
+		arm_bm.size = Vector3(0.12, 0.48, 0.12)
+		arm_mi.mesh = arm_bm
+		arm_mi.position = Vector3(0.0, -0.24, 0.0)
+		arm_mi.material_override = limb_mat
+		arm_pivot.add_child(arm_mi)
+		parent_root.add_child(arm_pivot)
+
+	for side_leg: int in [-1, 1]:
+		var leg_pivot := Node3D.new()
+		leg_pivot.name = "LeftLeg" if side_leg < 0 else "RightLeg"
+		leg_pivot.position = Vector3(float(side_leg) * 0.14, 0.68, 0.0)
+		var leg_mi := MeshInstance3D.new()
+		var leg_bm := BoxMesh.new()
+		leg_bm.size = Vector3(0.15, 0.68, 0.16)
+		leg_mi.mesh = leg_bm
+		leg_mi.position = Vector3(0.0, -0.34, 0.0)
+		leg_mi.material_override = limb_mat
+		leg_pivot.add_child(leg_mi)
+		parent_root.add_child(leg_pivot)

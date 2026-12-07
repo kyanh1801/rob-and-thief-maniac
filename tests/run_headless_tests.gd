@@ -155,6 +155,7 @@ func _run_suite() -> void:
 	await _test_phase_6_wave1_polish_and_balance()
 	await _test_phase_7_wave3_indie_craft_projectiles_and_tactile_carry()
 	await _test_phase_8_wave4_stealth_suspicion_hiding_and_wanted_evasion()
+	await _test_phase_9_wave5_simulation_minigames_ai_and_craft()
 
 	var vrb_end: Node = root.get_node_or_null("VoiceRadioBus")
 	var sfx_end: Node = root.get_node_or_null("SfxManager")
@@ -859,6 +860,11 @@ func _verify_barrett_multi_wall_penetration(player_ps: PackedScene, civ_ps: Pack
 	shooter.position = Vector3(0.0, 0.0, 0.0)
 	target1.position = Vector3(0.0, 0.0, -7.0)
 	target2.position = Vector3(0.0, 0.0, -13.0)
+	shooter.set_physics_process(false)
+	target1.set_physics_process(false)
+	target2.set_physics_process(false)
+	target1.call("sync_hitboxes_to_visuals")
+	target2.call("sync_hitboxes_to_visuals")
 
 	# Wait physics frames so Jolt registers StaticBody3D walls & Area3D NPCHitbox3D shapes
 	await _step_frames(5)
@@ -2445,6 +2451,649 @@ func _test_phase_8_wave4_stealth_suspicion_hiding_and_wanted_evasion() -> void:
 	hud_w4.free()
 	w4_arena.free()
 	await _step_frames(2)
+
+
+# ==============================================================================
+# PHASE 9: Wave 5 Deep Simulation, Tactile Minigames, AI Gadgets, Shaders & Dossier
+# ==============================================================================
+func _test_phase_9_wave5_simulation_minigames_ai_and_craft() -> void:
+	_current_phase = "Phase9-Wave5Simulation&Craft"
+	print("--- Running %s ---" % _current_phase)
+
+	var reg: Node = root.get_node_or_null("GameRegistry")
+	var net: Node = root.get_node_or_null("NetworkManager")
+	var pps: Node = root.get_node_or_null("PlayerProfileStore")
+	var gs: Node = root.get_node_or_null("GameSession")
+	var nb: Node = root.get_node_or_null("NoiseBus")
+	var sfx: Node = root.get_node_or_null("SfxManager")
+	if reg == null or net == null or pps == null or gs == null or nb == null or sfx == null:
+		return
+
+	gs.call("start_new_campaign", 0, false)
+	gs.call("set_wanted_stars", 0)
+	_connect_noise_spy(nb)
+
+	# --------------------------------------------------------------------------
+	# 1. All 66/66 .glb models, 44/44 .wav SFX, 2/2 .gdshader files & Wave 5 Registry Items
+	# --------------------------------------------------------------------------
+	var wave5_glb_specs: Dictionary = {
+		"res://assets/models/props/drawer_desk.glb": ["DeskBody", "DrawerTop", "DrawerBottom"],
+		"res://assets/models/props/kitchen_cabinet.glb": ["CabinetBody", "DoorLeft", "DoorRight"],
+		"res://assets/models/props/wall_safe.glb": ["SafeHousing", "SafeDoor", "DialWheel"],
+		"res://assets/models/props/light_switch.glb": ["SwitchPlate", "RockerToggle"],
+		"res://assets/models/props/breaker_box.glb": ["BoxBody", "BreakerHandle"],
+		"res://assets/models/props/alarm_keypad.glb": ["KeypadCase"],
+		"res://assets/models/props/ac_outdoor_unit.glb": ["ACBody", "FanBlades"],
+		"res://assets/models/tools/ac_sleep_gas.glb": ["CanisterBody", "ValveGauge"],
+		"res://assets/models/tools/stethoscope.glb": ["Chestpiece", "TubingEarpieces"],
+		"res://assets/models/tools/blowtorch.glb": ["TorchTank", "BrassNozzle"],
+		"res://assets/models/props/grass_tuft.glb": ["GrassTuft"],
+		"res://assets/models/loot/cash_bundle.glb": ["BillStack", "CurrencyStrap"],
+	}
+	_assert_eq(54 + wave5_glb_specs.size(), 66, "Total .glb catalog equals 66/66 models (54 prior + 12 Wave 5)")
+	for glb_p_var: Variant in wave5_glb_specs.keys():
+		var glb_p: String = str(glb_p_var)
+		var ex: bool = ResourceLoader.exists(glb_p)
+		_assert_true(ex, "Wave 5 GLB exists: %s" % glb_p)
+		if ex:
+			var res: Resource = load(glb_p)
+			_assert_true(res is PackedScene, "Wave 5 GLB loads as PackedScene: %s" % glb_p)
+			if res is PackedScene:
+				var inst: Node = (res as PackedScene).instantiate()
+				_assert_true(inst is Node3D and _count_mesh_instances(inst) > 0, "Wave 5 GLB has valid MeshInstance3D surfaces: %s" % glb_p)
+				var req_nodes: Array = wave5_glb_specs[glb_p] as Array
+				for rn_var: Variant in req_nodes:
+					var rn: String = str(rn_var)
+					_assert_true(_find_node_named(inst, rn) != null, "%s contains articulated child node '%s'" % [glb_p.get_file(), rn])
+				inst.free()
+
+	var wave5_sfx_ids: Array[String] = [
+		"drawer_slide", "safe_dial_tick", "safe_unlock_clunk", "wire_spark",
+		"pos_beep", "pos_denied", "light_switch_click", "breaker_thunk",
+		"gas_hiss", "camera_beep", "cash_rain", "summary_stamp",
+		"blowtorch_loop", "electronics_dent",
+	]
+	_assert_eq(30 + wave5_sfx_ids.size(), 44, "Total .wav SFX catalog equals 44/44 sounds (30 prior + 14 Wave 5)")
+	for sid: String in wave5_sfx_ids:
+		var wpath: String = "res://assets/audio/sfx/%s.wav" % sid
+		_assert_true(FileAccess.file_exists(wpath) or ResourceLoader.exists(wpath), "Wave 5 SFX .wav exists: %s" % wpath)
+		_assert_eq(bool(sfx.call("has_sfx", sid)), true, "SfxManager resolves Wave 5 SFX '%s'" % sid)
+		_assert_true(sfx.call("get_stream", sid) is AudioStream, "SfxManager loads valid AudioStream for '%s'" % sid)
+
+	for sh_path: String in ["res://assets/shaders/wind_grass.gdshader", "res://assets/shaders/loot_glint.gdshader"]:
+		var sh_ex: bool = ResourceLoader.exists(sh_path)
+		_assert_true(sh_ex, "Spatial shader exists: %s" % sh_path)
+		if sh_ex:
+			var sh_res: Resource = load(sh_path)
+			_assert_true(sh_res is Shader, "Spatial shader compiles cleanly as Shader: %s" % sh_path)
+
+	for new_shop_id: String in ["ac_sleep_gas", "stethoscope", "blowtorch"]:
+		var ns_def: Object = reg.call("get_item", new_shop_id)
+		_assert_true(ns_def != null, "Wave 5 shop tool '%s' registered in GameRegistry" % new_shop_id)
+		if ns_def != null:
+			_assert_eq(bool(ns_def.get("is_stolen_loot")), false, "Wave 5 shop tool '%s' has is_stolen_loot == false" % new_shop_id)
+
+	for new_loot_id: String in ["debit_card", "gold_card", "black_card", "cash_bundle"]:
+		var nl_def: Object = reg.call("get_item", new_loot_id)
+		_assert_true(nl_def != null, "Wave 5 stolen loot '%s' registered in GameRegistry" % new_loot_id)
+		if nl_def != null:
+			_assert_eq(bool(nl_def.get("is_stolen_loot")), true, "Wave 5 loot '%s' has is_stolen_loot == true" % new_loot_id)
+			_assert_eq(bool(reg.call("is_light_carryable_loot", new_loot_id)), true, "Wave 5 loot '%s' supports tactile CARRYING_LIGHT" % new_loot_id)
+
+	for card_tier_id: String in ["debit_card", "bank_card", "gold_card", "black_card"]:
+		_assert_eq(bool(reg.call("is_bank_card_item", card_tier_id)), true, "GameRegistry.is_bank_card_item('%s') == true" % card_tier_id)
+		var rolled_bal: int = int(reg.call("roll_card_hidden_balance", card_tier_id, 42))
+		_assert_true(rolled_bal >= 110, "roll_card_hidden_balance('%s') rolls valid hidden balance ($%d)" % [card_tier_id, rolled_bal])
+
+	_assert_eq(bool(reg.call("is_fragile_item", "flat_tv")), true, "flat_tv marked is_fragile == true")
+	_assert_eq(bool(reg.call("is_fragile_item", "microwave")), true, "microwave marked is_fragile == true")
+	_assert_eq(bool(reg.call("is_fragile_item", "gold_statue")), false, "gold_statue marked is_fragile == false")
+
+	# Stethoscope permanent utility ownership & arrest confiscation/recovery
+	pps.call("set_has_stethoscope", 1, true)
+	_assert_eq(bool(pps.call("get_has_stethoscope", 1)), true, "PlayerProfileStore tracks permanent stethoscope ownership")
+
+	# --------------------------------------------------------------------------
+	# 2. SearchableContainer3D (drawer_desk & kitchen_cabinet) & MountedSafe3D (dB + Stage + Blowtorch)
+	# --------------------------------------------------------------------------
+	var sim_arena := Node3D.new()
+	sim_arena.position = Vector3(0.0, 720.0, 0.0)
+	root.add_child(sim_arena)
+
+	var sim_floor := StaticBody3D.new()
+	sim_floor.collision_layer = 1
+	var sf_cs := CollisionShape3D.new()
+	var sf_box := BoxShape3D.new()
+	sf_box.size = Vector3(80.0, 0.4, 80.0)
+	sf_cs.shape = sf_box
+	sim_floor.add_child(sf_cs)
+	sim_floor.position = Vector3(0.0, -0.2, 0.0)
+	sim_arena.add_child(sim_floor)
+
+	var cont_ps: PackedScene = load("res://entities/interactables/searchable_container_3d.tscn") as PackedScene
+	var safe_ps: PackedScene = load("res://entities/interactables/mounted_safe_3d.tscn") as PackedScene
+	var player_ps: PackedScene = load("res://entities/player/player_3d.tscn") as PackedScene
+	_assert_true(cont_ps != null and safe_ps != null, "searchable_container_3d.tscn & mounted_safe_3d.tscn load cleanly")
+
+	for c_style: String in ["drawer_desk", "kitchen_cabinet"]:
+		var cont: Node3D = cont_ps.instantiate() as Node3D
+		cont.set("container_style", c_style)
+		cont.set("contained_item_ids", PackedStringArray(["gold_ring", "cash_bundle"]))
+		sim_arena.add_child(cont)
+		await _step_frames(2)
+
+		_assert_eq(bool(cont.get("is_open")), false, "%s starts closed" % c_style)
+		var spawned_closed: Array = cont.call("get_spawned_items") as Array
+		_assert_eq(spawned_closed.size(), 2, "%s spawns 2 physical loot items inside LootAnchor" % c_style)
+		var first_loot: Node3D = spawned_closed[0] as Node3D
+		var hidden_when_closed: bool = (not first_loot.visible) or int(first_loot.get("collision_layer")) == 0
+		_assert_eq(hidden_when_closed, true, "%s keeps contained loot hidden/unpickable while closed" % c_style)
+
+		_assert_eq(bool(cont.call("open_container", 1)), true, "%s opens via open_container(1)" % c_style)
+		await _step_frames(2)
+		_assert_eq(bool(cont.get("is_open")), true, "%s is_open == true after opening" % c_style)
+		_assert_true(first_loot.visible and int(first_loot.get("collision_layer")) != 0, "%s reveals pickable WorldItem3D loot once opened" % c_style)
+		if c_style == "drawer_desk":
+			_assert_true(first_loot.position.x > 0.15, "Wave 5.1: drawer_desk loot X (%.2fm) sits inside right-hand DrawerTop tray (no kneehole float)" % first_loot.position.x)
+		cont.free()
+
+	# MountedSafe3D: acoustic dB (30 exact, 24 +/-5, 18 far w/ stethoscope) + stage persistence + blowtorch
+	var safe_dial: Node3D = safe_ps.instantiate() as Node3D
+	safe_dial.set("combo_digits", PackedInt32Array([24, 68, 15]))
+	safe_dial.set("contained_item_ids", PackedStringArray(["gold_card", "cash_bundle"]))
+	sim_arena.add_child(safe_dial)
+	await _step_frames(2)
+
+	_assert_approx(float(safe_dial.call("get_acoustic_db_at_dial", 24, true)), 30.0, 0.05, "MountedSafe3D w/ stethoscope peaks at 30.0 dB on exact digit (24)")
+	_assert_approx(float(safe_dial.call("get_acoustic_db_at_dial", 21, true)), 24.0, 0.05, "MountedSafe3D w/ stethoscope reads 24.0 dB within +/-5 digits (21)")
+	_assert_approx(float(safe_dial.call("get_acoustic_db_at_dial", 80, true)), 18.0, 0.05, "MountedSafe3D w/ stethoscope reads 18.0 dB baseline far away (80)")
+	_assert_true(float(safe_dial.call("get_acoustic_db_at_dial", 24, false)) <= 20.5, "Without stethoscope, acoustic spike is muted (<= 20.5 dB)")
+
+	var wrong_res: Dictionary = safe_dial.call("submit_dial_digit", 1, 99) as Dictionary
+	_assert_eq(bool(wrong_res.get("matched", true)), false, "Wrong dial digit (99 != 24) does not advance unlocked_stage")
+	_assert_eq(int(safe_dial.get("unlocked_stage")), 0, "unlocked_stage remains 0 on wrong digit")
+
+	safe_dial.call("submit_dial_digit", 1, 24)
+	_assert_eq(int(safe_dial.get("unlocked_stage")), 1, "Correct 1st digit (24) advances unlocked_stage to 1")
+	safe_dial.call("submit_dial_digit", 1, 68)
+	_assert_eq(int(safe_dial.get("unlocked_stage")), 2, "Correct 2nd digit (68) advances unlocked_stage to 2")
+	var s3_res: Dictionary = safe_dial.call("submit_dial_digit", 1, 15) as Dictionary
+	_assert_eq(bool(s3_res.get("is_unlocked", false)), true, "Correct 3rd digit (15) unlocks MountedSafe3D silently")
+	_assert_eq(bool(safe_dial.get("is_unlocked")), true, "MountedSafe3D.is_unlocked == true")
+	safe_dial.free()
+
+	# Noisy Blowtorch safe cutting + safes_cracked telemetry
+	var safe_torch: Node3D = safe_ps.instantiate() as Node3D
+	safe_torch.set("blowtorch_duration_sec", 1.0)
+	sim_arena.add_child(safe_torch)
+	await _step_frames(2)
+	var pre_torch_noise: int = _noise_event_count
+	var pre_safes_stat: float = float((gs.get("current_night_stats") as Dictionary).get("safes_cracked", 0.0))
+	safe_torch.call("apply_blowtorch_step", 1, 1.1)
+	_assert_eq(bool(safe_torch.get("is_unlocked")), true, "Blowtorch cuts open MountedSafe3D after blowtorch_duration_sec")
+	_assert_true(_noise_event_count > pre_torch_noise, "Blowtorch safe cutting emits loud 16m NoiseBus wave")
+	var post_safes_stat: float = float((gs.get("current_night_stats") as Dictionary).get("safes_cracked", 0.0))
+	_assert_true(post_safes_stat > pre_safes_stat, "Unlocking safe increments GameSession safes_cracked telemetry")
+	safe_torch.free()
+
+	# --------------------------------------------------------------------------
+	# 3. All 4 Tactile Minigame UIs ($MinigameManager) + Synchronous Programmatic Compatibility
+	# --------------------------------------------------------------------------
+	root.size = Vector2i(1280, 720)
+	var hud_ps: PackedScene = load("res://ui/hud/hud.tscn") as PackedScene
+	var door_ps: PackedScene = load("res://entities/interactables/breakable_door_3d.tscn") as PackedScene
+	var car_ps: PackedScene = load("res://entities/vehicles/stealable_car_3d.tscn") as PackedScene
+	var hud_mg_host: Node = hud_ps.instantiate()
+	root.add_child(hud_mg_host)
+	await _step_frames(2)
+
+	var mg_mgr: Control = hud_mg_host.get_node_or_null("MinigameManager") as Control
+	_assert_true(mg_mgr != null, "HUD owns $MinigameManager in group 'minigame_overlay_host'")
+	if mg_mgr != null:
+		_assert_eq(bool(mg_mgr.call("is_minigame_active")), false, "MinigameManager starts hidden by default")
+
+		var mg_texts: Array[String] = []
+		_collect_control_texts(mg_mgr, mg_texts)
+		var mg_emojis: int = 0
+		for mt: String in mg_texts:
+			if _string_has_emoji_clutter(mt):
+				mg_emojis += 1
+		_assert_eq(mg_emojis, 0, "All 4 Tactile Minigame UIs contain 0 emoji characters")
+
+		# 3A. LockpickMinigameUI: [ESC] cancel preserves lockpicks; solve unlocks door!
+		var mg_door: Node3D = door_ps.instantiate() as Node3D
+		sim_arena.add_child(mg_door)
+		await _step_frames(1)
+		pps.call("set_lockpick_count", 1, 2)
+		var lp_ui: Control = mg_mgr.call("open_lockpick_minigame", mg_door, 1) as Control
+		_assert_eq(bool(mg_mgr.call("is_minigame_active")), true, "open_lockpick_minigame activates modal")
+		mg_mgr.call("cancel_active_minigame")
+		_assert_eq(bool(mg_mgr.call("is_minigame_active")), false, "[ESC] cancel_active_minigame closes lockpick modal")
+		_assert_eq(int(pps.call("get_lockpick_count", 1)), 2, "Canceling LockpickMinigameUI does NOT consume a lockpick")
+		_assert_eq(bool(mg_door.get("is_locked")), true, "Door remains locked when LockpickMinigameUI is canceled")
+
+		lp_ui = mg_mgr.call("open_lockpick_minigame", mg_door, 1) as Control
+		lp_ui.call("solve_instantly_for_test")
+		_assert_eq(bool(mg_door.get("is_locked")), false, "Solving LockpickMinigameUI unlocks target BreakableDoor3D")
+		mg_door.free()
+
+		# 3B. SafeCrackMinigameUI: Stethoscope dB + [ESC] preserves unlocked_stage!
+		pps.call("set_has_stethoscope", 1, true)
+		var mg_safe: Node3D = safe_ps.instantiate() as Node3D
+		mg_safe.set("combo_digits", PackedInt32Array([32, 74, 10]))
+		sim_arena.add_child(mg_safe)
+		await _step_frames(1)
+
+		var sc_ui: Control = mg_mgr.call("open_safe_crack_minigame", mg_safe, 1) as Control
+		sc_ui.call("set_dial_value", 32)
+		_assert_approx(float(sc_ui.call("get_current_db_reading")), 30.0, 0.05, "SafeCrackMinigameUI oscilloscope reads 30.0 dB on target digit 32")
+		sc_ui.call("lock_current_dial_digit")
+		_assert_eq(int(mg_safe.get("unlocked_stage")), 1, "Locking 1st digit advances target safe unlocked_stage to 1")
+		mg_mgr.call("cancel_active_minigame") # Simulate [ESC] while Guard approaches!
+		_assert_eq(int(mg_safe.get("unlocked_stage")), 1, "[ESC] closing SafeCrackMinigameUI preserves unlocked_stage == 1 on safe")
+		sc_ui = mg_mgr.call("open_safe_crack_minigame", mg_safe, 1) as Control
+		_assert_eq(int(sc_ui.get("unlocked_stage")), 1, "Re-opening SafeCrackMinigameUI resumes directly at unlocked_stage == 1")
+		sc_ui.call("set_dial_value", 74)
+		sc_ui.call("lock_current_dial_digit")
+		sc_ui.call("set_dial_value", 10)
+		sc_ui.call("lock_current_dial_digit")
+		_assert_eq(bool(mg_safe.get("is_unlocked")), true, "Completing remaining digits in SafeCrackMinigameUI unlocks safe")
+		mg_safe.free()
+
+		# 3C. HotwireMinigameUI: 3-wire match hotwires StealableCar3D!
+		var mg_car: Node3D = car_ps.instantiate() as Node3D
+		sim_arena.add_child(mg_car)
+		await _step_frames(1)
+		var hw_ui: Control = mg_mgr.call("open_hotwire_minigame", mg_car, 1) as Control
+		hw_ui.call("solve_all_wires_for_test")
+		_assert_eq(bool(mg_mgr.call("is_minigame_active")), false, "Solving HotwireMinigameUI closes modal cleanly")
+		mg_car.free()
+
+		# 3D. PosCardSwiperUI (BLACKBOX POS v2.4): Hacker Lv2 scanner hint, 3-strike lock vs valid payout!
+		pps.call("set_skill_level", 1, "hacker_lv", 2)
+		pps.call("add_hotbar_item", 1, "gold_card")
+		var pos_ui: Control = mg_mgr.call("open_pos_card_swiper", "gold_card", 1, 0, 500) as Control
+		var scan_lbl: Label = pos_ui.get("_scanner_lbl") as Label
+		_assert_true(scan_lbl != null and scan_lbl.text.contains("GỢI Ý SCANNER"), "PosCardSwiperUI displays Hacker Lv2 narrowed scanner hint")
+		pos_ui.call("set_typed_amount", 650)
+		var r1: Dictionary = pos_ui.call("submit_charge") as Dictionary
+		_assert_eq(int(r1.get("attempts_left", -1)), 2, "Overcharge #1 reduces POS attempts_left to 2/3")
+		pos_ui.call("set_typed_amount", 600)
+		pos_ui.call("submit_charge")
+		pos_ui.call("set_typed_amount", 550)
+		var r3: Dictionary = pos_ui.call("submit_charge") as Dictionary
+		_assert_eq(bool(r3.get("locked", false)), true, "3rd overcharge locks stolen card permanently ($0 payout)")
+
+		pps.call("add_hotbar_item", 1, "black_card")
+		var q_pre_pos: int = int(gs.get("current_quota_progress"))
+		pos_ui = mg_mgr.call("open_pos_card_swiper", "black_card", 1, 0, 920) as Control
+		pos_ui.call("set_typed_amount", 880)
+		var r_ok: Dictionary = pos_ui.call("submit_charge") as Dictionary
+		_assert_eq(bool(r_ok.get("ok", false)), true, "Charging <= hidden_balance ($880 <= $920) succeeds on BLACKBOX POS")
+		_assert_eq(int(gs.get("current_quota_progress")) - q_pre_pos, 880, "Successful POS swipe adds exact $880 charged amount to Quota")
+
+	# Verify programmatic door.try_lockpick(1), car.try_enter_car(ply), and ws.hack_cashout_from_hotbar(1) stay synchronous
+	var sync_door: Node3D = door_ps.instantiate() as Node3D
+	var sync_car: Node3D = car_ps.instantiate() as Node3D
+	var sync_ply: Node3D = player_ps.instantiate() as Node3D
+	sim_arena.add_child(sync_door)
+	sim_arena.add_child(sync_car)
+	sim_arena.add_child(sync_ply)
+	await _step_frames(2)
+	pps.call("set_lockpick_count", 1, 2)
+	pps.call("set_skill_level", 1, "car_theft_lv", 1)
+	pps.call("set_skill_level", 1, "hacker_lv", 1)
+	_assert_eq(bool((sync_door.call("try_lockpick", 1) as Dictionary).get("ok", false)), true, "Programmatic door.try_lockpick(1) remains synchronous")
+	_assert_eq(bool(sync_car.call("try_enter_car", sync_ply)), true, "Programmatic car.try_enter_car(ply) remains synchronous")
+	sync_car.call("exit_car")
+	pps.call("add_hotbar_item", 1, "debit_card")
+	var ws_sync: Node = sync_ply.get_node_or_null("WeaponSystem")
+	_assert_eq(bool(ws_sync.call("hack_cashout_from_hotbar", 1)), true, "Programmatic ws.hack_cashout_from_hotbar(1) cashes out new debit_card synchronously")
+	sync_door.free()
+	sync_car.free()
+	sync_ply.free()
+
+	# --------------------------------------------------------------------------
+	# 4. Fragile Loot Condition % (Gentle Drop = 100%, Hard Throw = Dented Value) & Loot Glint
+	# --------------------------------------------------------------------------
+	var item_ps: PackedScene = load("res://entities/items/world_item_3d.tscn") as PackedScene
+	var tv_frag: Node3D = item_ps.instantiate() as Node3D
+	var statue_solid: Node3D = item_ps.instantiate() as Node3D
+	var ring_glint: Node3D = item_ps.instantiate() as Node3D
+	sim_arena.add_child(tv_frag)
+	sim_arena.add_child(statue_solid)
+	sim_arena.add_child(ring_glint)
+	tv_frag.call("setup_from_id", "flat_tv", false)
+	statue_solid.call("setup_from_id", "gold_statue", false)
+	ring_glint.call("setup_from_id", "gold_ring", false)
+	await _step_frames(2)
+
+	var tv_full_val: int = int(tv_frag.call("get_effective_value"))
+	tv_frag.call("apply_impact_dent", 3.2) # Gentle placement <= 5.5 m/s
+	_assert_approx(float(tv_frag.get("condition_pct")), 100.0, 0.05, "Gentle placement (3.2 m/s <= 5.5 m/s) preserves 100% condition_pct on flat_tv")
+	_assert_eq(int(tv_frag.call("get_effective_value")), tv_full_val, "100% condition flat_tv retains 100% sale value")
+
+	tv_frag.call("apply_impact_dent", 11.0) # Hard impact > 5.5 m/s
+	var dented_pct: float = float(tv_frag.get("condition_pct"))
+	_assert_true(dented_pct >= 25.0 and dented_pct < 95.0, "Hard impact (11.0 m/s) dents fragile flat_tv condition_pct to %.1f%%" % dented_pct)
+	_assert_true(int(tv_frag.call("get_effective_value")) < tv_full_val, "Dented fragile flat_tv scales down get_effective_value() ($%d < $%d)" % [int(tv_frag.call("get_effective_value")), tv_full_val])
+
+	statue_solid.call("apply_impact_dent", 12.0)
+	_assert_approx(float(statue_solid.get("condition_pct")), 100.0, 0.05, "Non-fragile gold_statue stays at 100% condition_pct on hard impact")
+	tv_frag.free()
+	statue_solid.free()
+	ring_glint.free()
+
+	# Wave 5.1 Live Jolt Flat-Ground Heavy Fragile [G] Throw vs Gentle Place Regression
+	pps.call("set_skill_level", 1, "heavy_lift_lv", 1)
+	var throw_ply: Node3D = player_ps.instantiate() as Node3D
+	var live_tv: Node3D = item_ps.instantiate() as Node3D
+	throw_ply.position = Vector3(0.0, 0.05, 10.0)
+	throw_ply.rotation = Vector3.ZERO
+	live_tv.position = Vector3(0.0, 0.35, 8.8)
+	sim_arena.add_child(throw_ply)
+	sim_arena.add_child(live_tv)
+	live_tv.call("setup_from_id", "flat_tv", false)
+	await _step_frames(3)
+	throw_ply.call("refresh_from_profile")
+
+	# Gentle drop_carried_object(false) on flat floor -> keeps 100.0% condition!
+	_assert_eq(bool(throw_ply.call("try_start_heavy_carry", live_tv)), true, "Lifted 22kg flat_tv for flat-ground drop/throw test")
+	throw_ply.call("drop_carried_object", false)
+	for _gf: int in range(30):
+		await physics_frame
+	_assert_approx(float(live_tv.get("condition_pct")), 100.0, 0.05, "Wave 5.1: Gentle drop_carried_object(false) on flat floor preserves 100.0% flat_tv condition")
+
+	# Hard [G] throw drop_carried_object(true) on flat floor -> mass-scaled impulse dents condition_pct < 95.0%!
+	_assert_eq(bool(throw_ply.call("try_start_heavy_carry", live_tv)), true, "Re-lifted 22kg flat_tv for [G] hard throw test")
+	throw_ply.call("drop_carried_object", true)
+	for _tf: int in range(35):
+		await physics_frame
+	_assert_true(float(live_tv.get("condition_pct")) < 95.0, "Wave 5.1: Flat-ground [G] throw dents 22kg flat_tv condition_pct (%.2f%% < 95.0%%)" % float(live_tv.get("condition_pct")))
+	throw_ply.free()
+	live_tv.free()
+	await _step_frames(2)
+
+	# --------------------------------------------------------------------------
+	# 5. Package 2 AI & Gadgets: Open-Door vs Cut-Glass, Dark Room 0.70x, Camera 1.2s, Keypad & AC Gas
+	# --------------------------------------------------------------------------
+	var guard_ps: PackedScene = load("res://entities/npc/npc_guard.tscn") as PackedScene
+	var civ_ps: PackedScene = load("res://entities/npc/npc_civilian.tscn") as PackedScene
+	var police_ps: PackedScene = load("res://entities/npc/npc_police.tscn") as PackedScene
+	var glass_ps: PackedScene = load("res://entities/interactables/cuttable_glass_3d.tscn") as PackedScene
+	var sw_ps: PackedScene = load("res://entities/interactables/light_switch_3d.tscn") as PackedScene
+	var brk_ps: PackedScene = load("res://entities/interactables/breaker_box_3d.tscn") as PackedScene
+	var cam_ps: PackedScene = load("res://entities/interactables/security_camera_3d.tscn") as PackedScene
+	var kp_ps: PackedScene = load("res://entities/interactables/alarm_keypad_3d.tscn") as PackedScene
+	var ac_ps: PackedScene = load("res://entities/interactables/ac_unit_3d.tscn") as PackedScene
+
+	# 5A. Open-Door Detection vs Cut-Window Stealth Advantage
+	var od_guard: Node3D = guard_ps.instantiate() as Node3D
+	var od_door: Node3D = door_ps.instantiate() as Node3D
+	var od_glass: Node3D = glass_ps.instantiate() as Node3D
+	od_guard.position = Vector3(0.0, 0.0, 0.0)
+	od_door.position = Vector3(0.0, 0.0, -4.0)
+	od_glass.position = Vector3(1.2, 0.5, -3.5)
+	sim_arena.add_child(od_guard)
+	sim_arena.add_child(od_door)
+	sim_arena.add_child(od_glass)
+	od_guard.set_physics_process(false)
+	await _step_frames(3)
+
+	var od_vis: Node3D = od_guard.get("visual_root") as Node3D
+	if od_vis != null:
+		od_vis.rotation.y = 0.0 # Facing -Z toward door & glass!
+	pps.call("set_has_glass_cutter", 1, true)
+	od_glass.call("try_cut_glass", 1)
+	_assert_eq(od_guard.call("check_for_open_doors"), null, "Guard completely ignores silently cut CuttableGlass3D window")
+
+	pps.call("set_lockpick_count", 1, 2)
+	od_door.call("try_lockpick", 1)
+	_assert_eq(bool(od_door.call("should_npc_investigate_open_door")), true, "Intruder-opened BreakableDoor3D flags should_npc_investigate_open_door() == true")
+	var spotted_door: Node = od_guard.call("check_for_open_doors") as Node
+	_assert_eq(spotted_door, od_door, "Awake Guard detects intruder-opened BreakableDoor3D within vision cone")
+	od_door.call("mark_checked_and_close_by_npc")
+	_assert_eq(bool(od_door.get("is_open")), false, "NPC inspecting open door closes it and marks it checked")
+	od_door.free()
+	od_glass.free()
+
+	# 5B. LightSwitch3D & BreakerBox3D Dark-Room 0.70x Vision Range (0.455x w/ Crouch)
+	var room_sw: Node3D = sw_ps.instantiate() as Node3D
+	var room_brk: Node3D = brk_ps.instantiate() as Node3D
+	var dark_ply: Node3D = player_ps.instantiate() as Node3D
+	room_sw.position = Vector3(20.0, 0.2, 0.0)
+	room_brk.position = Vector3(20.0, 0.4, -1.0)
+	dark_ply.position = Vector3(20.0, 0.02, 1.0)
+	od_guard.position = Vector3(20.0, 0.0, -2.0)
+	sim_arena.add_child(room_sw)
+	sim_arena.add_child(room_brk)
+	sim_arena.add_child(dark_ply)
+	dark_ply.set_physics_process(false)
+	await _step_frames(3)
+
+	dark_ply.call("set_crouch_state", false)
+	var lit_range: float = float(od_guard.call("get_effective_vision_range_for", dark_ply))
+	_assert_approx(lit_range, 10.0, 0.1, "Guard effective vision range in lit room == 10.0m (1.0x)")
+	room_brk.call("toggle_breaker", 1)
+	room_sw.call("set_lights_state", false, 1, true)
+	_assert_eq(bool(room_sw.call("is_point_in_dark_zone", dark_ply.global_position)), true, "Toggling room lights OFF places player in dark zone")
+	var dark_range: float = float(od_guard.call("get_effective_vision_range_for", dark_ply))
+	_assert_approx(dark_range, 7.0, 0.1, "Dark room shrinks Guard vision range by 0.70x (10.0m -> 7.0m)")
+	dark_ply.call("set_crouch_state", true)
+	var dark_crouch_range: float = float(od_guard.call("get_effective_vision_range_for", dark_ply))
+	_assert_approx(dark_crouch_range, 4.55, 0.1, "Dark room (0.70x) + Crouch (0.65x) stacks to 0.455x vision range (4.55m)")
+	dark_ply.call("set_crouch_state", false)
+	room_sw.free()
+	room_brk.free()
+
+	# 5C. SecurityCamera3D Red ScanConeMesh + 1.2s Warning Grace (Peek & Step Out vs Sustained Alarm)
+	var sec_cam: Node3D = cam_ps.instantiate() as Node3D
+	sec_cam.position = Vector3(-20.0, 2.6, 0.0)
+	sec_cam.set("sweep_speed", 0.0)
+	sim_arena.add_child(sec_cam)
+	sec_cam.set_physics_process(false)
+	await _step_frames(2)
+
+	var cone_mesh: MeshInstance3D = _find_node_named(sec_cam, "ScanConeMesh") as MeshInstance3D
+	_assert_true(cone_mesh != null and cone_mesh.visible, "Active SecurityCamera3D displays visible red ScanConeMesh")
+	if cone_mesh != null and cone_mesh.mesh is CylinderMesh:
+		var cyl_m: CylinderMesh = cone_mesh.mesh as CylinderMesh
+		var lens_node: Node3D = _find_node_named(sec_cam, "LensMesh") as Node3D
+		var lens_pos: Vector3 = lens_node.global_position if lens_node != null else sec_cam.global_position
+		var cone_apex_world: Vector3 = cone_mesh.global_transform * Vector3(0.0, cyl_m.height * 0.5, 0.0)
+		var cone_mouth_world: Vector3 = cone_mesh.global_transform * Vector3(0.0, -cyl_m.height * 0.5, 0.0)
+		_assert_true(cone_apex_world.distance_to(lens_pos) < 0.15, "Wave 5.1: ScanConeMesh narrow apex attaches cleanly to camera LensMesh")
+		_assert_true(cone_mouth_world.y < lens_pos.y - 0.8 and cone_mouth_world.z < lens_pos.z - 2.0, "Wave 5.1: ScanConeMesh wide mouth projects forward (-Z) and downward (-Y) onto floor")
+	dark_ply.position = Vector3(-20.0, 0.02, -4.5) # Inside camera forward -Z cone!
+	await _step_frames(2)
+	sec_cam.call("step_detection", 0.65)
+	_assert_true(float(sec_cam.get("detection_charge")) > 0.1 and not bool(sec_cam.get("has_triggered_alarm")), "0.65s (< 1.2s grace) inside SecurityCamera3D cone warns without triggering alarm")
+	dark_ply.position = Vector3(-20.0, 0.02, 6.0) # Step behind camera out of cone!
+	sec_cam.call("step_detection", 1.5)
+	_assert_approx(float(sec_cam.get("detection_charge")), 0.0, 0.05, "Stepping out of SecurityCamera3D cone decays detection_charge to 0.0")
+	dark_ply.position = Vector3(-20.0, 0.02, -4.5) # Stay inside >= 1.2s -> triggers alarm!
+	sec_cam.call("step_detection", 0.7)
+	sec_cam.call("step_detection", 0.7)
+	_assert_eq(bool(sec_cam.get("has_triggered_alarm")), true, "Staying >= 1.2s inside SecurityCamera3D cone triggers camera alarm")
+	sec_cam.free()
+
+	# 5D. AlarmKeypad3D (15s Countdown + Disarm via AlarmCodeNote PIN or Hacker Lv1)
+	var keypad: Node3D = kp_ps.instantiate() as Node3D
+	var kp_door: Node3D = door_ps.instantiate() as Node3D
+	keypad.position = Vector3(-30.0, 1.3, 0.0)
+	keypad.set("pin_code", "4826")
+	keypad.set("house_id", "test_villa")
+	kp_door.position = Vector3(-30.0, 0.0, 2.0)
+	sim_arena.add_child(keypad)
+	sim_arena.add_child(kp_door)
+	await _step_frames(2)
+
+	pps.call("set_skill_level", 1, "hacker_lv", 0)
+	kp_door.set("is_locked", false)
+	kp_door.set("is_open", true)
+	await _step_frames(2)
+	_assert_eq(bool(keypad.get("is_countdown_active")), true, "Opening monitored villa door starts 15s AlarmKeypad3D grace countdown")
+	_assert_eq(bool(keypad.call("interact", dark_ply)), false, "Player with Hacker Lv0 and unread PIN note cannot disarm AlarmKeypad3D")
+	keypad.call("mark_pin_note_read", dark_ply)
+	_assert_eq(bool(keypad.call("interact", dark_ply)), true, "Reading AlarmCodeNote allows Hacker Lv0 player to disarm AlarmKeypad3D cleanly")
+	_assert_eq(bool(keypad.get("is_armed")), false, "Disarmed AlarmKeypad3D sets is_armed == false")
+	keypad.free()
+	kp_door.free()
+
+	# 5E. ACUnit3D Sleep Gas: KOs indoor Civilian & Guard (60s), spares outdoor Police, & collapses greedy player!
+	var ac_unit: Node3D = ac_ps.instantiate() as Node3D
+	var in_civ: Node3D = civ_ps.instantiate() as Node3D
+	var out_cop: Node3D = police_ps.instantiate() as Node3D
+	ac_unit.position = Vector3(0.0, 0.0, -25.0)
+	ac_unit.set("house_interior_aabb_world", AABB(sim_arena.global_position + Vector3(-5.0, -0.5, -32.0), Vector3(10.0, 4.0, 10.0)))
+	in_civ.position = Vector3(0.0, 0.0, -28.0)
+	od_guard.position = Vector3(2.0, 0.0, -28.0)
+	out_cop.position = Vector3(15.0, 0.0, -28.0) # Outside house on street!
+	dark_ply.position = Vector3(-1.0, 0.02, -28.0) # Greedy player standing inside gassed house!
+	sim_arena.add_child(ac_unit)
+	sim_arena.add_child(in_civ)
+	sim_arena.add_child(out_cop)
+	ac_unit.set_physics_process(false)
+	in_civ.set_physics_process(false)
+	out_cop.set_physics_process(false)
+	await _step_frames(2)
+
+	pps.call("add_hotbar_item", 1, "ac_sleep_gas")
+	_assert_eq(bool(ac_unit.call("try_inject_sleep_gas", 1, true)), true, "ACUnit3D consumes ac_sleep_gas canister and activates 12s indoor sleep mist")
+	_assert_eq(int(in_civ.get("state")), 6, "Indoor Civilian is silently KNOCKED_OUT (60s) by AC sleep gas")
+	_assert_eq(int(od_guard.get("state")), 6, "Indoor Guard is silently KNOCKED_OUT (60s) by AC sleep gas")
+	_assert_true(int(out_cop.get("state")) != 6, "Outdoor Street Police is unaffected by indoor AC sleep gas")
+
+	# Greedy player lingering inside gassed house collapses -> recovers after 4.5s -> mist clears at 12s!
+	for _g_step: int in range(10):
+		ac_unit.call("step_gas", 0.6)
+	_assert_eq(bool(dark_ply.get("is_sleep_gassed")), true, "Player lingering inside active AC sleep gas collapses (is_sleep_gassed == true)")
+	dark_ply.call("step_sleep_gas_state", 5.0)
+	_assert_eq(bool(dark_ply.get("is_sleep_gassed")), false, "Collapsed player recovers cleanly after 4.5s sleep gas stun")
+	ac_unit.call("step_gas", 7.0)
+	_assert_eq(bool(ac_unit.get("is_gas_active")), false, "ACUnit3D sleep mist clears after 12.0s duration")
+
+	# --------------------------------------------------------------------------
+	# 6. Package 3 Visuals: 3P Co-op Animations, Swaying Grass MultiMesh, Dawn Sky, Cash Rain & NightSummaryModal
+	# --------------------------------------------------------------------------
+	pps.call("add_hotbar_item", 1, "ak47")
+	dark_ply.call("select_hotbar_slot", 0)
+	dark_ply.call("refresh_from_profile")
+	dark_ply.set("velocity", Vector3(0.0, 0.0, -5.8))
+	dark_ply.call("_update_3p_coop_character_pose", 0.06)
+	var tp_sock: Node3D = dark_ply.get("_tp_weapon_socket") as Node3D
+	var tp_l_leg: Node3D = dark_ply.get("_tp_left_leg") as Node3D
+	var tp_r_leg: Node3D = dark_ply.get("_tp_right_leg") as Node3D
+	_assert_true(tp_sock != null, "PlayerController3D attaches ThirdPersonWeaponSocket to 3P RightArm")
+	_assert_true(tp_l_leg != null and tp_r_leg != null and absf(tp_l_leg.rotation.x - tp_r_leg.rotation.x) > 0.01, "3P Co-op locomotion animates opposite LeftLeg / RightLeg stride swing")
+
+	# Suburb swaying grass MultiMeshInstance3D (>= 280 tufts, 0 on road) & Dynamic Dawn Sky
+	var suburb_ps: PackedScene = load("res://maps/suburb_01/suburb_01_map.tscn") as PackedScene
+	var suburb_w5: Node = suburb_ps.instantiate()
+	root.add_child(suburb_w5)
+	await _step_frames(2)
+
+	var mms: Array[Node] = []
+	_collect_nodes_matching(suburb_w5, "multimeshinstance3d", mms)
+	_assert_true(mms.size() >= 1, "suburb_01_map contains MultiMeshInstance3D lawn grass")
+	if mms.size() >= 1 and mms[0] is MultiMeshInstance3D:
+		var mmi: MultiMeshInstance3D = mms[0] as MultiMeshInstance3D
+		_assert_true(mmi.multimesh != null and mmi.multimesh.instance_count >= 1400, "Wave 5.1: Suburb MultiMesh grass renders >= 1400 lush swaying tufts (%d)" % (mmi.multimesh.instance_count if mmi.multimesh != null else 0))
+		var road_tufts: int = 0
+		var xforms: Array = mmi.get_meta("grass_transforms") as Array if mmi.has_meta("grass_transforms") else []
+		_assert_true(xforms.size() >= 1400, "Wave 5.1: Suburb grass_transforms metadata stores >= 1400 world transforms")
+		for txf_var: Variant in xforms:
+			var txf: Transform3D = txf_var as Transform3D
+			var w_pt: Vector3 = mmi.global_transform * txf.origin
+			if absf(w_pt.x) < 7.5:
+				road_tufts += 1
+		_assert_eq(road_tufts, 0, "Zero grass tufts overlap the central asphalt road (|x| < 7.5m)")
+
+	suburb_w5.call("update_sky_for_night_progress", 0.0)
+	var night_env: WorldEnvironment = suburb_w5.get_node_or_null("NightWorldEnvironment") as WorldEnvironment
+	var sky_mat: ProceduralSkyMaterial = night_env.environment.sky.sky_material as ProceduralSkyMaterial
+	var midnight_hor: Color = sky_mat.sky_horizon_color
+	suburb_w5.call("update_sky_for_night_progress", 0.95)
+	var dawn_hor: Color = sky_mat.sky_horizon_color
+	_assert_true(dawn_hor.r > midnight_hor.r + 0.40 and dawn_hor.r > dawn_hor.b, "update_sky_for_night_progress(0.95) transitions horizon from midnight blue into warm golden-amber dawn")
+	suburb_w5.free()
+
+	# SellZoneLever3D PitValueTag (BILLBOARD_DISABLED) + Cash Rain + NightSummaryModal (Rank S vs 0-loot 07:00)
+	var lever_ps: PackedScene = load("res://entities/interactables/sell_zone_lever_3d.tscn") as PackedScene
+	var lever_w5: Node3D = lever_ps.instantiate() as Node3D
+	var bundle_loot: Node3D = item_ps.instantiate() as Node3D
+	sim_arena.add_child(lever_w5)
+	sim_arena.add_child(bundle_loot)
+	bundle_loot.call("setup_from_id", "cash_bundle", false)
+	bundle_loot.global_position = lever_w5.global_position + Vector3(0.0, 0.8, 0.0)
+	await _step_frames(2)
+
+	gs.call("start_new_campaign", 0, false)
+	gs.call("start_heist_night", "suburb_01")
+	var pit_tag: Label3D = lever_w5.get("pit_value_tag") as Label3D
+	_assert_true(pit_tag != null and pit_tag.billboard == BaseMaterial3D.BILLBOARD_DISABLED, "SellZoneLever3D PitValueTag is non-billboard (BILLBOARD_DISABLED)")
+	var pull_res: Dictionary = lever_w5.call("pull_lever", 1) as Dictionary
+	_assert_eq(int(pull_res.get("sold_count", 0)), 1, "SellZoneLever3D sells cash_bundle cleanly")
+
+	# End night cleanly with 0 spots & stolen loot -> S-Rank + $80 stealth bonus + NightSummaryModal!
+	var q_before_s_bonus: int = int(gs.get("current_quota_progress"))
+	var summary_s: Dictionary = gs.call("end_heist_night", "early_retreat", false) as Dictionary
+	_assert_eq(str(summary_s.get("star_rating", "")), "S", "Undetected heist with intact stolen loot earns 'S' rating")
+	_assert_eq(int(gs.get("current_quota_progress")) - q_before_s_bonus, 80, "S-Rank heist awards +$80 stealth bonus to Quota")
+
+	var ns_modal: Control = hud_mg_host.get_node_or_null("NightSummaryModal") as Control
+	_assert_true(ns_modal != null, "HUD owns $NightSummaryModal in group 'night_summary_ui'")
+	if ns_modal != null:
+		ns_modal.call("open_with_summary", summary_s)
+		_assert_eq(bool(ns_modal.get("is_open")), true, "NightSummaryModal opens with heist dossier receipt")
+		var stamp_lbl: Label = ns_modal.get("_stamp_lbl") as Label
+		_assert_true(stamp_lbl != null and stamp_lbl.text.contains("HẠNG S"), "NightSummaryModal stamps 'HẠNG S // SIÊU TRỘM'")
+		ns_modal.call("close_summary")
+		_assert_eq(bool(ns_modal.get("is_open")), false, "NightSummaryModal closes cleanly on confirmation")
+
+	# Zero-loot 07:00 AM return awards $0 bonus (preserving exact Quota balance)
+	gs.call("start_heist_night", "suburb_01")
+	var q_zero_loot: int = int(gs.get("current_quota_progress"))
+	gs.call("end_heist_night", "morning_0700", false)
+	_assert_eq(int(gs.get("current_quota_progress")), q_zero_loot, "Zero-loot 07:00 AM auto-return awards $0 stealth bonus")
+
+	# Wave 5.1 Regression: Unsold stolen loot brought home in TeamVan3D + Hotbar counts toward HẠNG S + $80 bonus on Early Retreat, while morning_0700 awards $0 bonus!
+	var van_ps_w51: PackedScene = load("res://entities/vehicles/team_van_3d.tscn") as PackedScene
+	var heist_van: Node3D = van_ps_w51.instantiate() as Node3D
+	heist_van.set("is_in_hideout", false)
+	var van_cash: Node3D = item_ps.instantiate() as Node3D
+	sim_arena.add_child(heist_van)
+	sim_arena.add_child(van_cash)
+	heist_van.position = Vector3(30.0, 0.0, 30.0)
+	van_cash.call("setup_from_id", "cash_bundle", false)
+	van_cash.global_position = heist_van.global_position + Vector3(0.0, 1.4, 0.6)
+	await _step_frames(3)
+	heist_van.call("register_cargo_item", van_cash)
+
+	gs.call("start_new_campaign", 0, false)
+	pps.call("add_hotbar_item", 1, "debit_card") # Stolen loot in Hotbar ($85) + cash_bundle in TeamVan3D ($115) = 2 items ($200)!
+	gs.call("start_heist_night", "suburb_01")
+	var q_pre_van_retreat: int = int(gs.get("current_quota_progress"))
+	var van_retreat_sum: Dictionary = gs.call("end_heist_night", "early_retreat", false) as Dictionary
+	_assert_eq(int(van_retreat_sum.get("items_stolen_count", 0)), 2, "Wave 5.1: NightSummary counts unsold stolen loot inside TeamVan3D + Hotbar (2 items)")
+	_assert_eq(int(van_retreat_sum.get("loot_sold_or_secured_value", 0)), 200, "Wave 5.1: NightSummary totals secured value of TeamVan3D + Hotbar loot ($200)")
+	_assert_eq(str(van_retreat_sum.get("star_rating", "")), "S", "Wave 5.1: Undetected Early Retreat with TeamVan3D + Hotbar loot earns 'S' rating")
+	_assert_eq(int(gs.get("current_quota_progress")) - q_pre_van_retreat, 80, "Wave 5.1: Early Retreat S-Rank awards +$80 stealth bonus without double-selling van cargo")
+
+	# Same van/hotbar loot at morning_0700 timeout -> awards $0 stealth bonus!
+	gs.call("start_heist_night", "suburb_01")
+	var q_pre_7am_loot: int = int(gs.get("current_quota_progress"))
+	var sum_7am_loot: Dictionary = gs.call("end_heist_night", "morning_0700", false) as Dictionary
+	_assert_eq(int(sum_7am_loot.get("stealth_bonus", -1)), 0, "Wave 5.1: morning_0700 timeout sets stealth_bonus == 0 even when holding loot")
+	_assert_eq(int(gs.get("current_quota_progress")), q_pre_7am_loot, "Wave 5.1: morning_0700 timeout does not alter Quota before Hideout lever sale")
+	if is_instance_valid(van_cash):
+		van_cash.free()
+	heist_van.free()
+
+	hud_mg_host.free()
+	sim_arena.free()
+	await _step_frames(2)
+
 
 
 

@@ -150,6 +150,10 @@ func _build_hideout_architecture() -> void:
 	MapArchBuilder.add_static_box(arch_root, "CourtyardGateE", Vector3(24.0, 1.1, -1.5), Vector3(0.35, 2.2, 12.0), steel_mat)
 	MapArchBuilder.add_scenic_prop(arch_root, "YardPineN", Vector3(21.5, 0.0, -9.8), 18.0, "res://assets/models/props/pine_tree.glb", Vector3(0.5, 2.2, 0.5), Color(0.18, 0.46, 0.24), false)
 	MapArchBuilder.add_scenic_prop(arch_root, "YardOakS", Vector3(21.0, 0.0, 6.8), -25.0, "res://assets/models/props/oak_tree.glb", Vector3(0.5, 2.2, 0.5), Color(0.22, 0.50, 0.24), false)
+	var hideout_lawn_exclusions: Array[Rect2] = [Rect2(13.5, -7.7, 11.2, 12.4)]
+	MapArchBuilder.populate_lawn_grass_multimesh(
+		arch_root, "CourtyardWindGrass", Rect2(14.8, -13.0, 10.6, 23.0), hideout_lawn_exclusions, 220, 501, 0.0
+	)
 
 	# Warehouse Roof Decking (Clerestory Skylight Strip Open in Center) & Steel Roof Trusses
 	MapArchBuilder.add_static_box(arch_root, "RoofNorth", Vector3(0.0, 6.1, -7.2), Vector3(28.4, 0.32, 8.0), roof_deck_mat, true, false)
