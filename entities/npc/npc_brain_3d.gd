@@ -48,6 +48,7 @@ signal npc_eliminated(npc: NPCBrain3D, weapon_id: String)
 signal handcuff_windup_started(officer: NPCBrain3D, player: Node3D)
 signal handcuff_windup_canceled(officer: NPCBrain3D)
 signal player_handcuffed(officer: NPCBrain3D, player: Node3D)
+signal open_door_investigated(npc: NPCBrain3D, door: Node3D)
 
 @export var role: NPCRole = NPCRole.CIVILIAN
 @export var npc_display_name_vi: String = "Dân Thường"
@@ -87,13 +88,14 @@ var self_wakeup_reported_once: bool = false
 var intruder_reported_once: bool = false
 var was_reported_as_corpse: bool = false
 
-## Sleep / Carry / Cover Flags
+## Sleep / Carry / Cover / Gas Flags
 var has_woken_permanently: bool = false
 var is_zip_tied: bool = false
 var is_hidden_in_cover: bool = false
 var is_being_carried: bool = false
 var is_heavy_carryable: bool = false
 var dispatched_by_spawner: bool = false
+var was_gassed_silently: bool = false
 var weight_class: String = "HEAVY_TWO_HAND"
 
 ## Active Police Call Tracking
@@ -117,6 +119,9 @@ var last_known_threat_pos: Vector3 = Vector3.ZERO
 var has_threat_pos: bool = false
 var investigation_target: Vector3 = Vector3.ZERO
 var investigate_timer: float = 0.0
+var _investigating_open_door: Node3D = null
+var _last_ragdoll_impulse: Vector3 = Vector3.ZERO
+var _ragdoll_settle_tween: Tween = null
 var attack_cooldown_timer: float = 0.0
 var vision_scan_timer: float = 0.0
 var ping_highlight_timer: float = 0.0
@@ -1286,12 +1291,113 @@ func _process_patrol(delta: float) -> void:
 
 func _process_investigating(delta: float) -> void:
 	investigate_timer -= delta
+	if _investigating_open_door != null:
+		if not is_instance_valid(_investigating_open_door):
+			_investigating_open_door = null
+		else:
+			var d_pos: Vector3 = _investigating_open_door.global_position
+			investigation_target = Vector3(d_pos.x, global_position.y, d_pos.z)
+			var flat_door_dist: float = Vector2(global_position.x - d_pos.x, global_position.z - d_pos.z).length()
+			if flat_door_dist <= 2.2:
+				var checked_door: Node3D = _investigating_open_door
+				_investigating_open_door = null
+				if checked_door.has_method("mark_checked_and_close_by_npc"):
+					checked_door.call("mark_checked_and_close_by_npc")
+				open_door_investigated.emit(self, checked_door)
+				_set_state(State.ALERT_PATROL)
+				return
+
 	var dist: float = _move_toward_point(investigation_target, patrol_speed * 1.18, delta)
 	if dist <= 0.80:
 		if visual_root != null:
 			visual_root.rotation.y += 2.2 * delta
 	if investigate_timer <= 0.0:
+		_investigating_open_door = null
 		_set_state(State.ALERT_PATROL)
+
+
+func check_for_open_doors() -> Node3D:
+	if not is_inside_tree() or get_tree() == null:
+		return null
+	if is_incapacitated() or state == State.SLEEPING:
+		return null
+	if role not in [NPCRole.CIVILIAN, NPCRole.GUARD]:
+		return null
+	if state not in [State.IDLE_PATROL, State.ALERT_PATROL, State.INVESTIGATING]:
+		return null
+
+	var self_pos: Vector3 = _safe_world_pos()
+	var best_door: Node3D = null
+	var best_dist: float = INF
+
+	# Explicitly scan ONLY "breakable_door" (NEVER "cuttable_glass", rewarding silent glass-cutter entry!)
+	for node: Node in get_tree().get_nodes_in_group("breakable_door"):
+		if not (node is Node3D):
+			continue
+		if node.is_in_group("cuttable_glass") or node.is_in_group("jail_cell_door"):
+			continue
+		var door: Node3D = node as Node3D
+		if not door.has_method("should_npc_investigate_open_door"):
+			continue
+		if not bool(door.call("should_npc_investigate_open_door")):
+			continue
+		if not _can_see_door_node(door):
+			continue
+		var d: float = self_pos.distance_to(door.global_position)
+		if d < best_dist:
+			best_dist = d
+			best_door = door
+
+	if best_door != null:
+		_investigating_open_door = best_door
+		suspicion_level = maxf(suspicion_level, 0.42)
+		_update_suspicion_billboard()
+		investigate_point(best_door.global_position, 8.5)
+	return best_door
+
+
+func _can_see_door_node(door: Node3D) -> bool:
+	if door == null or not is_instance_valid(door):
+		return false
+	if is_incapacitated() or state == State.SLEEPING:
+		return false
+	var eye_pos: Vector3 = _safe_world_pos() + Vector3(0.0, 1.55, 0.0)
+	var door_base: Vector3 = door.global_position if door.is_inside_tree() else door.position
+	var door_pos: Vector3 = door_base + Vector3(0.0, 1.05, 0.0)
+	var to_door: Vector3 = door_pos - eye_pos
+	var dist: float = to_door.length()
+	if dist > vision_range:
+		return false
+	if dist >= 0.95 and visual_root != null:
+		var fwd_basis: Basis = visual_root.global_transform.basis if visual_root.is_inside_tree() else (transform.basis * visual_root.transform.basis)
+		var forward: Vector3 = -fwd_basis.z
+		var flat_to: Vector3 = Vector3(to_door.x, 0.0, to_door.z)
+		var flat_fwd: Vector3 = Vector3(forward.x, 0.0, forward.z)
+		if flat_to.length_squared() > 0.0004 and flat_fwd.length_squared() > 0.0004:
+			var cos_half_fov: float = cos(deg_to_rad(vision_fov_deg * 0.5))
+			if flat_fwd.normalized().dot(flat_to.normalized()) < cos_half_fov:
+				return false
+
+	if not is_inside_tree() or get_world_3d() == null:
+		return true
+	var space: PhysicsDirectSpaceState3D = get_world_3d().direct_space_state
+	if space == null:
+		return true
+	var query: PhysicsRayQueryParameters3D = PhysicsRayQueryParameters3D.create(
+		eye_pos,
+		door_pos,
+		MASK_VISION_AND_COVER
+	)
+	query.collide_with_areas = false
+	query.collide_with_bodies = true
+	var excl: Array[RID] = [get_rid()]
+	if door is CollisionObject3D:
+		excl.append((door as CollisionObject3D).get_rid())
+	query.exclude = excl
+	var hit: Dictionary = space.intersect_ray(query)
+	if hit.is_empty():
+		return true
+	return hit.get("collider") == door
 
 
 ## Vision Scans, Fair Night Flashlight Cones, Public Sidewalk Innocence & Gradual "?" Suspicion Meter
@@ -1320,7 +1426,7 @@ func _process_vision_checks(delta: float) -> void:
 			_update_suspicion_billboard()
 		return
 
-	# 1. Throttle NPC-to-NPC corpse scans to 0.15s while keeping player suspicion smooth at 60Hz
+	# 1. Throttle NPC-to-NPC corpse & open-door scans to 0.15s while keeping player suspicion smooth at 60Hz
 	vision_scan_timer -= dt
 	if vision_scan_timer <= 0.0:
 		vision_scan_timer = 0.15
@@ -1335,6 +1441,8 @@ func _process_vision_checks(delta: float) -> void:
 					suspicion_level = 0.0
 					_update_suspicion_billboard()
 					return
+		if role in [NPCRole.CIVILIAN, NPCRole.GUARD] and state in [State.IDLE_PATROL, State.ALERT_PATROL]:
+			check_for_open_doors()
 
 	# During active COMBAT_CHASE, _process_combat_chase manages target tracking & 6.5s give-up
 	if state == State.COMBAT_CHASE:
@@ -1356,7 +1464,10 @@ func _process_vision_checks(delta: float) -> void:
 				best_player = p
 
 	if best_player == null:
-		suspicion_level = move_toward(suspicion_level, 0.0, 0.70 * dt)
+		if state == State.INVESTIGATING and _investigating_open_door != null and is_instance_valid(_investigating_open_door):
+			suspicion_level = maxf(suspicion_level, 0.35)
+		else:
+			suspicion_level = move_toward(suspicion_level, 0.0, 0.70 * dt)
 		_update_suspicion_billboard()
 		return
 
@@ -1429,6 +1540,8 @@ func spot_player(player: Node3D) -> void:
 	if _is_player_jailed(player) or _is_player_hidden_in_spot(player):
 		return
 
+	var prev_state: State = state
+	_investigating_open_door = null
 	suspicion_level = 1.0
 	lost_los_timer = 0.0
 	current_target_player = player
@@ -1447,7 +1560,20 @@ func spot_player(player: Node3D) -> void:
 		if _get_wanted_stars() < 1:
 			_raise_wanted_stars_non_lethal()
 		_set_state(State.COMBAT_CHASE)
+
+	if prev_state not in [State.COMBAT_CHASE, State.CALLING_POLICE_5S] and state in [State.COMBAT_CHASE, State.CALLING_POLICE_5S]:
+		_record_game_session_stat("times_spotted", 1.0)
 	_update_suspicion_billboard()
+
+
+func _record_game_session_stat(stat_key: String, delta_amount: float = 1.0) -> void:
+	if not is_inside_tree() or get_tree() == null:
+		return
+	if not is_network_authority():
+		return
+	var gs: Node = get_tree().root.get_node_or_null("GameSession")
+	if gs != null and gs.has_method("record_heist_stat"):
+		gs.call("record_heist_stat", stat_key, delta_amount)
 
 
 ## 5-Second Police Call & Strict Anti-Infinite-Loop
@@ -1991,15 +2117,54 @@ func knockout_npc(
 		return
 
 	_play_sfx_3d("hit_ko_thud", _safe_world_pos(), -1.5)
+	_investigating_open_door = null
 	ko_recovery_timer = maxf(duration, 0.1)
 	is_heavy_carryable = true
 	add_to_group("carryable_corpse")
 	_set_state(State.KNOCKED_OUT)
-	_set_ragdoll_pose(true)
+	_set_ragdoll_pose(true, impulse)
 	apply_ragdoll_impulse(impulse)
 	_update_physics_layers_for_state()
 	_sync_major_state_to_peers(weapon_id)
 	npc_knocked_out.emit(self, ko_recovery_timer)
+
+
+func apply_ac_sleep_gas(duration: float = 60.0) -> bool:
+	# Outdoor AC sleep gas affects indoor Civilians & Rich House Guards, NOT outdoor street Police/SWAT!
+	if role not in [NPCRole.CIVILIAN, NPCRole.GUARD]:
+		return false
+	if state == State.ELIMINATED:
+		return false
+
+	cancel_handcuff_windup()
+	if state == State.CALLING_POLICE_5S:
+		_cancel_police_call(true)
+
+	was_gassed_silently = true
+	has_woken_permanently = true
+	_investigating_open_door = null
+	current_target_player = null
+	has_threat_pos = false
+	suspicion_level = 0.0
+	lost_los_timer = 0.0
+
+	if state == State.ZIP_TIED:
+		return true
+	if state == State.KNOCKED_OUT:
+		ko_recovery_timer = maxf(ko_recovery_timer, maxf(duration, 1.0))
+		return true
+
+	ko_hp = 0.0
+	ko_recovery_timer = maxf(duration, 1.0)
+	is_heavy_carryable = true
+	add_to_group("carryable_corpse")
+	_play_sfx_3d("gas_hiss", _safe_world_pos(), -6.5)
+	_set_state(State.KNOCKED_OUT)
+	_set_ragdoll_pose(true, Vector3(0.18, 0.0, 0.35))
+	_update_physics_layers_for_state()
+	_sync_major_state_to_peers("ac_sleep_gas")
+	npc_knocked_out.emit(self, ko_recovery_timer)
+	return true
 
 
 func eliminate_npc(
@@ -2020,13 +2185,14 @@ func eliminate_npc(
 		incident_reported_once = false
 
 	_play_sfx_3d("hit_blade", _safe_world_pos(), -1.5)
+	_investigating_open_door = null
 	hp = 0.0
 	ko_hp = 0.0
 	ko_recovery_timer = 0.0
 	is_heavy_carryable = true
 	add_to_group("carryable_corpse")
 	_set_state(State.ELIMINATED)
-	_set_ragdoll_pose(true)
+	_set_ragdoll_pose(true, impulse)
 	apply_ragdoll_impulse(impulse)
 	_update_physics_layers_for_state()
 	_sync_major_state_to_peers(weapon_id)
@@ -2077,6 +2243,7 @@ func apply_ziptie(consume_from_peer_id: int = -1) -> bool:
 	_set_state(State.ZIP_TIED)
 	if ziptie_visual != null:
 		ziptie_visual.visible = true
+	_set_ragdoll_pose(true, _last_ragdoll_impulse)
 	_play_sfx_3d("cuff_ratchet", _safe_world_pos(), -3.0)
 	_update_physics_layers_for_state()
 	_sync_major_state_to_peers("")
@@ -2270,23 +2437,105 @@ func record_shot_id(shot_id: int) -> void:
 
 
 func apply_ragdoll_impulse(impulse: Vector3) -> void:
+	if impulse.length_squared() > 0.001:
+		_last_ragdoll_impulse = impulse
 	velocity += Vector3(impulse.x, maxf(impulse.y, 0.0), impulse.z)
 
 
-func _set_ragdoll_pose(downed: bool) -> void:
+func _set_ragdoll_pose(downed: bool, knockback_dir: Vector3 = Vector3.ZERO) -> void:
 	if sleep_indicator_label != null and downed:
 		sleep_indicator_label.visible = false
 	if visual_root == null:
 		return
+	if _head_node == null and _left_arm_node == null:
+		_cache_rig_nodes()
+
+	if _ragdoll_settle_tween != null and _ragdoll_settle_tween.is_valid():
+		_ragdoll_settle_tween.kill()
+		_ragdoll_settle_tween = null
+
 	if downed:
+		if knockback_dir.length_squared() > 0.001:
+			_last_ragdoll_impulse = knockback_dir
+		var kb: Vector3 = knockback_dir if knockback_dir.length_squared() > 0.001 else _last_ragdoll_impulse
+		var kb_flat: Vector3 = Vector3(kb.x, 0.0, kb.z)
+		# Orient body sprawl along strong knockback direction while preserving pre-set yaw when impulse == ZERO!
+		if knockback_dir.length_squared() > 0.25 and kb_flat.length_squared() > 0.04:
+			visual_root.rotation.y = atan2(-kb_flat.x, -kb_flat.z) - rotation.y
+
+		# Deterministic asymmetric limb sprawl seed per NPC + impact direction
+		var seed_hash: int = abs(int(round(_spawn_origin.x * 37.0 + _spawn_origin.z * 73.0)) + int(role) * 19 + get_instance_id())
+		var asym_a: float = float(seed_hash % 100) / 100.0
+		var asym_b: float = float((seed_hash / 7) % 100) / 100.0
+		var side_sign: float = 1.0 if (seed_hash % 2 == 0) else -1.0
+		if kb_flat.length_squared() > 0.01 and absf(kb_flat.x) > 0.15:
+			side_sign = 1.0 if kb_flat.x >= 0.0 else -1.0
+
 		visual_root.rotation.x = deg_to_rad(-86.0)
-		visual_root.rotation.z = 0.0
+		visual_root.rotation.z = deg_to_rad(4.5 * side_sign)
 		visual_root.position.y = 0.24
+
+		if _torso_node != null:
+			_torso_node.rotation = Vector3(0.0, deg_to_rad(5.0 * side_sign), deg_to_rad(5.5 * side_sign))
 		if _head_node != null:
-			_head_node.rotation = Vector3.ZERO
+			_head_node.rotation = Vector3(
+				deg_to_rad(-6.0),
+				deg_to_rad((26.0 + 14.0 * asym_a) * side_sign),
+				deg_to_rad(9.0 * side_sign)
+			)
+
+		if is_zip_tied:
+			# Wrists bound behind back right at ZiptieVisual!
+			if _left_arm_node != null:
+				_left_arm_node.rotation = Vector3(deg_to_rad(-24.0), deg_to_rad(14.0), deg_to_rad(20.0))
+			if _right_arm_node != null:
+				_right_arm_node.rotation = Vector3(deg_to_rad(-24.0), deg_to_rad(-14.0), deg_to_rad(-20.0))
+		else:
+			if _left_arm_node != null:
+				_left_arm_node.rotation = Vector3(
+					deg_to_rad(-8.0 - 6.0 * asym_a),
+					deg_to_rad(18.0 + 12.0 * asym_b),
+					deg_to_rad(-36.0 - 46.0 * asym_a)
+				)
+			if _right_arm_node != null:
+				_right_arm_node.rotation = Vector3(
+					deg_to_rad(-6.0 - 8.0 * asym_b),
+					deg_to_rad(-20.0 - 10.0 * asym_a),
+					deg_to_rad(30.0 + 52.0 * asym_b)
+				)
+
+		if _left_leg_node != null:
+			_left_leg_node.rotation = Vector3(
+				deg_to_rad(-5.0),
+				deg_to_rad(10.0),
+				deg_to_rad(-13.0 - 16.0 * asym_b)
+			)
+		if _right_leg_node != null:
+			_right_leg_node.rotation = Vector3(
+				deg_to_rad(4.0),
+				deg_to_rad(-12.0),
+				deg_to_rad(16.0 + 18.0 * asym_a)
+			)
+
+		# Crisp 0.18s settle bounce Tween keeping HeadHitbox/BodyHitbox synced on every tick!
+		if is_inside_tree() and get_tree() != null:
+			_ragdoll_settle_tween = create_tween()
+			_ragdoll_settle_tween.set_trans(Tween.TRANS_BOUNCE).set_ease(Tween.EASE_OUT)
+			_ragdoll_settle_tween.tween_method(_apply_ragdoll_bounce_y, 0.32, 0.24, 0.18)
+	else:
 		if _torso_node != null:
 			_torso_node.rotation = Vector3.ZERO
-	else:
+		if _head_node != null:
+			_head_node.rotation = Vector3.ZERO
+		if _left_arm_node != null:
+			_left_arm_node.rotation = Vector3.ZERO
+		if _right_arm_node != null:
+			_right_arm_node.rotation = Vector3.ZERO
+		if _left_leg_node != null:
+			_left_leg_node.rotation = Vector3.ZERO
+		if _right_leg_node != null:
+			_right_leg_node.rotation = Vector3.ZERO
+
 		if state == State.SLEEPING and not has_woken_permanently:
 			visual_root.rotation.x = deg_to_rad(-72.0)
 			visual_root.rotation.z = deg_to_rad(4.0)
@@ -2298,6 +2547,13 @@ func _set_ragdoll_pose(downed: bool) -> void:
 		if ziptie_visual != null:
 			ziptie_visual.visible = is_zip_tied
 	_update_equipment_visibility()
+	sync_hitboxes_to_visuals()
+
+
+func _apply_ragdoll_bounce_y(y_pos: float) -> void:
+	if visual_root == null or not is_incapacitated():
+		return
+	visual_root.position.y = y_pos
 	sync_hitboxes_to_visuals()
 
 
@@ -2378,7 +2634,11 @@ func _update_procedural_limb_poses(delta: float, horiz_spd: float) -> void:
 	if _head_node == null and _torso_node == null and _left_arm_node == null:
 		_cache_rig_nodes()
 
-	if is_incapacitated() or state == State.SLEEPING:
+	# Preserve articulated multi-limb ragdoll sprawl when incapacitated!
+	if is_incapacitated():
+		return
+
+	if state == State.SLEEPING:
 		if _left_leg_node != null:
 			_left_leg_node.rotation = Vector3.ZERO
 		if _right_leg_node != null:
@@ -2793,6 +3053,8 @@ func _rpc_apply_major_state(
 	ko_hp = new_ko_hp
 	is_zip_tied = zip_flag
 	incident_reported_once = reported_flag
+	if _weapon_id == "ac_sleep_gas":
+		was_gassed_silently = true
 	if is_inside_tree():
 		global_position = sync_pos
 	if ziptie_visual != null:
@@ -3204,6 +3466,36 @@ func _is_player_visibly_suspicious(player: Node3D) -> bool:
 	return false
 
 
+func get_dark_room_vision_multiplier_at(world_pos: Vector3) -> float:
+	if not is_inside_tree() or get_tree() == null:
+		return 1.0
+	var gs: Node = get_tree().root.get_node_or_null("GameSession")
+	if gs != null and gs.has_method("get_vision_light_multiplier_at"):
+		var gs_mult: float = float(gs.call("get_vision_light_multiplier_at", world_pos))
+		if gs_mult < 0.999:
+			return gs_mult
+	for ctrl: Node in get_tree().get_nodes_in_group("room_light_controller"):
+		if ctrl != null and is_instance_valid(ctrl) and ctrl.has_method("is_point_in_dark_zone"):
+			if bool(ctrl.call("is_point_in_dark_zone", world_pos)):
+				return 0.70
+	return 1.0
+
+
+func get_effective_vision_range_for(target: Node3D) -> float:
+	var eff_range: float = vision_range
+	if target != null and is_instance_valid(target):
+		if _is_player_crouching(target):
+			eff_range *= 0.65
+		var tgt_wpos: Vector3 = target.global_position if target.is_inside_tree() else target.position
+		var self_wpos: Vector3 = _safe_world_pos()
+		var light_mult: float = minf(
+			get_dark_room_vision_multiplier_at(tgt_wpos),
+			get_dark_room_vision_multiplier_at(self_wpos)
+		)
+		eff_range *= light_mult
+	return eff_range
+
+
 func _has_vision_to_node(target: Node3D) -> bool:
 	if target == null or not is_instance_valid(target):
 		return false
@@ -3220,7 +3512,7 @@ func _has_vision_to_node(target: Node3D) -> bool:
 	var target_pos: Vector3 = tgt_base + Vector3(0.0, 0.52 if crouching else 0.75, 0.0)
 	var to_target: Vector3 = target_pos - eye_pos
 	var dist: float = to_target.length()
-	var effective_range: float = vision_range * (0.65 if crouching else 1.0)
+	var effective_range: float = get_effective_vision_range_for(target)
 	if dist > effective_range:
 		return false
 

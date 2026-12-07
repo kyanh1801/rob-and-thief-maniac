@@ -18,20 +18,26 @@ const LAYER_WORLD_WALL: int = 1 << 0
 @export var fov_deg: float = 65.0
 @export var fake_alarm_noise_radius: float = 30.0
 @export var detection_alarm_cooldown_sec: float = 6.0
+@export var warning_grace_sec: float = 1.2
 
 var is_disabled: bool = false
 var fake_alarm_active: bool = false
 var fake_alarm_timer: float = 0.0
 var is_pinged: bool = false
 var ping_timer: float = 0.0
+var detection_charge: float = 0.0
+var has_triggered_alarm: bool = false
 
 var _sweep_time: float = 0.0
 var _base_yaw: float = 0.0
 var _alarm_cooldown: float = 0.0
+var _beep_cooldown: float = 0.0
 var _ping_mat: StandardMaterial3D = null
+var _cone_mat: StandardMaterial3D = null
 
 @onready var swivel_head: Node3D = get_node_or_null("SwivelHead") as Node3D
 @onready var lens_mesh: MeshInstance3D = get_node_or_null("SwivelHead/LensMesh") as MeshInstance3D
+@onready var scan_cone_mesh: MeshInstance3D = get_node_or_null("SwivelHead/ScanConeMesh") as MeshInstance3D
 
 
 func _ready() -> void:
@@ -48,6 +54,8 @@ func _ready() -> void:
 func _physics_process(delta: float) -> void:
 	if _alarm_cooldown > 0.0:
 		_alarm_cooldown = maxf(0.0, _alarm_cooldown - delta)
+	if _beep_cooldown > 0.0:
+		_beep_cooldown = maxf(0.0, _beep_cooldown - delta)
 
 	if is_pinged:
 		ping_timer = maxf(0.0, ping_timer - delta)
@@ -61,7 +69,13 @@ func _physics_process(delta: float) -> void:
 			_update_lens_color()
 
 	if is_disabled:
+		detection_charge = 0.0
+		if scan_cone_mesh != null:
+			scan_cone_mesh.visible = false
 		return
+
+	if scan_cone_mesh != null:
+		scan_cone_mesh.visible = true
 
 	_sweep_time += delta * sweep_speed
 	var yaw_offset: float = deg_to_rad(sweep_angle_deg) * sin(_sweep_time)
@@ -69,7 +83,7 @@ func _physics_process(delta: float) -> void:
 		swivel_head.rotation.y = yaw_offset
 
 	if _alarm_cooldown <= 0.0 and ModelLoaderHelper.is_host_authority(self):
-		scan_for_intruders_or_bodies()
+		step_detection(delta)
 
 
 func get_interaction_prompt(_player: Node = null) -> String:
@@ -200,12 +214,63 @@ func take_weapon_hit(hit_info: Dictionary) -> bool:
 	return false
 
 
-func scan_for_intruders_or_bodies() -> bool:
+func get_detection_ratio() -> float:
+	return clampf(detection_charge, 0.0, 1.0)
+
+
+func step_detection(delta: float) -> bool:
+	if is_disabled or not is_inside_tree():
+		detection_charge = 0.0
+		return false
+
+	var hit: Dictionary = _find_visible_target_in_fov()
+	if hit.is_empty():
+		if detection_charge > 0.0:
+			detection_charge = move_toward(detection_charge, 0.0, delta * 1.15)
+			_update_cone_visual()
+		return false
+
+	var grace: float = maxf(warning_grace_sec, 0.05)
+	detection_charge = minf(1.0, detection_charge + (delta / grace))
+	_update_cone_visual()
+
+	if detection_charge < 1.0:
+		if _beep_cooldown <= 0.0:
+			_beep_cooldown = 0.36
+			ModelLoaderHelper.play_sfx_3d(self, "camera_beep", global_position, -3.5, 0.04, false)
+		return false
+
+	detection_charge = 0.0
+	_update_cone_visual()
+	var npc_ref: Node3D = hit.get("npc", null) as Node3D
+	if npc_ref != null and is_instance_valid(npc_ref) and "incident_reported_once" in npc_ref:
+		npc_ref.set("incident_reported_once", true)
+	_raise_camera_alarm(str(hit["reason"]), hit["pos"] as Vector3, bool(hit["is_lethal"]))
+	return true
+
+
+func scan_for_intruders_or_bodies(force_instant: bool = false) -> bool:
 	if is_disabled or not is_inside_tree():
 		return false
+	if force_instant:
+		var hit: Dictionary = _find_visible_target_in_fov()
+		if hit.is_empty():
+			return false
+		detection_charge = 1.0
+		var npc_ref: Node3D = hit.get("npc", null) as Node3D
+		if npc_ref != null and is_instance_valid(npc_ref) and "incident_reported_once" in npc_ref:
+			npc_ref.set("incident_reported_once", true)
+		_raise_camera_alarm(str(hit["reason"]), hit["pos"] as Vector3, bool(hit["is_lethal"]))
+		return true
+	return step_detection(0.25)
+
+
+func _find_visible_target_in_fov() -> Dictionary:
+	if is_disabled or not is_inside_tree():
+		return {}
 	var tree: SceneTree = get_tree()
 	if tree == null:
-		return false
+		return {}
 
 	for p_node in tree.get_nodes_in_group("player"):
 		if not (p_node is Node3D):
@@ -217,8 +282,7 @@ func scan_for_intruders_or_bodies() -> bool:
 			continue
 		var target_pos: Vector3 = p3d.global_position + Vector3(0.0, 1.0, 0.0)
 		if _is_point_visible_in_fov(target_pos, p3d):
-			_raise_camera_alarm("intruder_player", p3d.global_position, false)
-			return true
+			return {"reason": "intruder_player", "pos": p3d.global_position, "is_lethal": false, "npc": null}
 
 	for npc_node in tree.get_nodes_in_group("npc"):
 		if not (npc_node is Node3D):
@@ -239,12 +303,14 @@ func scan_for_intruders_or_bodies() -> bool:
 
 		var body_pos: Vector3 = npc.global_position + Vector3(0.0, 0.4, 0.0)
 		if _is_point_visible_in_fov(body_pos, npc):
-			if "incident_reported_once" in npc:
-				npc.set("incident_reported_once", true)
-			_raise_camera_alarm("eliminated_body" if is_corpse else "ko_body", npc.global_position, is_corpse)
-			return true
+			return {
+				"reason": "eliminated_body" if is_corpse else "ko_body",
+				"pos": npc.global_position,
+				"is_lethal": is_corpse,
+				"npc": npc,
+			}
 
-	return false
+	return {}
 
 
 func _is_point_visible_in_fov(target_pos: Vector3, ignore_node: Node3D) -> bool:
@@ -272,6 +338,7 @@ func _is_point_visible_in_fov(target_pos: Vector3, ignore_node: Node3D) -> bool:
 
 
 func _raise_camera_alarm(reason: String, target_pos: Vector3, is_lethal_swat: bool) -> void:
+	has_triggered_alarm = true
 	_alarm_cooldown = detection_alarm_cooldown_sec
 	if is_lethal_swat:
 		ModelLoaderHelper.add_wanted_stars(self, 3, true)
@@ -326,8 +393,53 @@ func _ensure_visuals() -> void:
 		lens_mesh.position = Vector3(0.0, 0.0, -0.20)
 		swivel_head.add_child(lens_mesh)
 
+	if scan_cone_mesh == null:
+		scan_cone_mesh = MeshInstance3D.new()
+		scan_cone_mesh.name = "ScanConeMesh"
+		var cone_len: float = clampf(view_distance * 0.34, 3.0, 4.2)
+		var cyl := CylinderMesh.new()
+		cyl.top_radius = 0.04
+		cyl.bottom_radius = tan(deg_to_rad(fov_deg * 0.28)) * cone_len
+		cyl.height = cone_len
+		cyl.radial_segments = 12
+		cyl.cap_bottom = false
+		cyl.cap_top = false
+		scan_cone_mesh.mesh = cyl
+		scan_cone_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		scan_cone_mesh.rotation = Vector3(deg_to_rad(68.0), 0.0, 0.0)
+		scan_cone_mesh.position = Vector3(
+			0.0,
+			-sin(deg_to_rad(22.0)) * cone_len * 0.5,
+			-0.20 - cos(deg_to_rad(22.0)) * cone_len * 0.5
+		)
+		_cone_mat = StandardMaterial3D.new()
+		_cone_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		_cone_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		_cone_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+		_cone_mat.no_depth_test = false
+		_cone_mat.albedo_color = Color(1.0, 0.14, 0.16, 0.18)
+		scan_cone_mesh.material_override = _cone_mat
+		swivel_head.add_child(scan_cone_mesh)
+	_update_cone_visual()
+
+
+func _update_cone_visual() -> void:
+	if scan_cone_mesh == null:
+		return
+	scan_cone_mesh.visible = not is_disabled
+	if _cone_mat == null and scan_cone_mesh.material_override is StandardMaterial3D:
+		_cone_mat = scan_cone_mesh.material_override as StandardMaterial3D
+	if _cone_mat != null:
+		if fake_alarm_active:
+			_cone_mat.albedo_color = Color(1.0, 0.62, 0.12, 0.26)
+		elif detection_charge > 0.05:
+			_cone_mat.albedo_color = Color(1.0, 0.36, 0.12, 0.18 + 0.22 * detection_charge)
+		else:
+			_cone_mat.albedo_color = Color(1.0, 0.14, 0.16, 0.18)
+
 
 func _update_lens_color() -> void:
+	_update_cone_visual()
 	if lens_mesh == null:
 		return
 	if is_disabled:

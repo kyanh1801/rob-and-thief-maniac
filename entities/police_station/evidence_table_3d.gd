@@ -308,6 +308,7 @@ func _merge_packages(old_pkg: Dictionary, new_pkg: Dictionary) -> Dictionary:
 	out["lockpick_count"] = int(old_pkg.get("lockpick_count", 0)) + int(new_pkg.get("lockpick_count", 0))
 	out["ziptie_count"] = int(old_pkg.get("ziptie_count", 0)) + int(new_pkg.get("ziptie_count", 0))
 	out["has_glass_cutter"] = bool(old_pkg.get("has_glass_cutter", false)) or bool(new_pkg.get("has_glass_cutter", false))
+	out["has_stethoscope"] = bool(old_pkg.get("has_stethoscope", false)) or bool(new_pkg.get("has_stethoscope", false))
 
 	var merged_ammo: Dictionary = (old_pkg.get("ammo_reserve", {}) as Dictionary).duplicate(true)
 	var new_ammo: Dictionary = new_pkg.get("ammo_reserve", {}) as Dictionary

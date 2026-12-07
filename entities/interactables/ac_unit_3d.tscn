@@ -1,0 +1,17 @@
+[gd_scene load_steps=3 format=3]
+
+[ext_resource type="Script" path="res://entities/interactables/ac_unit_3d.gd" id="1_ac"]
+
+[sub_resource type="BoxShape3D" id="BoxShape3D_ac"]
+size = Vector3(0.92, 0.72, 0.44)
+
+[node name="ACUnit3D" type="StaticBody3D"]
+collision_layer = 3
+collision_mask = 1
+script = ExtResource("1_ac")
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.36, 0)
+shape = SubResource("BoxShape3D_ac")
+
+[node name="VisualRoot" type="Node3D" parent="."]
