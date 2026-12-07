@@ -1,0 +1,16 @@
+[gd_scene load_steps=3 format=3]
+
+[ext_resource type="Script" path="res://entities/interactables/breaker_box_3d.gd" id="1_brk"]
+
+[sub_resource type="BoxShape3D" id="BoxShape3D_brk"]
+size = Vector3(0.46, 0.62, 0.24)
+
+[node name="BreakerBox3D" type="StaticBody3D"]
+collision_layer = 2
+collision_mask = 0
+script = ExtResource("1_brk")
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="."]
+shape = SubResource("BoxShape3D_brk")
+
+[node name="VisualRoot" type="Node3D" parent="."]

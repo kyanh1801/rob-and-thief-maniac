@@ -74,6 +74,7 @@ func try_cut_glass(peer_id: int = 1) -> bool:
 	is_cut_silently = true
 	was_smashed_loudly = false
 	ModelLoaderHelper.play_sfx_3d(self, "glass_cut", global_position, -3.0, 0.05, false)
+	_spawn_glass_shards(true)
 	_sync_visuals()
 	if ModelLoaderHelper.is_online_multiplayer(self) and ModelLoaderHelper.is_host_authority(self):
 		_rpc_sync_glass_state.rpc(true, true, peer_id)
@@ -96,6 +97,10 @@ func take_weapon_hit(hit_info: Dictionary) -> bool:
 	return true
 
 
+func smash_loudly(peer_id: int = 1) -> void:
+	smash_glass(peer_id)
+
+
 func smash_glass(peer_id: int = 1) -> void:
 	if is_broken:
 		return
@@ -108,6 +113,7 @@ func smash_glass(peer_id: int = 1) -> void:
 	was_smashed_loudly = true
 	ModelLoaderHelper.emit_world_noise(self, global_position, smash_noise_radius, "glass_smash", peer_id)
 	ModelLoaderHelper.play_sfx_3d(self, "glass_break", global_position, 1.0, 0.06, false)
+	_spawn_glass_shards(false)
 	_sync_visuals()
 	if ModelLoaderHelper.is_online_multiplayer(self) and ModelLoaderHelper.is_host_authority(self):
 		_rpc_sync_glass_state.rpc(true, false, peer_id)
@@ -126,6 +132,8 @@ func _rpc_sync_glass_state(broken_now: bool, silent_now: bool, peer_id: int) -> 
 	is_broken = broken_now
 	is_cut_silently = silent_now
 	was_smashed_loudly = broken_now and not silent_now
+	if broken_now:
+		_spawn_glass_shards(silent_now)
 	_sync_visuals()
 	ModelLoaderHelper.play_sfx_3d(self, "glass_cut" if silent_now else "glass_break", global_position, -1.0, 0.06, false)
 	if silent_now:
@@ -163,3 +171,52 @@ func _sync_visuals() -> void:
 	collision_layer = 0 if is_broken else LAYER_DOOR_BREAKABLE
 	if glass_mesh != null:
 		glass_mesh.visible = not is_broken
+
+
+func _spawn_glass_shards(gentle_cut: bool) -> void:
+	if not is_inside_tree():
+		return
+	var burst := _GlassShardBurst3D.new()
+	burst.gentle_cut = gentle_cut
+	burst.top_level = true
+	add_child(burst)
+	burst.global_position = global_position
+
+
+class _GlassShardBurst3D extends Node3D:
+	var gentle_cut: bool = false
+	var _elapsed: float = 0.0
+	var _shards: Array[MeshInstance3D] = []
+	var _vels: Array[Vector3] = []
+
+	func _ready() -> void:
+		var mat := StandardMaterial3D.new()
+		mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		mat.albedo_color = Color(0.58, 0.88, 0.98, 0.68)
+		mat.metallic = 0.35
+		mat.roughness = 0.08
+		var mesh := PrismMesh.new()
+		mesh.size = Vector3(0.14, 0.16, 0.025)
+		var count: int = 5 if gentle_cut else 9
+		var spd: float = 0.9 if gentle_cut else 2.8
+		for i: int in range(count):
+			var mi := MeshInstance3D.new()
+			mi.mesh = mesh
+			mi.material_override = mat
+			var ang: float = float(i) * (TAU / float(count))
+			mi.position = Vector3(cos(ang) * 0.28, sin(ang) * 0.28, 0.0)
+			mi.rotation = Vector3(ang, ang * 0.6, ang * 1.2)
+			add_child(mi)
+			_shards.append(mi)
+			_vels.append(Vector3(cos(ang) * 0.6, 0.5 + sin(ang) * 0.4, (1.0 if i % 2 == 0 else -1.0) * 0.9) * spd)
+
+	func _process(delta: float) -> void:
+		_elapsed += delta
+		var fade: float = clampf(1.0 - (_elapsed / 0.36), 0.08, 1.0)
+		for i: int in range(_shards.size()):
+			_vels[i].y -= 11.0 * delta
+			_shards[i].position += _vels[i] * delta
+			_shards[i].rotate_z(7.5 * delta)
+			_shards[i].scale = Vector3.ONE * fade
+		if _elapsed >= 0.36:
+			queue_free()
