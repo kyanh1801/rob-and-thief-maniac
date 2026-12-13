@@ -36,15 +36,43 @@ func _rpc_broadcast_noise(
 	_record_and_emit_local(pos, radius, source_type, peer_id)
 
 
+func _is_player_footstep_source(source_type: String) -> bool:
+	var s: String = source_type.to_lower()
+	return (
+		s.contains("footstep")
+		or s == "sprint"
+		or s == "walk"
+		or s == "player_sprint"
+		or s == "player_walk"
+	)
+
+
 func _record_and_emit_local(
 	pos: Vector3,
 	radius: float,
 	source_type: String,
 	peer_id: int
 ) -> void:
+	var effective_radius: float = radius
+	var ghost_soles_applied: bool = false
+	if GameSession != null and _is_player_footstep_source(source_type):
+		var mult: float = GameSession.get_footstep_noise_multiplier()
+		var s_low: String = source_type.to_lower()
+		var already_halved: bool = (
+			(s_low.contains("sprint") and radius <= 5.5)
+			or (not s_low.contains("sprint") and radius <= 2.5)
+		)
+		if mult < 0.999 and not already_halved:
+			effective_radius = radius * mult
+			ghost_soles_applied = true
+	if effective_radius <= 0.0:
+		return
+
 	var event_data: Dictionary = {
 		"position": pos,
-		"radius": radius,
+		"radius": effective_radius,
+		"raw_radius": radius,
+		"ghost_soles_applied": ghost_soles_applied,
 		"source_type": source_type,
 		"peer_id": peer_id,
 		"timestamp_msec": Time.get_ticks_msec(),
@@ -53,7 +81,7 @@ func _record_and_emit_local(
 	recent_noises.append(event_data)
 	if recent_noises.size() > MAX_HISTORY_SIZE:
 		recent_noises.pop_front()
-	noise_emitted.emit(pos, radius, source_type, peer_id)
+	noise_emitted.emit(pos, effective_radius, source_type, peer_id)
 
 
 func is_position_within_noise(

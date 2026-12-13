@@ -11,6 +11,8 @@ const LockpickScript: GDScript = preload("res://ui/minigames/lockpick_minigame_u
 const SafeCrackScript: GDScript = preload("res://ui/minigames/safe_crack_minigame_ui.gd")
 const HotwireScript: GDScript = preload("res://ui/minigames/hotwire_minigame_ui.gd")
 const PosSwiperScript: GDScript = preload("res://ui/minigames/pos_card_swiper_ui.gd")
+const RepairBenchScript: GDScript = preload("res://ui/minigames/repair_bench_minigame_ui.gd")
+const GlassCutScript: GDScript = preload("res://ui/minigames/glass_cut_minigame_ui.gd")
 
 var is_open: bool = false
 var active_minigame_id: String = ""
@@ -19,6 +21,8 @@ var lockpick_ui: PanelContainer = null
 var safe_crack_ui: PanelContainer = null
 var hotwire_ui: PanelContainer = null
 var pos_swiper_ui: PanelContainer = null
+var repair_bench_ui: PanelContainer = null
+var glass_cut_ui: PanelContainer = null
 
 var _dimmer: ColorRect = null
 var _center: CenterContainer = null
@@ -76,6 +80,20 @@ func _build_children() -> void:
 	pos_swiper_ui.connect("pos_canceled", _on_any_canceled)
 	_center.add_child(pos_swiper_ui)
 
+	repair_bench_ui = RepairBenchScript.new()
+	repair_bench_ui.name = "RepairBenchMinigameUI"
+	repair_bench_ui.visible = false
+	repair_bench_ui.connect("repair_completed", _on_repair_completed)
+	repair_bench_ui.connect("repair_canceled", _on_any_canceled)
+	_center.add_child(repair_bench_ui)
+
+	glass_cut_ui = GlassCutScript.new()
+	glass_cut_ui.name = "GlassCutMinigameUI"
+	glass_cut_ui.visible = false
+	glass_cut_ui.connect("glass_cut_completed", _on_glass_cut_completed)
+	glass_cut_ui.connect("glass_cut_canceled", _on_any_canceled)
+	_center.add_child(glass_cut_ui)
+
 
 func is_minigame_active() -> bool:
 	return is_open and visible
@@ -91,6 +109,10 @@ func get_active_minigame_control() -> Control:
 			return hotwire_ui
 		"pos_swiper":
 			return pos_swiper_ui
+		"repair":
+			return repair_bench_ui
+		"glass_cut":
+			return glass_cut_ui
 	return null
 
 
@@ -110,7 +132,7 @@ func _unhandled_input(event: InputEvent) -> void:
 
 
 func _activate_modal(id: String, on_complete: Callable, on_cancel: Callable) -> void:
-	for c: Control in [lockpick_ui, safe_crack_ui, hotwire_ui, pos_swiper_ui]:
+	for c: Control in [lockpick_ui, safe_crack_ui, hotwire_ui, pos_swiper_ui, repair_bench_ui, glass_cut_ui]:
 		if c != null:
 			c.visible = false
 	active_minigame_id = id
@@ -126,7 +148,7 @@ func _activate_modal(id: String, on_complete: Callable, on_cancel: Callable) -> 
 
 func close_all_minigames(succeeded: bool = false) -> void:
 	var prev_id: String = active_minigame_id
-	for c: Control in [lockpick_ui, safe_crack_ui, hotwire_ui, pos_swiper_ui]:
+	for c: Control in [lockpick_ui, safe_crack_ui, hotwire_ui, pos_swiper_ui, repair_bench_ui, glass_cut_ui]:
 		if c != null:
 			c.visible = false
 	is_open = false
@@ -249,6 +271,64 @@ func open_pos_swiper(
 	return open_pos_card_swiper(card_or_target, peer_id, slot_index, hidden_balance_override, on_complete, on_cancel)
 
 
+func open_repair_minigame(
+	target_bench_or_item: Object = null,
+	peer_id: int = 1,
+	on_complete: Callable = Callable(),
+	on_cancel: Callable = Callable()
+) -> Control:
+	_activate_modal("repair", on_complete, on_cancel)
+	repair_bench_ui.call("open_session", target_bench_or_item, peer_id)
+	return repair_bench_ui
+
+
+func open_repair_bench_minigame(
+	target_bench_or_item: Object = null,
+	peer_id: int = 1,
+	on_complete: Callable = Callable(),
+	on_cancel: Callable = Callable()
+) -> Control:
+	return open_repair_minigame(target_bench_or_item, peer_id, on_complete, on_cancel)
+
+
+func start_repair_minigame(
+	target_bench_or_item: Object = null,
+	peer_id: int = 1,
+	on_complete: Callable = Callable(),
+	on_cancel: Callable = Callable()
+) -> Control:
+	return open_repair_minigame(target_bench_or_item, peer_id, on_complete, on_cancel)
+
+
+func open_glass_cut_minigame(
+	target_glass: Object = null,
+	peer_id: int = 1,
+	on_complete: Callable = Callable(),
+	on_cancel: Callable = Callable()
+) -> Control:
+	_activate_modal("glass_cut", on_complete, on_cancel)
+	glass_cut_ui.call("open_session", target_glass, peer_id)
+	return glass_cut_ui
+
+
+func open_glass_cutter_minigame(
+	target_glass: Object = null,
+	peer_id: int = 1,
+	on_complete: Callable = Callable(),
+	on_cancel: Callable = Callable()
+) -> Control:
+	return open_glass_cut_minigame(target_glass, peer_id, on_complete, on_cancel)
+
+
+func start_glass_cut_minigame(
+	target_glass: Object = null,
+	peer_id: int = 1,
+	on_complete: Callable = Callable(),
+	on_cancel: Callable = Callable()
+) -> Control:
+	return open_glass_cut_minigame(target_glass, peer_id, on_complete, on_cancel)
+
+
 # --- Internal Completion Handlers ---
 
 func _on_lockpick_completed(target_door: Object, peer_id: int) -> void:
@@ -312,3 +392,45 @@ func _on_pos_finished(success: bool, charged_amount: int, _card_id: String, peer
 
 func _on_any_canceled(_arg0: Variant = null, _arg1: Variant = null) -> void:
 	cancel_active_minigame()
+
+
+func _on_repair_completed(target_obj: Object, peer_id: int) -> void:
+	var cb: Callable = _pending_on_complete
+	_pending_on_complete = Callable()
+	_pending_on_cancel = Callable()
+	close_all_minigames(true)
+	if cb.is_valid():
+		if cb.get_argument_count() >= 1:
+			cb.call(peer_id)
+		else:
+			cb.call()
+		return
+	if target_obj != null and is_instance_valid(target_obj):
+		if target_obj.has_method("complete_repair_from_minigame"):
+			target_obj.call("complete_repair_from_minigame", peer_id)
+		elif target_obj.has_method("repair_nearest_damaged_item"):
+			target_obj.call("repair_nearest_damaged_item", peer_id)
+		elif target_obj.has_method("set_condition_pct"):
+			target_obj.call("set_condition_pct", 100.0)
+		elif "condition_pct" in target_obj:
+			target_obj.set("condition_pct", 100.0)
+
+
+func _on_glass_cut_completed(target_glass: Object, peer_id: int) -> void:
+	var cb: Callable = _pending_on_complete
+	_pending_on_complete = Callable()
+	_pending_on_cancel = Callable()
+	close_all_minigames(true)
+	if cb.is_valid():
+		if cb.get_argument_count() >= 1:
+			cb.call(peer_id)
+		else:
+			cb.call()
+		return
+	if target_glass != null and is_instance_valid(target_glass):
+		if target_glass.has_method("complete_glass_cut_from_minigame"):
+			target_glass.call("complete_glass_cut_from_minigame", peer_id)
+		elif target_glass.has_method("try_cut_glass"):
+			target_glass.call("try_cut_glass", peer_id)
+		elif target_glass.has_method("cut_silently"):
+			target_glass.call("cut_silently", peer_id)

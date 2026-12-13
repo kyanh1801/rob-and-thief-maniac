@@ -1,0 +1,17 @@
+[gd_scene load_steps=3 format=3]
+
+[ext_resource type="Script" path="res://entities/interactables/hideout_furniture_station_3d.gd" id="1_hfurn"]
+
+[sub_resource type="BoxShape3D" id="BoxShape3D_hfurn"]
+size = Vector3(1.22, 1.65, 2.08)
+
+[node name="HideoutFurnitureStation3D" type="StaticBody3D"]
+collision_layer = 3
+collision_mask = 1
+script = ExtResource("1_hfurn")
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.825, 0)
+shape = SubResource("BoxShape3D_hfurn")
+
+[node name="VisualRoot" type="Node3D" parent="."]

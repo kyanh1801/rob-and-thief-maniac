@@ -26,6 +26,7 @@ const SPAWN_OFFSETS_FROM_VAN: Array[Vector3] = [
 var _cargo_saved_on_exit: bool = false
 var _footprint_exclusions: Array[Rect2] = []
 var _last_sky_progress: float = -1.0
+var _insider_intel_triggered: bool = false
 
 
 func _ready() -> void:
@@ -48,6 +49,7 @@ func _ready() -> void:
 
 	_restore_pre_heist_van_cargo()
 	_spawn_players_near_van()
+	call_deferred("_check_and_trigger_insider_intel")
 
 	var nm: Node = AutoloadBridge.get_autoload(get_tree(), "NetworkManager")
 	if nm != null:
@@ -601,8 +603,27 @@ func _build_rich_villa_shell(
 	chandelier.omni_range = 12.2
 	v_root.add_child(chandelier)
 
-	# Wave 5 Deep Simulation Props: MountedSafe3D, Searchable Drawer & Cabinet, LightSwitch, BreakerBox, AlarmKeypad + Desk PIN Note, & ACUnit!
-	var villa_world_aabb: AABB = AABB(center + Vector3(-6.35, -0.2, -5.35), Vector3(12.7, 4.5, 10.7))
+	# Wave 5 + Round 1 Deep Simulation Props: MountedSafe3D, Searchable Drawer & Cabinet, LightSwitch, BreakerBox, AlarmKeypad + Desk PIN Note, ACUnit, & Ceiling SmokeDetector3D!
+	var villa_world_aabb: AABB = AABB(center + Vector3(-6.35, -0.2, -5.35), Vector3(12.7, 4.65, 10.7))
+
+	# Structural foyer ceiling beam (`y = 4.00..4.36m` flush under VillaRoof) so SmokeDetector3D is flush-mounted & reachable!
+	MapArchBuilder.add_static_box(
+		v_root, "VillaCeilingBeam", Vector3(front_sign * 2.8, 4.18, 0.0), Vector3(0.44, 0.36, 10.8), stone_brick_mat, false
+	)
+	var smoke_node: Node3D = _spawn_wave5_interactable(
+		v_root,
+		"res://entities/interactables/smoke_detector_3d.tscn",
+		"res://entities/interactables/smoke_detector_3d.gd",
+		"VillaSmokeDetector",
+		Vector3(front_sign * 2.8, 3.98, 0.0),
+		0.0,
+		{"house_id": villa_name, "house_interior_aabb_world": villa_world_aabb}
+	)
+	if smoke_node == null:
+		MapArchBuilder.add_scenic_prop(
+			v_root, "VillaSmokeDetector", Vector3(front_sign * 2.8, 3.98, 0.0), 0.0,
+			"res://assets/models/props/smoke_detector.glb", Vector3(0.28, 0.10, 0.28), Color(0.88, 0.90, 0.94), false, false
+		)
 
 	_spawn_wave5_interactable(
 		v_root,
@@ -621,7 +642,7 @@ func _build_rich_villa_shell(
 		"VillaDrawerDesk",
 		Vector3(-vault_side * 1.65, 0.0, -4.65),
 		0.0,
-		{"container_style": "drawer_desk", "contained_item_ids": PackedStringArray(["gold_card", "gold_watch"])},
+		{"container_style": "drawer_desk", "contained_item_ids": PackedStringArray(["gold_card", "arcade_voucher"])},
 		Vector3(1.28, 0.82, 0.68)
 	)
 	_spawn_wave5_interactable(
@@ -704,11 +725,11 @@ func _build_suburb_01_geometry(arch: Node3D) -> void:
 	)
 	_build_suburban_house_shell(
 		arch, "SuburbanHouse_02_Shell", Vector3(16.0, 0.0, 27.0), false, Color(0.56, 0.48, 0.40),
-		PackedStringArray(["gold_ring", "cash_bundle"]), PackedStringArray(["debit_card", "gold_watch"])
+		PackedStringArray(["arcade_voucher", "gold_ring"]), PackedStringArray(["debit_card", "gold_watch"])
 	)
 	_build_suburban_house_shell(
 		arch, "SuburbanHouse_03_Shell", Vector3(-16.0, 0.0, 8.0), true, Color(0.44, 0.55, 0.48),
-		PackedStringArray(["debit_card", "gold_watch"]), PackedStringArray(["gold_ring", "cash_bundle"])
+		PackedStringArray(["debit_card", "arcade_voucher"]), PackedStringArray(["gold_ring", "cash_bundle"])
 	)
 
 	_build_rich_villa_shell(
@@ -949,3 +970,91 @@ func _collect_static_wall_shapes_recursive(node: Node, out_rects: Array[Rect2], 
 							))
 	for ch: Node in node.get_children():
 		_collect_static_wall_shapes_recursive(ch, out_rects, margin)
+
+
+func _check_and_trigger_insider_intel() -> void:
+	if _insider_intel_triggered or not is_inside_tree():
+		return
+	var gs: Node = AutoloadBridge.get_autoload(get_tree(), "GameSession")
+	if gs != null and "has_insider_intel" in gs and bool(gs.get("has_insider_intel")):
+		_insider_intel_triggered = true
+		var pinged: int = trigger_insider_intel_pings(25.0)
+		if pinged > 0 and get_tree() != null:
+			get_tree().call_group(
+				"hud",
+				"show_toast",
+				"MẬT BÁO NỘI GIÁN: Đã lộ %d vị trí Két Sắt & Hồ Sơ Mật xuyên tường (25s)!" % pinged,
+				false
+			)
+
+
+## Highlights all MountedSafe3D, heavy_safe, and secret_dossier_* locations through walls for `duration_sec` (25s)!
+func trigger_insider_intel_pings(duration_sec: float = 25.0) -> int:
+	if not is_inside_tree():
+		return 0
+	var targets: Array[Node3D] = []
+	_collect_insider_intel_targets_recursive(self, targets)
+	if targets.is_empty():
+		return 0
+
+	var intel_mat: StandardMaterial3D = StandardMaterial3D.new()
+	intel_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	intel_mat.no_depth_test = true
+	intel_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	intel_mat.albedo_color = Color(0.24, 0.96, 0.86, 0.62)
+	intel_mat.grow = true
+	intel_mat.grow_amount = 0.034
+
+	for tgt: Node3D in targets:
+		if tgt == null or not is_instance_valid(tgt):
+			continue
+		tgt.set_meta("ping_highlight_active", true)
+		tgt.set_meta("insider_intel_pinged", true)
+		if "is_pinged" in tgt:
+			tgt.set("is_pinged", true)
+		_apply_material_overlay_recursive(tgt, intel_mat)
+		if tgt.get_node_or_null("PingHighlight") == null:
+			var mk: Node3D = Node3D.new()
+			mk.name = "PingHighlight"
+			tgt.add_child(mk)
+
+		var weak_t: WeakRef = weakref(tgt)
+		get_tree().create_timer(maxf(duration_sec, 0.1)).timeout.connect(func() -> void:
+			var ref_obj: Object = weak_t.get_ref()
+			if ref_obj is Node3D and is_instance_valid(ref_obj):
+				var n3: Node3D = ref_obj as Node3D
+				n3.set_meta("ping_highlight_active", false)
+				n3.set_meta("insider_intel_pinged", false)
+				if "is_pinged" in n3:
+					n3.set("is_pinged", false)
+				_apply_material_overlay_recursive(n3, null)
+				var mk_old: Node = n3.get_node_or_null("PingHighlight")
+				if mk_old != null:
+					mk_old.queue_free()
+		)
+
+	AutoloadBridge.play_sfx_ui(get_tree(), "ping_mark", -2.5)
+	return targets.size()
+
+
+func _collect_insider_intel_targets_recursive(node: Node, out_targets: Array[Node3D]) -> void:
+	if node is Node3D:
+		var n3: Node3D = node as Node3D
+		var is_target: bool = false
+		if n3.is_in_group("mounted_safe") or n3.name.contains("MountedSafe"):
+			is_target = true
+		elif "item_id" in n3:
+			var iid: String = str(n3.get("item_id"))
+			if iid.begins_with("secret_dossier") or iid == "heavy_safe":
+				is_target = true
+		if is_target and not out_targets.has(n3):
+			out_targets.append(n3)
+	for ch: Node in node.get_children():
+		_collect_insider_intel_targets_recursive(ch, out_targets)
+
+
+func _apply_material_overlay_recursive(node: Node, mat: Material) -> void:
+	if node is MeshInstance3D:
+		(node as MeshInstance3D).material_overlay = mat
+	for ch: Node in node.get_children():
+		_apply_material_overlay_recursive(ch, mat)

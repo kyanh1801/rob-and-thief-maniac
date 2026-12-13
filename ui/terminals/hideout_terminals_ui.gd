@@ -24,6 +24,7 @@ const ORDERED_SHOP_IDS: Array[Dictionary] = [
 	{"id": "stethoscope", "cat": "Ô phụ trợ (Vĩnh viễn)"},
 	{"id": "medkit", "cat": "Thiết bị Hotbar"},
 	{"id": "walkie_talkie", "cat": "Thiết bị Hotbar"},
+	{"id": "decoy_lure", "cat": "Mồi nhử âm thanh"},
 	{"id": "ac_sleep_gas", "cat": "Chiến thuật êm"},
 	{"id": "blowtorch", "cat": "Phá két sắt"},
 	{"id": "hacker_deck", "cat": "Công nghệ cao"},
@@ -104,6 +105,7 @@ var active_tab_index: int = 0
 var spawn_to_van_tray: bool = false
 var delivery_spawn_node: Node3D = null
 var _tray_spawn_seq: int = 0
+var _btn_shop_intel: Button = null
 
 @onready var root_control: Control = $RootControl
 @onready var window_card: PanelContainer = $RootControl/CenterContainer/WindowCard
@@ -145,6 +147,7 @@ func _ready() -> void:
 		switch_tab(2)
 	)
 	chk_deliver_tray.toggled.connect(_on_deliver_tray_toggled)
+	_ensure_shop_insider_intel_button()
 	_refresh_deliver_tray_button()
 	root_control.visible = false
 	is_open = false
@@ -278,6 +281,14 @@ func _resolve_shop_entry_from_registry(item_id: String, category_label: String) 
 			var r_price: int = int(obj.get("shop_price")) if "shop_price" in obj else 100
 			return {"id": item_id, "cat": category_label, "name": r_name, "desc": r_desc, "price": r_price}
 
+	if item_id == "decoy_lure":
+		return {
+			"id": "decoy_lure",
+			"cat": category_label,
+			"name": "Đồng Hồ Dụ Cảnh Sát",
+			"desc": "Ném ra sàn để hẹn giờ đổ chuông lớn (22m), dụ Bảo vệ & Cảnh sát rời chốt canh.",
+			"price": 45,
+		}
 	return {"id": item_id, "cat": category_label, "name": item_id, "desc": "", "price": 100}
 
 
@@ -290,6 +301,7 @@ func _populate_shop_tab(peer_id: int, wallet: int) -> void:
 	var utils: Dictionary = AutoloadBridge.get_utility_counts(get_tree(), peer_id)
 	var has_cutter: bool = bool(utils["has_glass_cutter"])
 	var has_stetho: bool = bool(utils.get("has_stethoscope", false))
+	_refresh_shop_insider_intel_button(wallet)
 
 	for slot_spec: Dictionary in ORDERED_SHOP_IDS:
 		var item_id: String = str(slot_spec["id"])
@@ -684,6 +696,8 @@ func _populate_maps_tab(peer_id: int, wallet: int) -> void:
 		% [clue_cnt, "✓" if c1 else "✗", "✓" if c2 else "✗", "✓" if c3 else "✗"]
 	)
 
+	_add_insider_intel_card(maps_list, gs, wallet)
+
 	var map_entries: Array[Dictionary] = [
 		{
 			"id": "suburb_01",
@@ -884,3 +898,105 @@ func _find_local_player(peer_id: int) -> Node:
 			if node.get_multiplayer_authority() == peer_id:
 				return node
 	return get_tree().get_first_node_in_group("local_player")
+
+
+func _has_active_insider_intel(gs: Node) -> bool:
+	if gs == null:
+		return false
+	if "has_insider_intel" in gs and bool(gs.get("has_insider_intel")):
+		return true
+	return false
+
+
+func _ensure_shop_insider_intel_button() -> void:
+	if _btn_shop_intel != null or chk_deliver_tray == null:
+		return
+	var top_bar: Node = chk_deliver_tray.get_parent()
+	if top_bar == null:
+		return
+	_btn_shop_intel = Button.new()
+	_btn_shop_intel.name = "BtnShopInsiderIntel"
+	_btn_shop_intel.custom_minimum_size = Vector2(236.0, 34.0)
+	_btn_shop_intel.pressed.connect(buy_insider_intel_from_ui)
+	top_bar.add_child(_btn_shop_intel)
+
+
+func _refresh_shop_insider_intel_button(wallet: int) -> void:
+	if _btn_shop_intel == null:
+		return
+	var gs: Node = AutoloadBridge.get_autoload(get_tree(), "GameSession")
+	var bought: bool = _has_active_insider_intel(gs)
+	if bought:
+		_btn_shop_intel.text = "✓ ĐÃ MUA MẬT BÁO ($80)"
+		_btn_shop_intel.disabled = true
+		UIThemeBuilder.style_button(_btn_shop_intel, UIThemeBuilder.ACCENT_CYAN, Color(0.08, 0.20, 0.24, 0.95), 12)
+	else:
+		_btn_shop_intel.text = "MẬT BÁO NỘI GIÁN — $80"
+		_btn_shop_intel.disabled = (wallet < 80)
+		UIThemeBuilder.style_button(_btn_shop_intel, UIThemeBuilder.ACCENT_CYAN, Color(0.08, 0.22, 0.28, 0.96), 12)
+
+
+func _add_insider_intel_card(parent_list: VBoxContainer, gs: Node, wallet: int) -> void:
+	var bought: bool = _has_active_insider_intel(gs)
+	var icard: PanelContainer = PanelContainer.new()
+	icard.name = "InsiderIntelCard"
+	UIThemeBuilder.style_panel(icard, Color(0.06, 0.11, 0.16, 0.96), UIThemeBuilder.ACCENT_CYAN, 2 if bought else 1, 8, 12)
+
+	var hbox: HBoxContainer = HBoxContainer.new()
+	hbox.add_theme_constant_override("separation", 12)
+
+	var info_v: VBoxContainer = VBoxContainer.new()
+	info_v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	info_v.add_theme_constant_override("separation", 4)
+
+	var t_lbl: Label = Label.new()
+	t_lbl.text = "MẬT BÁO NỘI GIÁN PHI VỤ ($80) — ĐÁNH DẤU KÉT SẮT & HỒ SƠ MẬT (25S)"
+	t_lbl.add_theme_font_size_override("font_size", 15)
+	t_lbl.add_theme_color_override("font_color", UIThemeBuilder.ACCENT_CYAN)
+	info_v.add_child(t_lbl)
+
+	var d_lbl: Label = Label.new()
+	d_lbl.text = "Khi vào đêm phi vụ, tự động soi sáng xuyên tường toàn bộ vị trí Két Sắt & Hồ Sơ Mật trong 25 giây đầu."
+	d_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	d_lbl.add_theme_font_size_override("font_size", 12)
+	d_lbl.add_theme_color_override("font_color", UIThemeBuilder.TEXT_SECONDARY)
+	info_v.add_child(d_lbl)
+	hbox.add_child(info_v)
+
+	var btn_intel: Button = Button.new()
+	btn_intel.name = "BtnBuyInsiderIntel"
+	btn_intel.custom_minimum_size = Vector2(250.0, 40.0)
+	if bought:
+		btn_intel.text = "✓ ĐÃ CÓ MẬT BÁO ĐÊM NAY"
+		btn_intel.disabled = true
+		UIThemeBuilder.style_button(btn_intel, UIThemeBuilder.ACCENT_GREEN, Color(0.09, 0.22, 0.16, 0.95), 13)
+	else:
+		btn_intel.text = "MUA MẬT BÁO NỘI GIÁN — $80"
+		btn_intel.disabled = (wallet < 80)
+		UIThemeBuilder.style_button(btn_intel, UIThemeBuilder.ACCENT_CYAN, Color(0.08, 0.24, 0.30, 0.96), 13)
+		btn_intel.pressed.connect(buy_insider_intel_from_ui)
+	hbox.add_child(btn_intel)
+
+	icard.add_child(hbox)
+	parent_list.add_child(icard)
+
+
+func buy_insider_intel_from_ui() -> bool:
+	AutoloadBridge.play_ui_click(get_tree())
+	var gs: Node = AutoloadBridge.get_autoload(get_tree(), "GameSession")
+	var peer_id: int = AutoloadBridge.get_local_peer_id(get_tree())
+	if gs == null:
+		return false
+	if _has_active_insider_intel(gs):
+		_set_feedback("Đội đã mua Mật Báo Nội Gián cho đêm nay rồi!", false)
+		return false
+	var ok: bool = false
+	if gs.has_method("purchase_insider_intel"):
+		ok = bool(gs.call("purchase_insider_intel", peer_id))
+	if ok:
+		_set_feedback("✓ Đã mua Mật Báo Nội Gián (-$80)! Vị trí Két Sắt & Hồ Sơ Mật sẽ hiện xuyên tường 25s đầu đêm!", false)
+		refresh_all_tabs()
+		return true
+	_set_feedback("Chưa đủ $80 trong Ví Riêng để mua Mật Báo Nội Gián!", true)
+	refresh_all_tabs()
+	return false

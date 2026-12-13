@@ -8,10 +8,15 @@ extends CharacterBody3D
 signal car_hotwired(peer_id: int)
 signal driver_entered(peer_id: int)
 signal driver_exited(peer_id: int)
+signal trunk_toggled(is_open_now: bool, peer_id: int)
+signal trunk_loot_latched(item_id: String, effective_value: int, stored_count: int)
 
 const LAYER_WORLD_WALL: int = 1 << 0
 const LAYER_DOOR_BREAKABLE: int = 1 << 1
+const LAYER_CARRYABLE_HEAVY: int = 1 << 4
+const LAYER_LOOT_LIGHT: int = 1 << 5
 const LAYER_VEHICLE_BODY: int = 1 << 6
+const MAX_TRUNK_LOOT_ITEMS: int = 3
 
 @export var car_id: String = "stealable_sedan"
 @export var display_name_vi: String = "Xe hơi sang trọng"
@@ -24,6 +29,8 @@ const LAYER_VEHICLE_BODY: int = 1 << 6
 
 var is_hotwired: bool = false
 var is_sold: bool = false
+var is_trunk_open: bool = false
+var trunk_loot_manifest: Array[Dictionary] = []
 var driver: Node3D = null
 var driver_peer_id: int = 0
 var current_speed: float = 0.0
@@ -31,10 +38,14 @@ var current_speed: float = 0.0
 var _engine_noise_timer: float = 0.0
 var _pose_sync_timer: float = 0.0
 var _gravity: float = 20.0
+var _trunk_lid_pivot: Node3D = null
+var _trunk_cargo_visuals: Node3D = null
+var _trunk_tween: Tween = null
 
 @onready var driver_seat_marker: Marker3D = get_node_or_null("DriverSeatMarker") as Marker3D
 @onready var exit_marker: Marker3D = get_node_or_null("ExitMarker") as Marker3D
 @onready var visual_root: Node3D = get_node_or_null("VisualRoot") as Node3D
+@onready var trunk_catch_area: Area3D = get_node_or_null("TrunkCatchArea") as Area3D
 
 
 func _ready() -> void:
@@ -49,6 +60,9 @@ func _ready() -> void:
 func _physics_process(delta: float) -> void:
 	if is_sold:
 		return
+
+	if is_trunk_open and ModelLoaderHelper.is_host_authority(self) and trunk_loot_manifest.size() < MAX_TRUNK_LOOT_ITEMS:
+		_scan_open_trunk_for_thrown_loot()
 
 	var throttle_input: float = 0.0
 	var steer_input: float = 0.0
@@ -80,12 +94,202 @@ func _rpc_sync_car_pose(pos: Vector3, yaw: float, spd: float) -> void:
 func get_interaction_prompt(player: Node = null) -> String:
 	if is_sold:
 		return ""
+	var trunk_hint: String = (
+		"[F] Đóng cốp (%d/%d món: +$%d)" % [trunk_loot_manifest.size(), MAX_TRUNK_LOOT_ITEMS, get_trunk_loot_total_value()]
+		if is_trunk_open
+		else "[F] Mở cốp sau hứng đồ (%d/%d)" % [trunk_loot_manifest.size(), MAX_TRUNK_LOOT_ITEMS]
+	)
 	if driver != null:
-		return "Xe đang có người lái"
+		return "Xe đang có người lái  |  %s" % trunk_hint
 	var peer_id: int = int(player.get("peer_id")) if (player != null and "peer_id" in player) else 1
 	if can_player_steal(peer_id):
-		return "[E] Nối điện & Lái trộm %s (%d$)" % [display_name_vi, car_value]
-	return "Xe hơi khóa điện (Cần Skill Trộm Xe Cấp 1)"
+		return "[E] Nối điện & Lái trộm %s ($%d)  |  %s" % [display_name_vi, car_value, trunk_hint]
+	return "Xe hơi khóa điện (Cần Skill Trộm Xe Cấp 1)  |  %s" % trunk_hint
+
+
+func use_utility(player: Node = null) -> bool:
+	if is_sold:
+		return false
+	var peer_id: int = int(player.get("peer_id")) if (player != null and "peer_id" in player) else 1
+	var open_now: bool = toggle_trunk(peer_id)
+	if player != null and player.has_method("notify_message"):
+		if open_now:
+			player.call(
+				"notify_message",
+				"Đã MỞ cốp xe (%d/%d món) — Đậu dưới cửa sổ và ném [G] đồ vào cốp sau!" % [trunk_loot_manifest.size(), MAX_TRUNK_LOOT_ITEMS]
+			)
+		else:
+			player.call(
+				"notify_message",
+				"Đã ĐÓNG cốp xe (%d/%d món, +$%d giá trị cốp)!" % [trunk_loot_manifest.size(), MAX_TRUNK_LOOT_ITEMS, get_trunk_loot_total_value()]
+			)
+	return true
+
+
+func toggle_trunk(peer_id: int = 1) -> bool:
+	return set_trunk_open(not is_trunk_open, peer_id)
+
+
+func set_trunk_open(open_now: bool, peer_id: int = 1) -> bool:
+	if is_sold:
+		return false
+	if ModelLoaderHelper.is_online_multiplayer(self) and not ModelLoaderHelper.is_host_authority(self):
+		_rpc_request_set_trunk_open.rpc_id(1, open_now, peer_id)
+		is_trunk_open = open_now
+		_apply_trunk_visual_state(true)
+		return is_trunk_open
+
+	is_trunk_open = open_now
+	var pos: Vector3 = get_trunk_catch_world_position()
+	ModelLoaderHelper.play_sfx_3d(self, "door_open", pos, -2.0, 0.06, false)
+	_apply_trunk_visual_state(true)
+	if is_trunk_open and trunk_loot_manifest.size() < MAX_TRUNK_LOOT_ITEMS:
+		_scan_open_trunk_for_thrown_loot()
+	if ModelLoaderHelper.is_online_multiplayer(self) and ModelLoaderHelper.is_host_authority(self):
+		_rpc_sync_trunk_state.rpc(is_trunk_open, trunk_loot_manifest, peer_id)
+	trunk_toggled.emit(is_trunk_open, peer_id)
+	return is_trunk_open
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _rpc_request_set_trunk_open(open_now: bool, requester_peer_id: int) -> void:
+	if ModelLoaderHelper.is_host_authority(self):
+		var sender: int = multiplayer.get_remote_sender_id() if multiplayer != null else requester_peer_id
+		set_trunk_open(open_now, sender if sender > 0 else requester_peer_id)
+
+
+@rpc("authority", "call_remote", "reliable")
+func _rpc_sync_trunk_state(open_now: bool, synced_manifest: Array, peer_id: int) -> void:
+	var toggled: bool = (is_trunk_open != open_now)
+	is_trunk_open = open_now
+	trunk_loot_manifest.clear()
+	for entry: Variant in synced_manifest:
+		if entry is Dictionary:
+			trunk_loot_manifest.append((entry as Dictionary).duplicate(true))
+	_apply_trunk_visual_state(toggled)
+	_rebuild_trunk_cargo_visuals()
+	if toggled:
+		ModelLoaderHelper.play_sfx_3d(self, "door_open", get_trunk_catch_world_position(), -2.5, 0.06, false)
+		trunk_toggled.emit(is_trunk_open, peer_id)
+
+
+func get_trunk_catch_world_position() -> Vector3:
+	if trunk_catch_area != null and trunk_catch_area.is_inside_tree():
+		return trunk_catch_area.global_position
+	if is_inside_tree():
+		return to_global(Vector3(0.0, 1.02, 1.58))
+	return position + Vector3(0.0, 1.02, 1.58)
+
+
+func get_trunk_loot_count() -> int:
+	return trunk_loot_manifest.size()
+
+
+func get_trunk_loot_total_value() -> int:
+	var sum_val: int = 0
+	for entry: Dictionary in trunk_loot_manifest:
+		var ev: int = int(entry.get("effective_value", entry.get("base_value", 0)))
+		sum_val += maxi(0, ev)
+	return sum_val
+
+
+func _on_trunk_catch_body_entered(body: Node3D) -> void:
+	if not is_trunk_open or is_sold or not ModelLoaderHelper.is_host_authority(self):
+		return
+	if body is WorldItem3D:
+		try_catch_world_item_in_trunk(body as WorldItem3D)
+
+
+func _scan_open_trunk_for_thrown_loot() -> void:
+	if not is_trunk_open or is_sold or trunk_loot_manifest.size() >= MAX_TRUNK_LOOT_ITEMS:
+		return
+	if trunk_catch_area != null and trunk_catch_area.monitoring:
+		for body: Node3D in trunk_catch_area.get_overlapping_bodies():
+			if body is WorldItem3D:
+				try_catch_world_item_in_trunk(body as WorldItem3D)
+				if trunk_loot_manifest.size() >= MAX_TRUNK_LOOT_ITEMS:
+					return
+	if is_inside_tree() and get_tree() != null:
+		for node: Node in get_tree().get_nodes_in_group("world_item"):
+			if node is WorldItem3D and is_instance_valid(node) and (node as Node3D).is_inside_tree():
+				var wi: WorldItem3D = node as WorldItem3D
+				var local_pt: Vector3 = to_local(wi.global_position)
+				if absf(local_pt.x) <= 1.05 and local_pt.y >= 0.15 and local_pt.y <= 2.05 and local_pt.z >= 0.65 and local_pt.z <= 2.55:
+					try_catch_world_item_in_trunk(wi)
+					if trunk_loot_manifest.size() >= MAX_TRUNK_LOOT_ITEMS:
+						return
+
+
+func try_catch_world_item_in_trunk(wi: WorldItem3D) -> bool:
+	if not is_trunk_open or is_sold or wi == null or not is_instance_valid(wi):
+		return false
+	if not ModelLoaderHelper.is_host_authority(self):
+		return false
+	if trunk_loot_manifest.size() >= MAX_TRUNK_LOOT_ITEMS:
+		return false
+	if wi.is_sold_or_consumed or wi.is_being_carried or wi._pickup_locked:
+		return false
+	if not wi.is_stolen_loot or wi.brought_before_heist:
+		return false
+
+	var snap: Dictionary = wi.to_slot_dict()
+	var eff_val: int = maxi(0, int(snap.get("effective_value", wi.get_effective_value())))
+	snap["effective_value"] = eff_val
+	var item_id_str: String = wi.item_id
+	var by_pid: int = wi.carrier_peer_id if wi.carrier_peer_id > 0 else 1
+
+	trunk_loot_manifest.append(snap)
+	wi.consume_and_despawn_authoritative(by_pid, not wi.special_clue_id.is_empty())
+
+	var pos: Vector3 = get_trunk_catch_world_position()
+	ModelLoaderHelper.play_sfx_3d(self, "item_pickup", pos, 0.0, 0.05, true)
+	_rebuild_trunk_cargo_visuals()
+	if ModelLoaderHelper.is_online_multiplayer(self) and ModelLoaderHelper.is_host_authority(self):
+		_rpc_sync_trunk_state.rpc(is_trunk_open, trunk_loot_manifest, by_pid)
+	trunk_loot_latched.emit(item_id_str, eff_val, trunk_loot_manifest.size())
+	return true
+
+
+func _apply_trunk_visual_state(animate: bool) -> void:
+	if _trunk_lid_pivot == null:
+		return
+	if _trunk_tween != null and _trunk_tween.is_valid():
+		_trunk_tween.kill()
+	_trunk_lid_pivot.visible = is_trunk_open
+	var target_rx: float = deg_to_rad(-52.0) if is_trunk_open else 0.0
+	if animate and is_inside_tree() and is_trunk_open:
+		_trunk_lid_pivot.rotation.x = 0.0
+		_trunk_tween = create_tween()
+		_trunk_tween.tween_property(_trunk_lid_pivot, "rotation:x", target_rx, 0.20).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	else:
+		_trunk_lid_pivot.rotation.x = target_rx
+	if _trunk_cargo_visuals != null:
+		_trunk_cargo_visuals.visible = is_trunk_open and not trunk_loot_manifest.is_empty()
+
+
+func _rebuild_trunk_cargo_visuals() -> void:
+	if _trunk_cargo_visuals == null:
+		return
+	for ch in _trunk_cargo_visuals.get_children():
+		ch.queue_free()
+	var offsets: Array[Vector3] = [
+		Vector3(-0.34, 0.78, 1.56),
+		Vector3(0.34, 0.78, 1.56),
+		Vector3(0.0, 0.94, 1.46),
+	]
+	for i: int in range(mini(trunk_loot_manifest.size(), offsets.size())):
+		var entry: Dictionary = trunk_loot_manifest[i]
+		var iid: String = str(entry.get("item_id", "gold_ring"))
+		var meta: Dictionary = ModelLoaderHelper.resolve_item_metadata(self, iid)
+		var parcel := MeshInstance3D.new()
+		parcel.name = "TrunkParcel_%d" % i
+		var bm := BoxMesh.new()
+		bm.size = Vector3(0.38, 0.22, 0.34)
+		parcel.mesh = bm
+		parcel.position = offsets[i]
+		var col: Color = meta.get("color", Color(0.88, 0.72, 0.24)) as Color
+		parcel.material_override = ModelLoaderHelper.make_flat_material(col, 0.45, 0.45)
+		_trunk_cargo_visuals.add_child(parcel)
 
 
 func can_player_steal(peer_id: int) -> bool:
@@ -396,3 +600,45 @@ func _ensure_nodes() -> void:
 			car_mesh.position = Vector3(0.0, 0.72, 0.0)
 			car_mesh.material_override = ModelLoaderHelper.make_flat_material(Color(0.84, 0.16, 0.18), 0.78, 0.24)
 			visual_root.add_child(car_mesh)
+
+	if trunk_catch_area == null:
+		trunk_catch_area = Area3D.new()
+		trunk_catch_area.name = "TrunkCatchArea"
+		trunk_catch_area.position = Vector3(0.0, 1.05, 1.58)
+		trunk_catch_area.collision_layer = 0
+		trunk_catch_area.collision_mask = LAYER_CARRYABLE_HEAVY | LAYER_LOOT_LIGHT
+		trunk_catch_area.monitoring = true
+		trunk_catch_area.monitorable = false
+		var t_cs := CollisionShape3D.new()
+		t_cs.name = "CollisionShape3D"
+		var t_box := BoxShape3D.new()
+		t_box.size = Vector3(1.92, 1.55, 1.72)
+		t_cs.shape = t_box
+		trunk_catch_area.add_child(t_cs)
+		add_child(trunk_catch_area)
+	if not trunk_catch_area.body_entered.is_connected(_on_trunk_catch_body_entered):
+		trunk_catch_area.body_entered.connect(_on_trunk_catch_body_entered)
+
+	if _trunk_lid_pivot == null:
+		_trunk_lid_pivot = visual_root.get_node_or_null("TrunkLidPivot") as Node3D
+		if _trunk_lid_pivot == null:
+			_trunk_lid_pivot = Node3D.new()
+			_trunk_lid_pivot.name = "TrunkLidPivot"
+			_trunk_lid_pivot.position = Vector3(0.0, 0.94, 1.18)
+			var lid_mi := MeshInstance3D.new()
+			lid_mi.name = "TrunkLidMesh"
+			var lid_bm := BoxMesh.new()
+			lid_bm.size = Vector3(1.42, 0.055, 0.78)
+			lid_mi.mesh = lid_bm
+			lid_mi.position = Vector3(0.0, 0.02, 0.39)
+			lid_mi.material_override = ModelLoaderHelper.make_flat_material(Color(0.18, 0.21, 0.26), 0.72, 0.28)
+			_trunk_lid_pivot.add_child(lid_mi)
+			visual_root.add_child(_trunk_lid_pivot)
+
+	if _trunk_cargo_visuals == null:
+		_trunk_cargo_visuals = visual_root.get_node_or_null("TrunkCargoVisuals") as Node3D
+		if _trunk_cargo_visuals == null:
+			_trunk_cargo_visuals = Node3D.new()
+			_trunk_cargo_visuals.name = "TrunkCargoVisuals"
+			visual_root.add_child(_trunk_cargo_visuals)
+	_apply_trunk_visual_state(false)

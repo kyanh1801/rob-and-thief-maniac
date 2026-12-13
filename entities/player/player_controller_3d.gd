@@ -504,7 +504,7 @@ func _physics_move_local(delta: float) -> void:
 			_footstep_noise_timer -= delta
 			if _footstep_noise_timer <= 0.0:
 				_footstep_noise_timer = 0.33
-				ModelLoaderHelper.emit_world_noise(self, global_position, SPRINT_NOISE_RADIUS, "footstep_sprint", peer_id)
+				ModelLoaderHelper.emit_world_noise(self, global_position, get_effective_sprint_noise_radius(), "footstep_sprint", peer_id)
 				ModelLoaderHelper.play_sfx_3d(self, "step_sprint", global_position, -3.5, 0.08, false)
 		elif not is_crouching and state in [State.NORMAL, State.CARRYING_LIGHT, State.CARRYING_HEAVY]:
 			_walk_sfx_timer -= delta
@@ -712,15 +712,53 @@ func get_muzzle_world_position() -> Vector3:
 ## Skill, Profile & Ammo Synchronization
 
 func refresh_from_profile() -> void:
+	var prev_max_hp: float = max_hp
+	var prev_max_stam: float = max_stamina
+	var was_full_hp: bool = (hp >= prev_max_hp - 0.05) and state != State.DOWNED_CRAWLING
+	var was_full_stam: bool = (stamina >= prev_max_stam - 0.05)
+
+	var gs: Node = ModelLoaderHelper.get_autoload(self, "GameSession")
+	var bonus_hp: float = 0.0
+	var bonus_stam: float = 0.0
+	if gs != null:
+		if gs.has_method("get_hideout_bonus_max_hp"):
+			bonus_hp = maxf(0.0, float(gs.call("get_hideout_bonus_max_hp")))
+		elif "hideout_bed_lv" in gs:
+			bonus_hp = 20.0 * float(clampi(int(gs.get("hideout_bed_lv")), 0, 2))
+		if gs.has_method("get_hideout_bonus_stamina"):
+			bonus_stam = maxf(0.0, float(gs.call("get_hideout_bonus_stamina")))
+		elif "hideout_conditioning_lv" in gs:
+			bonus_stam = 25.0 * float(clampi(int(gs.get("hideout_conditioning_lv")), 0, 2))
+
+	max_hp = 100.0 + bonus_hp
+	if was_full_hp:
+		hp = max_hp
+	elif max_hp > prev_max_hp and hp > 0.0:
+		hp = minf(max_hp, hp + (max_hp - prev_max_hp))
+	else:
+		hp = minf(hp, max_hp)
+	current_hp = hp
+
+	var base_skill_stam: float = 100.0 * (1.0 + 0.25 * float(ModelLoaderHelper.get_skill_level(self, peer_id, "stamina_lv")))
 	var pps: Node = ModelLoaderHelper.get_autoload(self, "PlayerProfileStore")
 	if pps != null:
 		if pps.has_method("get_armor_tier"):
 			armor_tier = int(pps.call("get_armor_tier", peer_id))
 		if pps.has_method("get_max_stamina"):
-			max_stamina = float(pps.call("get_max_stamina", peer_id, 100.0))
+			var raw_max_stam: float = float(pps.call("get_max_stamina", peer_id, 100.0))
+			# Guard against double-counting if PlayerProfileStore already added bonus_stam
+			if bonus_stam > 0.0 and raw_max_stam <= base_skill_stam + 0.5:
+				max_stamina = raw_max_stam + bonus_stam
+			else:
+				max_stamina = raw_max_stam
 		else:
-			max_stamina = 100.0 * (1.0 + 0.25 * float(ModelLoaderHelper.get_skill_level(self, peer_id, "stamina_lv")))
-		stamina = minf(stamina, max_stamina)
+			max_stamina = base_skill_stam + bonus_stam
+		if was_full_stam:
+			stamina = max_stamina
+		elif max_stamina > prev_max_stam:
+			stamina = minf(max_stamina, stamina + (max_stamina - prev_max_stam))
+		else:
+			stamina = minf(stamina, max_stamina)
 		current_stamina = stamina
 		if pps.has_method("get_hotbar_items"):
 			var hb: Variant = pps.call("get_hotbar_items", peer_id)
@@ -730,6 +768,10 @@ func refresh_from_profile() -> void:
 					hotbar_items.append(str(entry))
 		if pps.has_method("get_selected_hotbar_slot"):
 			selected_slot = int(pps.call("get_selected_hotbar_slot", peer_id))
+	else:
+		max_stamina = base_skill_stam + bonus_stam
+		stamina = max_stamina if was_full_stam else minf(stamina, max_stamina)
+		current_stamina = stamina
 
 	var nm: Node = ModelLoaderHelper.get_autoload(self, "NetworkManager")
 	if nm != null and "player_infos" in nm:
@@ -745,11 +787,29 @@ func refresh_from_profile() -> void:
 
 
 func get_move_speed_multiplier() -> float:
+	var lv: int = ModelLoaderHelper.get_skill_level(self, peer_id, "move_speed_lv")
+	var base_skill_spd: float = 1.0 + 0.125 * float(clampi(lv, 0, 4))
+	var cond_bonus: float = 0.0
+	var gs: Node = ModelLoaderHelper.get_autoload(self, "GameSession")
+	if gs != null:
+		if gs.has_method("get_hideout_bonus_speed_ratio"):
+			cond_bonus = maxf(0.0, float(gs.call("get_hideout_bonus_speed_ratio")))
+		elif "hideout_conditioning_lv" in gs:
+			cond_bonus = 0.05 * float(clampi(int(gs.get("hideout_conditioning_lv")), 0, 2))
 	var pps: Node = ModelLoaderHelper.get_autoload(self, "PlayerProfileStore")
 	if pps != null and pps.has_method("get_move_speed_multiplier"):
-		return float(pps.call("get_move_speed_multiplier", peer_id))
-	var lv: int = ModelLoaderHelper.get_skill_level(self, peer_id, "move_speed_lv")
-	return 1.0 + 0.125 * float(clampi(lv, 0, 4))
+		var raw_mult: float = float(pps.call("get_move_speed_multiplier", peer_id))
+		if cond_bonus > 0.0 and raw_mult <= base_skill_spd + 0.005:
+			return raw_mult + cond_bonus
+		return raw_mult
+	return base_skill_spd + cond_bonus
+
+
+func get_effective_sprint_noise_radius() -> float:
+	var gs: Node = ModelLoaderHelper.get_autoload(self, "GameSession")
+	if gs != null and "active_daily_perk" in gs and str(gs.get("active_daily_perk")) == "ghost_soles":
+		return SPRINT_NOISE_RADIUS * 0.5
+	return SPRINT_NOISE_RADIUS
 
 
 func apply_movement_slow(slow_ratio: float = 0.35, duration: float = 1.5) -> void:
@@ -1681,6 +1741,86 @@ func _spawn_dropped_item_local(
 	wi.arm_throw_or_drop(by_peer_id, impulse)
 
 
+func try_throw_decoy_lure() -> Node3D:
+	if state != State.NORMAL or is_hidden_in_spot or is_sleep_gassed:
+		return null
+	var pps: Node = ModelLoaderHelper.get_autoload(self, "PlayerProfileStore")
+	if pps == null or not pps.has_method("has_hotbar_item") or not bool(pps.call("has_hotbar_item", peer_id, "decoy_lure")):
+		return null
+	if not bool(pps.call("remove_hotbar_item", peer_id, "decoy_lure")):
+		return null
+
+	var aim_origin: Vector3 = _get_aim_origin()
+	var aim_dir: Vector3 = _get_aim_direction().normalized()
+	if aim_dir.length_squared() < 0.001:
+		aim_dir = -global_transform.basis.z if is_inside_tree() else Vector3.FORWARD
+	var spawn_pos: Vector3 = aim_origin + aim_dir * 0.72
+	var impulse: Vector3 = aim_dir * 7.8 + Vector3(0.0, 2.2, 0.0)
+
+	_drop_seq_counter += 1
+	var lure_name: String = "DecoyLure_%d_%d" % [peer_id, _drop_seq_counter]
+	var spawned_lure: Node3D = null
+
+	if ModelLoaderHelper.is_online_multiplayer(self):
+		if ModelLoaderHelper.is_host_authority(self):
+			_rpc_spawn_decoy_lure.rpc(lure_name, spawn_pos, impulse, peer_id)
+			var scene_p: Node = get_tree().current_scene if (is_inside_tree() and get_tree() != null and get_tree().current_scene != null) else get_parent()
+			if scene_p != null:
+				spawned_lure = scene_p.get_node_or_null(lure_name) as Node3D
+		else:
+			_rpc_request_spawn_decoy_lure.rpc_id(1, lure_name, spawn_pos, impulse, peer_id)
+	else:
+		spawned_lure = _spawn_decoy_lure_local(lure_name, spawn_pos, impulse, peer_id)
+
+	ModelLoaderHelper.play_sfx_3d(self, "melee_swing", aim_origin, -2.0, 0.06, false)
+	play_viewmodel_attack_anim("decoy_lure", false)
+	refresh_from_profile()
+	notify_message("Đã ném Đồng Hồ Dụ Cảnh Sát! (Đổ chuông sau 2s, dụ địch trong 6s)")
+	return spawned_lure
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _rpc_request_spawn_decoy_lure(
+	lure_name: String,
+	spawn_pos: Vector3,
+	impulse: Vector3,
+	by_peer_id: int
+) -> void:
+	if ModelLoaderHelper.is_host_authority(self):
+		_rpc_spawn_decoy_lure.rpc(lure_name, spawn_pos, impulse, by_peer_id)
+
+
+@rpc("any_peer", "call_local", "reliable")
+func _rpc_spawn_decoy_lure(
+	lure_name: String,
+	spawn_pos: Vector3,
+	impulse: Vector3,
+	by_peer_id: int
+) -> void:
+	_spawn_decoy_lure_local(lure_name, spawn_pos, impulse, by_peer_id)
+
+
+func _spawn_decoy_lure_local(
+	lure_name: String,
+	spawn_pos: Vector3,
+	impulse: Vector3,
+	by_peer_id: int
+) -> Node3D:
+	var lure_ps: PackedScene = load("res://entities/interactables/decoy_lure_3d.tscn") as PackedScene
+	var target_parent: Node = get_tree().current_scene if (is_inside_tree() and get_tree() != null and get_tree().current_scene != null) else get_parent()
+	if lure_ps == null or target_parent == null:
+		return null
+	var lure: DecoyLure3D = lure_ps.instantiate() as DecoyLure3D
+	lure.name = lure_name
+	target_parent.add_child(lure)
+	if lure.is_inside_tree():
+		lure.global_position = spawn_pos
+	else:
+		lure.position = spawn_pos
+	lure.arm_and_toss(by_peer_id, impulse)
+	return lure
+
+
 ## Damage, Armor Reduction (15%/30%/45%), Downed Crawling, Medkit Revive, & Jail
 
 func get_armor_damage_reduction() -> float:
@@ -2120,14 +2260,14 @@ func try_use_utility() -> bool:
 	if state != State.NORMAL or is_sleep_gassed:
 		return false
 	var target: Node = _get_raycast_interact_target()
-	if target == null:
-		if state in [State.NORMAL, State.CARRYING_LIGHT] and is_inside_tree() and get_tree() != null:
-			var best_hs: Node3D = _find_nearby_hiding_spot(1.85)
-			if best_hs != null and best_hs.has_method("interact"):
-				return bool(best_hs.call("interact", self))
-		return false
-	if target.has_method("use_utility"):
+	if target != null and target.has_method("use_utility"):
 		return bool(target.call("use_utility", self))
+	if get_equipped_item_id() == "decoy_lure":
+		return try_throw_decoy_lure() != null
+	if target == null and state in [State.NORMAL, State.CARRYING_LIGHT] and is_inside_tree() and get_tree() != null:
+		var best_hs: Node3D = _find_nearby_hiding_spot(1.85)
+		if best_hs != null and best_hs.has_method("interact"):
+			return bool(best_hs.call("interact", self))
 	return false
 
 
@@ -2285,11 +2425,16 @@ func _refresh_equipped_viewmodel() -> void:
 		return
 
 	if inst != null:
-		# Fix P1.2: Weapon GLBs have grip centered at (0,0,0) pointing forward -Z,
-		# and EquippedModelAnchor sits right on RightHand's grip pocket!
-		inst.position = Vector3.ZERO
-		inst.rotation = Vector3.ZERO
-		inst.scale = Vector3(0.88, 0.88, 0.88)
+		# Fix P1.2 & R2 Polish: Weapon GLBs have grip centered at (0,0,0) pointing forward -Z;
+		# scale decoy_lure down to 0.52x with slight lower-right pocket offset so it never blocks viewport!
+		if eq_id == "decoy_lure":
+			inst.position = Vector3(0.025, -0.045, -0.02)
+			inst.rotation = Vector3(0.0, deg_to_rad(-18.0), 0.0)
+			inst.scale = Vector3.ONE * 0.52
+		else:
+			inst.position = Vector3.ZERO
+			inst.rotation = Vector3.ZERO
+			inst.scale = Vector3(0.88, 0.88, 0.88)
 		equipped_model_anchor.add_child(inst)
 
 	if _tp_weapon_socket != null and not _equipped_is_light_loot:
@@ -2305,7 +2450,7 @@ func _refresh_equipped_viewmodel() -> void:
 		inst_3p.name = "EquippedWeapon3P"
 		inst_3p.position = Vector3.ZERO
 		inst_3p.rotation = Vector3.ZERO
-		inst_3p.scale = Vector3(0.86, 0.86, 0.86)
+		inst_3p.scale = Vector3.ONE * (0.58 if eq_id == "decoy_lure" else 0.86)
 		_tp_weapon_socket.add_child(inst_3p)
 
 
@@ -2628,7 +2773,7 @@ func _ensure_hierarchy() -> void:
 	if interaction_ray == null:
 		interaction_ray = RayCast3D.new()
 		interaction_ray.name = "InteractionRay"
-		interaction_ray.target_position = Vector3(0.0, 0.0, -3.1)
+		interaction_ray.target_position = Vector3(0.0, 0.0, -3.45)
 		interaction_ray.collide_with_areas = true
 		interaction_ray.collide_with_bodies = true
 		interaction_ray.collision_mask = (

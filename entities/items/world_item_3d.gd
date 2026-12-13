@@ -8,6 +8,7 @@ extends RigidBody3D
 signal item_picked_up(item_id: String, peer_id: int)
 signal item_impact_noise_emitted(world_pos: Vector3, radius: float)
 signal item_condition_dented(new_condition_pct: float, impact_speed: float)
+signal item_condition_restored(new_condition_pct: float, by_peer_id: int)
 
 const LAYER_WORLD_WALL: int = 1 << 0
 const LAYER_DOOR_BREAKABLE: int = 1 << 1
@@ -486,6 +487,26 @@ func _rpc_sync_condition_dent(cond_now: float, impact_speed: float) -> void:
 	ModelLoaderHelper.play_sfx_3d(self, "electronics_dent", pos, -1.0, 0.06, false)
 	_spawn_fragile_dent_sparks()
 	item_condition_dented.emit(condition_pct, impact_speed)
+
+
+func restore_full_condition(by_peer_id: int = 1) -> float:
+	condition_pct = 100.0
+	_peak_airborne_speed = 0.0
+	var pos: Vector3 = global_position if is_inside_tree() else position
+	ModelLoaderHelper.play_sfx_3d(self, "wrench_repair", pos, -0.5, 0.05, false)
+	if ModelLoaderHelper.is_online_multiplayer(self) and ModelLoaderHelper.is_host_authority(self) and is_inside_tree():
+		_rpc_sync_condition_restored.rpc(100.0, by_peer_id)
+	item_condition_restored.emit(condition_pct, by_peer_id)
+	return condition_pct
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _rpc_sync_condition_restored(cond_now: float, by_peer_id: int) -> void:
+	condition_pct = clampf(cond_now, 25.0, 100.0)
+	_peak_airborne_speed = 0.0
+	var pos: Vector3 = global_position if is_inside_tree() else position
+	ModelLoaderHelper.play_sfx_3d(self, "wrench_repair", pos, -1.0, 0.05, false)
+	item_condition_restored.emit(condition_pct, by_peer_id)
 
 
 func _spawn_fragile_dent_sparks() -> void:

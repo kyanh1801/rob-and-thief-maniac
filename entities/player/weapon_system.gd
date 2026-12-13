@@ -313,6 +313,14 @@ func execute_primary_action(active_item_id: String, origin: Vector3, dir: Vector
 				cooldown_timer = 0.5
 			return {"ok": med_ok, "mode": "medkit"}
 
+	if active_item_id == "decoy_lure":
+		if owner_player != null and owner_player.has_method("try_throw_decoy_lure"):
+			var lure_node: Variant = owner_player.call("try_throw_decoy_lure")
+			var lure_ok: bool = (lure_node != null)
+			if lure_ok:
+				cooldown_timer = 0.45
+			return {"ok": lure_ok, "mode": "decoy_lure", "lure": lure_node}
+
 	var weapon_id: String = active_item_id if is_known_weapon(active_item_id) else "fists"
 	var stats: Dictionary = get_weapon_stats(weapon_id)
 	var is_ranged: bool = bool(stats.get("is_ranged", false))
@@ -1054,6 +1062,13 @@ func use_hacker_deck_primary(origin: Vector3, dir: Vector3) -> bool:
 					apply_ping_outline(cam, 5.0)
 					_notify_owner("Đã vô hiệu hóa Camera an ninh!")
 					hacker_action_performed.emit("disable_camera", cam, 0)
+					return true
+			elif col is SmokeDetector3D:
+				var sdet: SmokeDetector3D = col as SmokeDetector3D
+				if sdet.hack_disable(peer_id, hacker_lv):
+					apply_ping_outline(sdet, 5.0)
+					_notify_owner("Đã hack tắt Đầu Báo Khói Trần Nhà từ xa!")
+					hacker_action_performed.emit("disable_smoke_detector", sdet, 0)
 					return true
 			elif col is WorldItem3D:
 				var wi: WorldItem3D = col as WorldItem3D

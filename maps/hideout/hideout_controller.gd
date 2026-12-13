@@ -128,7 +128,7 @@ func _build_hideout_architecture() -> void:
 	for pz: float in [-6.5, 0.0, 6.5]:
 		MapArchBuilder.add_static_box(arch_root, "PilasterW_%s" % str(pz), Vector3(-13.62, 3.0, pz), Vector3(0.28, 6.0, 0.52), pillar_mat, false)
 
-	# Mounted Non-Billboard Industrial Stencil Plaques flush on the North Wall above the 3 Stations
+	# Mounted Non-Billboard Industrial Stencil Plaques flush on the North, West, and South Walls
 	MapArchBuilder.add_architectural_wall_plaque(
 		arch_root, "PlaqueShop", Vector3(-5.8, 2.72, -10.71), 0.0, Vector2(2.4, 0.42), "CỬA HÀNG VŨ KHÍ", Color(1.0, 0.84, 0.28)
 	)
@@ -137,6 +137,18 @@ func _build_hideout_architecture() -> void:
 	)
 	MapArchBuilder.add_architectural_wall_plaque(
 		arch_root, "PlaqueMaps", Vector3(5.8, 2.72, -10.71), 0.0, Vector2(2.4, 0.42), "BẢN ĐỒ PHI VỤ", Color(0.36, 0.96, 0.58)
+	)
+	MapArchBuilder.add_architectural_wall_plaque(
+		arch_root, "PlaqueRepairBench", Vector3(-13.71, 2.55, -3.4), 90.0, Vector2(2.75, 0.42), "BÀN HÀN PHỤC HỒI ĐỒ", Color(1.0, 0.80, 0.28)
+	)
+	MapArchBuilder.add_architectural_wall_plaque(
+		arch_root, "PlaqueVoucherArcade", Vector3(-13.71, 2.55, 3.2), 90.0, Vector2(2.85, 0.42), "MÁY QUAY VÉ ĐẶC QUYỀN", Color(0.36, 0.96, 0.68)
+	)
+	MapArchBuilder.add_architectural_wall_plaque(
+		arch_root, "PlaqueHideoutBed", Vector3(4.6, 2.55, 10.71), 180.0, Vector2(3.15, 0.42), "GIƯỜNG TẦNG (+MÁU TỐI ĐA)", Color(1.0, 0.56, 0.58)
+	)
+	MapArchBuilder.add_architectural_wall_plaque(
+		arch_root, "PlaqueHideoutConditioning", Vector3(9.0, 2.55, 10.71), 180.0, Vector2(2.95, 0.42), "TRẠM THỂ LỰC (+STAMINA)", Color(0.36, 0.88, 1.0)
 	)
 
 	# Sunny Exterior Courtyard & Landscaping Beyond Garage Door
@@ -193,3 +205,95 @@ func _build_hideout_architecture() -> void:
 	MapArchBuilder.add_hanging_industrial_lamp(arch_root, "LampMapBoard", Vector3(5.8, 5.5, -7.2), 1.15, Color(1.0, 0.92, 0.78), 2.2, 13.0, 54.0)
 	MapArchBuilder.add_hanging_industrial_lamp(arch_root, "LampSellBay", Vector3(-7.4, 5.5, 0.5), 1.25, Color(1.0, 0.86, 0.62), 2.4, 14.0, 56.0)
 	MapArchBuilder.add_hanging_industrial_lamp(arch_root, "LampVanBay", Vector3(7.6, 5.5, -1.5), 1.15, Color(0.96, 0.94, 0.86), 2.4, 15.0, 58.0)
+	MapArchBuilder.add_hanging_industrial_lamp(arch_root, "LampWestStations", Vector3(-11.4, 5.5, -0.1), 1.20, Color(1.0, 0.88, 0.66), 2.1, 13.0, 54.0)
+	MapArchBuilder.add_hanging_industrial_lamp(arch_root, "LampSouthQuarters", Vector3(6.8, 5.5, 8.2), 1.20, Color(0.96, 0.92, 0.82), 2.1, 13.0, 54.0)
+
+	_spawn_hideout_meta_stations()
+
+
+func _spawn_hideout_meta_stations() -> void:
+	_spawn_single_hideout_station(
+		"RepairWorkbench3D",
+		"res://entities/interactables/repair_workbench_3d.tscn",
+		"res://entities/interactables/repair_workbench_3d.gd",
+		"res://assets/models/props/repair_workbench.glb",
+		Vector3(-12.2, 0.0, -3.4),
+		-90.0,
+		{},
+		Vector3(1.5, 0.95, 0.85),
+		Color(0.38, 0.30, 0.22)
+	)
+	_spawn_single_hideout_station(
+		"VoucherArcade3D",
+		"res://entities/interactables/voucher_arcade_3d.tscn",
+		"res://entities/interactables/voucher_arcade_3d.gd",
+		"res://assets/models/props/voucher_arcade.glb",
+		Vector3(-12.2, 0.0, 3.2),
+		-90.0,
+		{},
+		Vector3(0.95, 1.85, 0.85),
+		Color(0.18, 0.28, 0.42)
+	)
+	_spawn_single_hideout_station(
+		"HideoutBedStation",
+		"res://entities/interactables/hideout_furniture_station_3d.tscn",
+		"res://entities/interactables/hideout_furniture_station_3d.gd",
+		"res://assets/models/props/hideout_bunk_bed.glb",
+		Vector3(4.6, 0.0, 9.2),
+		180.0,
+		{"upgrade_type": "bed", "upgrade_id": "bed", "station_id": "bed"},
+		Vector3(2.0, 1.55, 1.05),
+		Color(0.42, 0.28, 0.24)
+	)
+	_spawn_single_hideout_station(
+		"HideoutConditioningStation",
+		"res://entities/interactables/hideout_furniture_station_3d.tscn",
+		"res://entities/interactables/hideout_furniture_station_3d.gd",
+		"res://assets/models/props/hideout_ac_trainer.glb",
+		Vector3(9.0, 0.0, 9.2),
+		0.0,
+		{"upgrade_type": "conditioning", "upgrade_id": "conditioning", "station_id": "conditioning"},
+		Vector3(1.45, 1.65, 0.95),
+		Color(0.24, 0.36, 0.46)
+	)
+
+
+func _spawn_single_hideout_station(
+	node_name: String,
+	scene_path: String,
+	script_path: String,
+	fallback_glb: String,
+	pos: Vector3,
+	rot_y_deg: float,
+	props: Dictionary,
+	fallback_size: Vector3,
+	fallback_col: Color
+) -> Node3D:
+	var existing: Node3D = get_node_or_null(node_name) as Node3D
+	if existing != null:
+		return existing
+
+	var inst: Node3D = null
+	if ResourceLoader.exists(scene_path):
+		var ps: PackedScene = load(scene_path) as PackedScene
+		if ps != null:
+			inst = ps.instantiate() as Node3D
+	if inst == null and ResourceLoader.exists(script_path):
+		var scr: GDScript = load(script_path) as GDScript
+		if scr != null:
+			var obj: Variant = scr.new()
+			if obj is Node3D:
+				inst = obj as Node3D
+
+	if inst != null:
+		inst.name = node_name
+		inst.position = pos
+		inst.rotation_degrees.y = rot_y_deg
+		for k: Variant in props.keys():
+			var pk: String = str(k)
+			if pk in inst:
+				inst.set(pk, props[k])
+		add_child(inst)
+		return inst
+
+	return MapArchBuilder.add_scenic_prop(self, node_name, pos, rot_y_deg, fallback_glb, fallback_size, fallback_col, true, false)

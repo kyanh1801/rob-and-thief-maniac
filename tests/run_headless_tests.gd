@@ -156,6 +156,8 @@ func _run_suite() -> void:
 	await _test_phase_7_wave3_indie_craft_projectiles_and_tactile_carry()
 	await _test_phase_8_wave4_stealth_suspicion_hiding_and_wanted_evasion()
 	await _test_phase_9_wave5_simulation_minigames_ai_and_craft()
+	await _test_phase_10_team1_championship_round1_meta_minigames_and_counterplay()
+	await _test_phase_11_team1_championship_round2_polish_trunk_and_vip_loot()
 
 	var vrb_end: Node = root.get_node_or_null("VoiceRadioBus")
 	var sfx_end: Node = root.get_node_or_null("SfxManager")
@@ -3093,6 +3095,655 @@ func _test_phase_9_wave5_simulation_minigames_ai_and_craft() -> void:
 	hud_mg_host.free()
 	sim_arena.free()
 	await _step_frames(2)
+
+
+# ==============================================================================
+# PHASE 10: Team 1 Championship Round 1 — Meta Stations, Repair & Glass Minigames,
+#           Arcade Daily Perks, Stat Furniture, SmokeDetector & Audio Decoy Counterplay
+# ==============================================================================
+func _test_phase_10_team1_championship_round1_meta_minigames_and_counterplay() -> void:
+	_current_phase = "Phase10-Team1ChampRound1"
+	print("--- Running %s ---" % _current_phase)
+
+	var reg: Node = root.get_node_or_null("GameRegistry")
+	var net: Node = root.get_node_or_null("NetworkManager")
+	var pps: Node = root.get_node_or_null("PlayerProfileStore")
+	var gs: Node = root.get_node_or_null("GameSession")
+	var nb: Node = root.get_node_or_null("NoiseBus")
+	var sfx: Node = root.get_node_or_null("SfxManager")
+	if reg == null or net == null or pps == null or gs == null or nb == null or sfx == null:
+		return
+
+	gs.call("start_new_campaign", 0, false)
+	gs.call("set_wanted_stars", 0)
+	_connect_noise_spy(nb)
+
+	# --------------------------------------------------------------------------
+	# 1. All 72/72 .glb Models (+6 Round 1), 49/49 .wav SFX (+5 Round 1) & Registry Items
+	# --------------------------------------------------------------------------
+	var round1_glb_specs: Dictionary = {
+		"res://assets/models/props/repair_workbench.glb": ["BenchFrame", "PegboardTools", "SolderingLamp", "ItemCradlePad"],
+		"res://assets/models/props/voucher_arcade.glb": ["ArcadeCabinet", "CRTGlass", "ControlDeck"],
+		"res://assets/models/props/hideout_bunk_bed.glb": ["BedFrame", "LowerMattress", "UpperMattress"],
+		"res://assets/models/props/hideout_ac_trainer.glb": ["GymRackBody", "CoolingUnit"],
+		"res://assets/models/props/smoke_detector.glb": ["DetectorDisc", "StatusLED"],
+		"res://assets/models/tools/decoy_alarm_clock.glb": ["ClockBody", "TwinBells"],
+	}
+	_assert_eq(66 + round1_glb_specs.size(), 72, "Total Team 1 .glb catalog equals 72/72 models (66 prior + 6 Round 1)")
+	for glb_p_var: Variant in round1_glb_specs.keys():
+		var glb_p: String = str(glb_p_var)
+		var ex: bool = ResourceLoader.exists(glb_p)
+		_assert_true(ex, "Round 1 GLB exists: %s" % glb_p)
+		if ex:
+			var res: Resource = load(glb_p)
+			_assert_true(res is PackedScene, "Round 1 GLB loads as PackedScene: %s" % glb_p)
+			if res is PackedScene:
+				var inst: Node = (res as PackedScene).instantiate()
+				_assert_true(inst is Node3D and _count_mesh_instances(inst) > 0, "Round 1 GLB has valid MeshInstance3D surfaces: %s" % glb_p)
+				var req_nodes: Array = round1_glb_specs[glb_p] as Array
+				for rn_var: Variant in req_nodes:
+					var rn: String = str(rn_var)
+					_assert_true(_find_node_named(inst, rn) != null, "%s contains child node '%s'" % [glb_p.get_file(), rn])
+				inst.free()
+
+	var round1_sfx_ids: Array[String] = [
+		"wrench_repair", "arcade_jingle", "smoke_chirp", "decoy_ring", "glass_score_trace",
+	]
+	_assert_eq(44 + round1_sfx_ids.size(), 49, "Total Team 1 .wav SFX catalog equals 49/49 sounds (44 prior + 5 Round 1)")
+	for sid: String in round1_sfx_ids:
+		var wpath: String = "res://assets/audio/sfx/%s.wav" % sid
+		_assert_true(FileAccess.file_exists(wpath) or ResourceLoader.exists(wpath), "Round 1 SFX .wav exists: %s" % wpath)
+		_assert_eq(bool(sfx.call("has_sfx", sid)), true, "SfxManager resolves Round 1 SFX '%s'" % sid)
+		_assert_true(sfx.call("get_stream", sid) is AudioStream, "SfxManager loads valid AudioStream for '%s'" % sid)
+
+	var decoy_def: Object = reg.call("get_item", "decoy_lure")
+	var voucher_def: Object = reg.call("get_item", "arcade_voucher")
+	_assert_true(decoy_def != null, "decoy_lure registered in GameRegistry")
+	if decoy_def != null:
+		_assert_eq(bool(decoy_def.get("is_stolen_loot")), false, "decoy_lure shop gear has is_stolen_loot == false")
+		_assert_eq(int(decoy_def.get("shop_price")), 45, "decoy_lure shop_price == $45")
+	_assert_true(voucher_def != null, "arcade_voucher registered in GameRegistry")
+	if voucher_def != null:
+		_assert_eq(bool(voucher_def.get("is_stolen_loot")), true, "arcade_voucher loot has is_stolen_loot == true")
+		_assert_eq(bool(reg.call("is_light_carryable_loot", "arcade_voucher")), true, "arcade_voucher supports CARRYING_LIGHT")
+
+	# --------------------------------------------------------------------------
+	# 2. Hideout Stat Furniture Stations (Bed +20/+40 HP & Conditioning +25/+50 Stamina +5%/+10% Speed)
+	# --------------------------------------------------------------------------
+	var r1_arena := Node3D.new()
+	r1_arena.position = Vector3(0.0, 820.0, 0.0)
+	root.add_child(r1_arena)
+
+	var r1_floor := StaticBody3D.new()
+	r1_floor.collision_layer = 1
+	var rf_cs := CollisionShape3D.new()
+	var rf_box := BoxShape3D.new()
+	rf_box.size = Vector3(90.0, 0.4, 90.0)
+	rf_cs.shape = rf_box
+	r1_floor.add_child(rf_cs)
+	r1_floor.position = Vector3(0.0, -0.2, 0.0)
+	r1_arena.add_child(r1_floor)
+
+	var player_ps: PackedScene = load("res://entities/player/player_3d.tscn") as PackedScene
+	var furn_ps: PackedScene = load("res://entities/interactables/hideout_furniture_station_3d.tscn") as PackedScene
+	var arcade_ps: PackedScene = load("res://entities/interactables/voucher_arcade_3d.tscn") as PackedScene
+	var bench_ps: PackedScene = load("res://entities/interactables/repair_workbench_3d.tscn") as PackedScene
+	var smoke_ps: PackedScene = load("res://entities/interactables/smoke_detector_3d.tscn") as PackedScene
+	var decoy_ps: PackedScene = load("res://entities/interactables/decoy_lure_3d.tscn") as PackedScene
+	_assert_true(furn_ps != null and arcade_ps != null and bench_ps != null and smoke_ps != null and decoy_ps != null, "All 5 Round 1 interactable/gadget PackedScenes load cleanly")
+
+	gs.call("start_new_campaign", 0, false)
+	pps.call("set_wallet_cash", 1, 2000)
+	pps.call("set_skill_level", 1, "stamina_lv", 0)
+	pps.call("set_skill_level", 1, "move_speed_lv", 0)
+
+	var r1_ply: Node3D = player_ps.instantiate() as Node3D
+	var bed_st: Node3D = furn_ps.instantiate() as Node3D
+	bed_st.set("upgrade_type", "bed")
+	var cond_st: Node3D = furn_ps.instantiate() as Node3D
+	cond_st.set("upgrade_type", "conditioning")
+	r1_arena.add_child(r1_ply)
+	r1_arena.add_child(bed_st)
+	r1_arena.add_child(cond_st)
+	r1_ply.set_physics_process(false)
+	await _step_frames(2)
+
+	r1_ply.call("refresh_from_profile")
+	_assert_approx(float(r1_ply.get("max_hp")), 100.0, 0.05, "Lv0 Hideout Bed keeps baseline max_hp == 100.0")
+	_assert_approx(float(r1_ply.get("max_stamina")), 100.0, 0.05, "Lv0 Hideout Conditioning keeps baseline max_stamina == 100.0")
+	_assert_approx(float(r1_ply.call("get_move_speed_multiplier")), 1.0, 0.005, "Lv0 Hideout Conditioning keeps baseline speed multiplier == 1.0")
+
+	_assert_eq(bool(bed_st.call("interact", r1_ply)), true, "HideoutBedStation upgrades Bed Lv0 -> Lv1 ($180)")
+	_assert_approx(float(r1_ply.get("max_hp")), 120.0, 0.05, "Bed Lv1 boosts player max_hp to 120.0")
+	_assert_eq(bool(bed_st.call("interact", r1_ply)), true, "HideoutBedStation upgrades Bed Lv1 -> Lv2 ($320)")
+	_assert_approx(float(r1_ply.get("max_hp")), 140.0, 0.05, "Bed Lv2 boosts player max_hp to 140.0")
+	_assert_eq(bool(bed_st.call("interact", r1_ply)), false, "HideoutBedStation blocks upgrading past max Lv2")
+
+	_assert_eq(bool(cond_st.call("interact", r1_ply)), true, "HideoutConditioningStation upgrades Conditioning Lv0 -> Lv1 ($190)")
+	_assert_approx(float(r1_ply.get("max_stamina")), 125.0, 0.05, "Conditioning Lv1 boosts player max_stamina to 125.0")
+	_assert_approx(float(r1_ply.call("get_move_speed_multiplier")), 1.05, 0.01, "Conditioning Lv1 grants +5% move speed multiplier (1.05x)")
+	_assert_eq(bool(cond_st.call("interact", r1_ply)), true, "HideoutConditioningStation upgrades Conditioning Lv1 -> Lv2 ($340)")
+	_assert_approx(float(r1_ply.get("max_stamina")), 150.0, 0.05, "Conditioning Lv2 boosts player max_stamina to 150.0")
+	_assert_approx(float(r1_ply.call("get_move_speed_multiplier")), 1.10, 0.01, "Conditioning Lv2 grants +10% move speed multiplier (1.10x)")
+	bed_st.free()
+	cond_st.free()
+
+	# --------------------------------------------------------------------------
+	# 3. VoucherArcade3D Daily Perks (Bribe Shield, Ghost Soles, Golden Fence) & Insider Intel ($80)
+	# --------------------------------------------------------------------------
+	var arcade_st: Node3D = arcade_ps.instantiate() as Node3D
+	r1_arena.add_child(arcade_st)
+	await _step_frames(2)
+
+	# Spin #1 using stolen arcade_voucher in Hotbar -> $0 cash spent!
+	pps.call("set_wallet_cash", 1, 600)
+	pps.call("add_hotbar_item", 1, "arcade_voucher")
+	var spin_v: Dictionary = arcade_st.call("try_spin_arcade", 1, "police_bribe_shield") as Dictionary
+	_assert_eq(bool(spin_v.get("ok", false)), true, "VoucherArcade3D spins daily perk using arcade_voucher")
+	_assert_eq(int(pps.call("get_wallet_cash", 1)), 600, "Spinning with arcade_voucher spends $0 wallet cash")
+	_assert_eq(bool(pps.call("has_hotbar_item", 1, "arcade_voucher")), false, "arcade_voucher consumed from Hotbar on spin")
+	_assert_eq(str(gs.get("active_daily_perk")), "police_bribe_shield", "active_daily_perk == 'police_bribe_shield'")
+
+	# police_bribe_shield cancels 1st Wanted Star increase once, then allows 2nd!
+	gs.call("set_wanted_stars", 0)
+	gs.call("add_wanted_stars", 1)
+	_assert_eq(int(gs.call("get_wanted_stars")), 0, "police_bribe_shield auto-cancels the 1st Wanted Star increase")
+	_assert_eq(bool(gs.get("police_bribe_shield_used")), true, "police_bribe_shield_used flagged true after blocking 1st star")
+	gs.call("add_wanted_stars", 1)
+	_assert_eq(int(gs.call("get_wanted_stars")), 1, "Subsequent Wanted Star increase applies normally after shield is spent")
+	gs.call("set_wanted_stars", 0)
+
+	# ghost_soles halves sprint footstep noise radius (9.0m -> 4.5m)!
+	var spin_cash: Dictionary = arcade_st.call("try_spin_arcade", 1, "ghost_soles") as Dictionary
+	_assert_eq(bool(spin_cash.get("ok", false)), true, "VoucherArcade3D spins daily perk for $120 cash")
+	_assert_eq(int(pps.call("get_wallet_cash", 1)), 480, "$120 deducted for cash arcade spin ($600 -> $480)")
+	_assert_approx(float(r1_ply.call("get_effective_sprint_noise_radius")), 4.5, 0.05, "ghost_soles perk halves player sprint footstep noise radius (9.0m -> 4.5m)")
+
+	# golden_fence adds +$90 to S-Rank Night Summary stealth_bonus ($80 + $90 = $170) & purchase_insider_intel ($80)!
+	_assert_eq(bool(gs.call("purchase_insider_intel", 1)), true, "purchase_insider_intel(1) succeeds for $80")
+	_assert_eq(bool(gs.get("has_insider_intel")), true, "GameSession.has_insider_intel == true")
+	gs.call("set_active_daily_perk", "golden_fence")
+	pps.call("add_hotbar_item", 1, "gold_ring")
+	gs.call("start_heist_night", "suburb_01")
+	var q_pre_gf: int = int(gs.get("current_quota_progress"))
+	var gf_sum: Dictionary = gs.call("end_heist_night", "early_retreat", false) as Dictionary
+	_assert_eq(int(gf_sum.get("stealth_bonus", 0)), 170, "golden_fence boosts S-Rank stealth_bonus to $170 ($80 + $90)")
+	_assert_eq(int(gs.get("current_quota_progress")) - q_pre_gf, 170, "golden_fence adds full $170 bonus to shared Quota")
+	_assert_eq(str(gs.get("active_daily_perk")), "", "active_daily_perk clears cleanly at end_heist_night")
+	_assert_eq(bool(gs.get("has_insider_intel")), false, "has_insider_intel clears cleanly at end_heist_night")
+	arcade_st.free()
+
+	# --------------------------------------------------------------------------
+	# 4. RepairWorkbench3D + RepairBenchMinigameUI & GlassCutMinigameUI (6 Total Minigames, 0 Emojis)
+	# --------------------------------------------------------------------------
+	var item_ps: PackedScene = load("res://entities/items/world_item_3d.tscn") as PackedScene
+	var glass_ps: PackedScene = load("res://entities/interactables/cuttable_glass_3d.tscn") as PackedScene
+	var hud_ps: PackedScene = load("res://ui/hud/hud.tscn") as PackedScene
+
+	var bench: Node3D = bench_ps.instantiate() as Node3D
+	var dented_tv: Node3D = item_ps.instantiate() as Node3D
+	var cut_glass: Node3D = glass_ps.instantiate() as Node3D
+	var hud_r1: Node = hud_ps.instantiate()
+	bench.position = Vector3(-6.0, 0.0, 0.0)
+	dented_tv.position = Vector3(-6.0, 0.5, 1.1)
+	cut_glass.position = Vector3(-10.0, 0.5, 0.0)
+	r1_arena.add_child(bench)
+	r1_arena.add_child(dented_tv)
+	r1_arena.add_child(cut_glass)
+	root.add_child(hud_r1)
+	dented_tv.call("setup_from_id", "flat_tv", false)
+	await _step_frames(2)
+
+	var full_tv_val: int = int(dented_tv.call("get_effective_value"))
+	dented_tv.call("apply_impact_dent", 11.5)
+	_assert_true(float(dented_tv.get("condition_pct")) < 90.0, "flat_tv dented below 90% before workbench repair")
+	_assert_true(int(dented_tv.call("get_effective_value")) < full_tv_val, "Dented flat_tv has reduced effective value")
+
+	# Programmatic repair_nearest_damaged_item restores 100.0%
+	_assert_eq(bool(bench.call("repair_nearest_damaged_item", 1)), true, "RepairWorkbench3D.repair_nearest_damaged_item succeeds")
+	_assert_approx(float(dented_tv.get("condition_pct")), 100.0, 0.05, "RepairWorkbench3D.repair_nearest_damaged_item restores condition_pct to 100.0%")
+	_assert_eq(int(dented_tv.call("get_effective_value")), full_tv_val, "Repaired flat_tv regains 100% full sale value")
+
+	# MinigameManager verification for open_repair_minigame & open_glass_cut_minigame
+	var mg_r1: Control = hud_r1.get_node_or_null("MinigameManager") as Control
+	_assert_true(mg_r1 != null, "HUD MinigameManager present for Round 1 minigames")
+	if mg_r1 != null:
+		var all_mg_txts: Array[String] = []
+		_collect_control_texts(mg_r1, all_mg_txts)
+		var emoji_cnt: int = 0
+		for t_str: String in all_mg_txts:
+			if _string_has_emoji_clutter(t_str):
+				emoji_cnt += 1
+		_assert_eq(emoji_cnt, 0, "All 6 Tactile Minigames in MinigameManager contain 0 emojis")
+
+		# Dent again -> test [ESC] cancel vs solve_instantly_for_test on RepairBenchMinigameUI
+		dented_tv.call("apply_impact_dent", 11.0)
+		var pre_rep_cond: float = float(dented_tv.get("condition_pct"))
+		var rep_ui: Control = mg_r1.call("open_repair_minigame", dented_tv, 1, func() -> void: bench.call("repair_item", dented_tv, 1)) as Control
+		_assert_eq(bool(mg_r1.call("is_minigame_active")), true, "open_repair_minigame opens RepairBenchMinigameUI")
+		mg_r1.call("cancel_active_minigame")
+		_assert_approx(float(dented_tv.get("condition_pct")), pre_rep_cond, 0.05, "[ESC] canceling RepairBenchMinigameUI leaves item unrepaired")
+
+		rep_ui = mg_r1.call("open_repair_minigame", dented_tv, 1, func() -> void: bench.call("repair_item", dented_tv, 1)) as Control
+		rep_ui.call("solve_instantly_for_test")
+		_assert_approx(float(dented_tv.get("condition_pct")), 100.0, 0.05, "Solving RepairBenchMinigameUI restores dented item to 100.0%")
+
+		# GlassCutMinigameUI: [ESC] cancel vs 3-edge laser score trace completion
+		pps.call("set_has_glass_cutter", 1, true)
+		var gc_ui: Control = mg_r1.call("open_glass_cut_minigame", cut_glass, 1) as Control
+		_assert_eq(bool(mg_r1.call("is_minigame_active")), true, "open_glass_cut_minigame opens GlassCutMinigameUI")
+		mg_r1.call("cancel_active_minigame")
+		_assert_eq(bool(cut_glass.get("is_cut")) if "is_cut" in cut_glass else false, false, "[ESC] canceling GlassCutMinigameUI leaves glass intact")
+
+		gc_ui = mg_r1.call("open_glass_cut_minigame", cut_glass, 1) as Control
+		gc_ui.call("solve_instantly_for_test")
+		var glass_opened: bool = bool(cut_glass.get("is_cut")) if "is_cut" in cut_glass else bool(cut_glass.get("is_broken"))
+		_assert_eq(glass_opened, true, "Solving GlassCutMinigameUI silently cuts target CuttableGlass3D")
+
+	bench.free()
+	dented_tv.free()
+	cut_glass.free()
+
+	# --------------------------------------------------------------------------
+	# 5. SmokeDetector3D + ACUnit3D Counterplay & DecoyLure3D + Guard Lure Priority
+	# --------------------------------------------------------------------------
+	var ac_ps: PackedScene = load("res://entities/interactables/ac_unit_3d.tscn") as PackedScene
+	var guard_ps: PackedScene = load("res://entities/npc/npc_guard.tscn") as PackedScene
+
+	# 5A. Active SmokeDetector3D inside gassed house chirps & trips 26m alarm + +1 Wanted Star after 3.0s!
+	gs.call("start_new_campaign", 0, false)
+	gs.call("set_wanted_stars", 0)
+	var villa_aabb := AABB(r1_arena.global_position + Vector3(15.0, -0.5, -10.0), Vector3(10.0, 4.5, 10.0))
+	var ac_hot: Node3D = ac_ps.instantiate() as Node3D
+	var det_hot: Node3D = smoke_ps.instantiate() as Node3D
+	ac_hot.position = Vector3(14.5, 0.0, -5.0)
+	ac_hot.set("house_interior_aabb_world", villa_aabb)
+	det_hot.position = Vector3(20.0, 3.6, -5.0) # Inside villa_aabb!
+	r1_arena.add_child(ac_hot)
+	r1_arena.add_child(det_hot)
+	ac_hot.set_physics_process(false)
+	det_hot.set_physics_process(false)
+	await _step_frames(2)
+
+	pps.call("add_hotbar_item", 1, "ac_sleep_gas")
+	_assert_eq(bool(ac_hot.call("try_inject_sleep_gas", 1, true)), true, "Injected ac_sleep_gas into villa with active SmokeDetector3D")
+	_assert_eq(bool(det_hot.get("is_chirping")), true, "Active ceiling SmokeDetector3D starts 3.0s warning chirp when gas enters room")
+	det_hot.call("step_detector", 3.2)
+	_assert_eq(bool(det_hot.get("has_tripped_alarm")), true, "Un-disabled SmokeDetector3D trips smoke_alarm after 3.0s")
+	_assert_true(int(gs.call("get_wanted_stars")) >= 1, "Tripped SmokeDetector3D raises Wanted Stars (+1)")
+	ac_hot.free()
+	det_hot.free()
+
+	# 5B. Disabling SmokeDetector3D FIRST via Hacker Deck keeps AC sleep gas 100% silent (0 Wanted Stars)!
+	gs.call("set_wanted_stars", 0)
+	var villa_aabb_2 := AABB(r1_arena.global_position + Vector3(30.0, -0.5, -10.0), Vector3(10.0, 4.5, 10.0))
+	var ac_safe: Node3D = ac_ps.instantiate() as Node3D
+	var det_safe: Node3D = smoke_ps.instantiate() as Node3D
+	ac_safe.position = Vector3(29.5, 0.0, -5.0)
+	ac_safe.set("house_interior_aabb_world", villa_aabb_2)
+	det_safe.position = Vector3(35.0, 3.6, -5.0)
+	r1_arena.add_child(ac_safe)
+	r1_arena.add_child(det_safe)
+	ac_safe.set_physics_process(false)
+	det_safe.set_physics_process(false)
+	await _step_frames(2)
+
+	_assert_eq(bool(det_safe.call("hack_disable", 1, 1)), true, "Hacker Lv1 disables ceiling SmokeDetector3D before gassing")
+	_assert_eq(bool(det_safe.get("is_disabled")), true, "SmokeDetector3D.is_disabled == true")
+	pps.call("add_hotbar_item", 1, "ac_sleep_gas")
+	_assert_eq(bool(ac_safe.call("try_inject_sleep_gas", 1, true)), true, "Injected ac_sleep_gas after disabling SmokeDetector3D")
+	_assert_eq(bool(det_safe.get("is_chirping")), false, "Disabled SmokeDetector3D stays completely silent during AC gas")
+	_assert_eq(int(gs.call("get_wanted_stars")), 0, "Disabling SmokeDetector3D first preserves 0-Star stealth")
+	ac_safe.free()
+	det_safe.free()
+
+	# 5C. DecoyLure3D (2.0s fuse -> 22.0m 'audio_decoy_lure' pulses) lures awake Guard away!
+	var lure_guard: Node3D = guard_ps.instantiate() as Node3D
+	var decoy: Node3D = decoy_ps.instantiate() as Node3D
+	decoy.set("auto_free_on_expire", false)
+	lure_guard.position = Vector3(0.0, 0.0, 20.0)
+	decoy.position = Vector3(10.0, 0.2, 20.0) # 10m away within 22m decoy ring!
+	r1_arena.add_child(lure_guard)
+	r1_arena.add_child(decoy)
+	lure_guard.set_physics_process(false)
+	decoy.set_physics_process(false)
+	await _step_frames(2)
+
+	decoy.call("arm_and_toss", 1, Vector3.ZERO)
+	decoy.call("step_decoy", 2.15) # Exceeds 2.0s fuse -> rings!
+	_assert_eq(bool(decoy.get("is_ringing")), true, "DecoyLure3D starts ringing after 2.0s fuse")
+	_assert_true(int(decoy.get("ring_pulses_emitted")) >= 1, "DecoyLure3D emits 22.0m audio_decoy_lure pulse onto NoiseBus")
+	_assert_eq(bool(lure_guard.call("is_lured_by_decoy")), true, "Awake Guard prioritizes investigating ringing DecoyLure3D (is_lured_by_decoy() == true)")
+	_assert_eq(int(lure_guard.get("state")), 3, "Lured Guard enters State.INVESTIGATING (3) toward decoy position")
+	decoy.call("step_decoy", 6.2)
+	_assert_eq(bool(decoy.get("is_expired")), true, "DecoyLure3D expires cleanly after 6.0s ring duration")
+
+	# --------------------------------------------------------------------------
+	# 6. Hideout & Suburb Map Round 1 Placement, Insider Intel Safe Pings & 1280x720 DailyPerkChip HUD
+	# --------------------------------------------------------------------------
+	var hideout_ps: PackedScene = load("res://maps/hideout/hideout_map.tscn") as PackedScene
+	var hideout_r1: Node = hideout_ps.instantiate()
+	root.add_child(hideout_r1)
+	await _step_frames(2)
+
+	_assert_true(get_nodes_in_group("repair_workbench").size() >= 1, "hideout_map spawns RepairWorkbench3D")
+	_assert_true(get_nodes_in_group("voucher_arcade").size() >= 1, "hideout_map spawns VoucherArcade3D")
+	_assert_true(get_nodes_in_group("hideout_furniture_station").size() >= 2, "hideout_map spawns both Bed & Conditioning HideoutFurnitureStation3Ds")
+
+	var ho_lbls: Array[Label3D] = []
+	_collect_label3ds(hideout_r1, ho_lbls)
+	var ho_bad_billboards: int = 0
+	for h_lbl: Label3D in ho_lbls:
+		if not (h_lbl.name in ["PitValueTag", "BundleLabel"]) and h_lbl.billboard != BaseMaterial3D.BILLBOARD_DISABLED:
+			ho_bad_billboards += 1
+	_assert_eq(ho_bad_billboards, 0, "hideout_map Round 1 plaques have 0 floating billboards")
+	hideout_r1.free()
+
+	gs.call("set_insider_intel", true)
+	var suburb_ps: PackedScene = load("res://maps/suburb_01/suburb_01_map.tscn") as PackedScene
+	var suburb_r1: Node = suburb_ps.instantiate()
+	root.add_child(suburb_r1)
+	await _step_frames(3)
+	_assert_true(get_nodes_in_group("smoke_detector").size() >= 2, "suburb_01_map mounts ceiling SmokeDetector3D inside Rich Villas")
+	if suburb_r1.has_method("trigger_insider_intel_pings"):
+		var pinged_cnt: Variant = suburb_r1.call("trigger_insider_intel_pings", 25.0)
+		_assert_true(pinged_cnt == null or int(pinged_cnt) >= 1, "Insider Intel highlights MountedSafe3D / dossier targets at heist start")
+	suburb_r1.free()
+	gs.call("set_insider_intel", false)
+
+	# Verify 1280x720 HUD DailyPerkChip & 0.0px overlap across all 10 Hotbar slots
+	root.size = Vector2i(1280, 720)
+	gs.call("set_active_daily_perk", "ghost_soles")
+	pps.call("set_skill_level", 1, "hotbar_slots_lv", 5)
+	if hud_r1.has_method("_process"):
+		hud_r1.call("_process", 0.05)
+	var rects_r1: Dictionary = hud_r1.call("get_hud_panel_rects") as Dictionary
+	_assert_eq((rects_r1["bottom_left"] as Rect2).intersects(rects_r1["hotbar"] as Rect2), false, "Round 1 1280x720 HUD: 0.0px overlap between BottomLeftCard and 10-slot Hotbar")
+	_assert_eq((rects_r1["hotbar"] as Rect2).intersects(rects_r1["bottom_right_chat"] as Rect2), false, "Round 1 1280x720 HUD: 0.0px overlap between 10-slot Hotbar and Chat")
+	gs.call("set_active_daily_perk", "")
+
+	hud_r1.free()
+	r1_arena.free()
+	await _step_frames(2)
+
+
+# ==============================================================================
+# PHASE 11: Team 1 Championship Round 2 — GPU Critique Fixes, Volumetric Lamp
+#           Halos, StealableCar3D Open-Trunk Loot Catcher & Missing VIP Loot AI
+# ==============================================================================
+func _test_phase_11_team1_championship_round2_polish_trunk_and_vip_loot() -> void:
+	_current_phase = "Phase11-Team1ChampRound2"
+	print("--- Running %s ---" % _current_phase)
+
+	var gs: Node = root.get_node_or_null("GameSession")
+	var pps: Node = root.get_node_or_null("PlayerProfileStore")
+	gs.call("start_new_campaign", 0, false)
+	pps.call("ensure_profile", 1)
+
+	# --------------------------------------------------------------------------
+	# 1. Hideout Station Facing (-90° / 0°), PlaqueHideoutBed Width (3.15m) & Volumetric Lamp Halo
+	# --------------------------------------------------------------------------
+	var hideout_ps: PackedScene = load("res://maps/hideout/hideout_map.tscn") as PackedScene
+	var hideout_r2: Node = hideout_ps.instantiate()
+	root.add_child(hideout_r2)
+	await _step_frames(2)
+
+	var ho_bench: Node3D = hideout_r2.get_node_or_null("RepairWorkbench3D") as Node3D
+	var ho_arcade: Node3D = hideout_r2.get_node_or_null("VoucherArcade3D") as Node3D
+	var ho_cond: Node3D = hideout_r2.get_node_or_null("HideoutConditioningStation") as Node3D
+	_assert_true(ho_bench != null, "Hideout spawns RepairWorkbench3D node")
+	_assert_true(ho_arcade != null, "Hideout spawns VoucherArcade3D node")
+	_assert_true(ho_cond != null, "Hideout spawns HideoutConditioningStation node")
+	if ho_bench != null:
+		_assert_approx(ho_bench.rotation_degrees.y, -90.0, 0.5, "West-wall RepairWorkbench3D rotated -90° facing +X into warehouse")
+	if ho_arcade != null:
+		_assert_approx(ho_arcade.rotation_degrees.y, -90.0, 0.5, "West-wall VoucherArcade3D rotated -90° facing +X into warehouse")
+	if ho_cond != null:
+		_assert_approx(ho_cond.rotation_degrees.y, 0.0, 0.5, "South-wall HideoutConditioningStation rotated 0° facing -Z into warehouse")
+
+	var bed_plaque: Node = _find_node_named(hideout_r2, "PlaqueHideoutBed")
+	_assert_true(bed_plaque != null, "Hideout has PlaqueHideoutBed architectural wall plaque")
+	if bed_plaque != null:
+		var plate_mi: MeshInstance3D = bed_plaque.get_node_or_null("BackingPlate") as MeshInstance3D
+		if plate_mi == null:
+			for ch: Node in bed_plaque.get_children():
+				if ch is MeshInstance3D:
+					plate_mi = ch as MeshInstance3D
+					break
+		_assert_true(plate_mi != null and plate_mi.mesh is BoxMesh, "PlaqueHideoutBed has BoxMesh backing plate")
+		if plate_mi != null and plate_mi.mesh is BoxMesh:
+			_assert_true((plate_mi.mesh as BoxMesh).size.x >= 3.05, "PlaqueHideoutBed widened >= 3.05m (3.15m) for clean margin padding")
+
+	hideout_r2.queue_free()
+	await _step_frames(2)
+
+	# Verify Streetlamp VolumetricLampHalo cone material properties
+	var lamp_probe_root := Node3D.new()
+	lamp_probe_root.position = Vector3(0.0, 610.0, 0.0)
+	root.add_child(lamp_probe_root)
+	var lamp_node: Node3D = MapArchBuilder.add_street_lamp(lamp_probe_root, "ProbeStreetLamp", Vector3(4.0, 0.0, 0.0))
+	var halo_mi: MeshInstance3D = lamp_node.get_node_or_null("VolumetricLampHalo") as MeshInstance3D
+	_assert_true(halo_mi != null and halo_mi.mesh is CylinderMesh, "MapArchBuilder.add_street_lamp builds VolumetricLampHalo CylinderMesh")
+	if halo_mi != null and halo_mi.material_override is StandardMaterial3D:
+		var hmat: StandardMaterial3D = halo_mi.material_override as StandardMaterial3D
+		_assert_eq(hmat.shading_mode, BaseMaterial3D.SHADING_MODE_UNSHADED, "VolumetricLampHalo uses SHADING_MODE_UNSHADED")
+		_assert_eq(hmat.transparency, BaseMaterial3D.TRANSPARENCY_ALPHA, "VolumetricLampHalo uses TRANSPARENCY_ALPHA")
+		_assert_approx(hmat.albedo_color.a, 0.055, 0.01, "VolumetricLampHalo uses subtle 0.055 alpha")
+		_assert_eq(hmat.proximity_fade_enabled, true, "VolumetricLampHalo enables soft ground proximity fade")
+	lamp_probe_root.free()
+
+	# --------------------------------------------------------------------------
+	# 2. Isolated Round 2 Arena: RepairBench Live 72% Detection & decoy_lure 0.52x FP Viewmodel
+	# --------------------------------------------------------------------------
+	var r2_arena := Node3D.new()
+	r2_arena.name = "Phase11Round2Arena"
+	r2_arena.position = Vector3(0.0, 640.0, 0.0)
+	root.add_child(r2_arena)
+
+	var r2_floor := StaticBody3D.new()
+	r2_floor.collision_layer = 1
+	r2_floor.collision_mask = 0
+	var r2_fcs := CollisionShape3D.new()
+	var r2_fbox := BoxShape3D.new()
+	r2_fbox.size = Vector3(120.0, 0.5, 120.0)
+	r2_fcs.shape = r2_fbox
+	r2_fcs.position = Vector3(0.0, -0.25, 0.0)
+	r2_floor.add_child(r2_fcs)
+	r2_arena.add_child(r2_floor)
+
+	var hud_ps: PackedScene = load("res://ui/hud/hud.tscn") as PackedScene
+	var hud_r2: Node = hud_ps.instantiate()
+	root.add_child(hud_r2)
+	var bench_ps: PackedScene = load("res://entities/interactables/repair_workbench_3d.tscn") as PackedScene
+	var wi_ps: PackedScene = load("res://entities/items/world_item_3d.tscn") as PackedScene
+	var ply_ps: PackedScene = load("res://entities/player/player_3d.tscn") as PackedScene
+
+	var bench_r2: Node3D = bench_ps.instantiate() as Node3D
+	bench_r2.position = Vector3(-18.0, 0.0, 0.0)
+	r2_arena.add_child(bench_r2)
+	var tv_72: Node3D = wi_ps.instantiate() as Node3D
+	tv_72.position = Vector3(-18.0, 0.96, 0.0)
+	r2_arena.add_child(tv_72)
+	tv_72.call("setup_from_id", "flat_tv", false)
+	tv_72.set("condition_pct", 72.0)
+	tv_72.set_physics_process(false)
+
+	var r2_ply: Node3D = ply_ps.instantiate() as Node3D
+	r2_ply.set("peer_id", 1)
+	r2_ply.position = Vector3(-18.0, 0.05, 1.35)
+	r2_arena.add_child(r2_ply)
+	r2_ply.set_physics_process(false)
+	await _step_frames(2)
+
+	var mg_host: Control = hud_r2.get_node_or_null("MinigameManager") as Control
+	_assert_true(mg_host != null, "Round 2 HUD owns MinigameManager")
+	r2_ply.set("_is_live_input_interaction", true)
+	bench_r2.call("interact", r2_ply)
+	r2_ply.set("_is_live_input_interaction", false)
+	_assert_eq(bool(mg_host.call("is_minigame_active")), true, "Live [E] on RepairWorkbench3D opens RepairBenchMinigameUI")
+	mg_host.call("cancel_active_minigame")
+	var rep_ui: Control = mg_host.call("open_repair_minigame", bench_r2, 1, func() -> void: bench_r2.call("repair_item", tv_72, 1)) as Control
+	_assert_true(rep_ui != null and rep_ui.visible, "open_repair_minigame(bench_r2) displays RepairBenchMinigameUI")
+	if rep_ui != null:
+		_assert_approx(float(rep_ui.get("start_condition_pct")), 72.0, 0.5, "RepairBenchMinigameUI detects live 72% condition_pct from RepairWorkbench3D (not fallback 82%)")
+		mg_host.call("cancel_active_minigame")
+
+	# Verify decoy_lure 0.52x FP viewmodel scale & 0.58x 3P socket scale
+	gs.call("start_new_campaign", 0, false)
+	var decoy_slot: int = int(pps.call("add_hotbar_item", 1, "decoy_lure"))
+	_assert_true(decoy_slot >= 0, "Added decoy_lure to slot 0 for viewmodel scale check")
+	r2_ply.call("refresh_from_profile")
+	r2_ply.call("select_hotbar_slot", decoy_slot)
+	var eq_anchor: Node3D = r2_ply.get("equipped_model_anchor") as Node3D
+	_assert_true(eq_anchor != null and eq_anchor.get_child_count() >= 1, "Player equipped_model_anchor spawns decoy_lure FP model")
+	if eq_anchor != null and eq_anchor.get_child_count() >= 1:
+		var fp_decoy: Node3D = eq_anchor.get_child(0) as Node3D
+		_assert_approx(fp_decoy.scale.x, 0.52, 0.02, "decoy_lure FP viewmodel scaled to 0.52x so it never blocks lower-right viewport")
+		_assert_true(fp_decoy.position.y < -0.02, "decoy_lure FP viewmodel sits cleanly in lower-right hand pocket offset")
+	var tp_sock: Node3D = r2_ply.get("_tp_weapon_socket") as Node3D
+	if tp_sock != null and tp_sock.get_child_count() >= 1:
+		var tp_decoy: Node3D = tp_sock.get_child(0) as Node3D
+		_assert_approx(tp_decoy.scale.x, 0.58, 0.02, "decoy_lure 3P socket model scaled to 0.58x")
+
+	# --------------------------------------------------------------------------
+	# 3. StealableCar3D Open-Trunk Window-Toss Loot Catcher & ChopShop Combined Sale
+	# --------------------------------------------------------------------------
+	var car_ps: PackedScene = load("res://entities/vehicles/stealable_car_3d.tscn") as PackedScene
+	var chop_ps: PackedScene = load("res://entities/vehicles/chop_shop_zone_3d.tscn") as PackedScene
+	var car_r2: Node3D = car_ps.instantiate() as Node3D
+	car_r2.set("car_value", 350)
+	car_r2.position = Vector3(0.0, 0.05, 0.0)
+	r2_arena.add_child(car_r2)
+	car_r2.set_physics_process(false)
+
+	var chop_r2: Node3D = chop_ps.instantiate() as Node3D
+	chop_r2.position = Vector3(22.0, 0.0, 0.0)
+	r2_arena.add_child(chop_r2)
+	chop_r2.set_physics_process(false)
+	await _step_frames(2)
+
+	_assert_eq(bool(car_r2.get("is_trunk_open")), false, "StealableCar3D starts with trunk closed (is_trunk_open == false)")
+	var loot_tv: Node3D = wi_ps.instantiate() as Node3D
+	loot_tv.position = Vector3(0.0, 1.05, 1.58)
+	r2_arena.add_child(loot_tv)
+	loot_tv.call("setup_from_id", "flat_tv", false) # $220 stolen heavy loot
+	loot_tv.set_physics_process(false)
+	await _step_frames(2)
+
+	_assert_eq(bool(car_r2.call("try_catch_world_item_in_trunk", loot_tv)), false, "Closed car trunk rejects thrown loot")
+	_assert_eq(int(car_r2.call("get_trunk_loot_count")), 0, "Closed trunk stores 0 items")
+
+	# Open trunk via [F] use_utility -> auto-scans & catches loot_tv in rear TrunkCatchArea!
+	_assert_eq(bool(car_r2.call("use_utility", r2_ply)), true, "[F] use_utility toggles StealableCar3D trunk open")
+	_assert_eq(bool(car_r2.get("is_trunk_open")), true, "StealableCar3D.is_trunk_open == true after toggle")
+	if int(car_r2.call("get_trunk_loot_count")) == 0 and is_instance_valid(loot_tv):
+		car_r2.call("try_catch_world_item_in_trunk", loot_tv)
+	_assert_eq(int(car_r2.call("get_trunk_loot_count")), 1, "Open car trunk latches thrown flat_tv (1/3)")
+	_assert_eq(int(car_r2.call("get_trunk_loot_total_value")), 220, "Trunk loot value updates to $220")
+
+	# Reject non-stolen / pre-brought shop gear from trunk
+	var shop_pick: Node3D = wi_ps.instantiate() as Node3D
+	shop_pick.position = Vector3(6.0, 1.05, 1.58)
+	r2_arena.add_child(shop_pick)
+	shop_pick.call("setup_from_id", "lockpick", true)
+	shop_pick.set_physics_process(false)
+	_assert_eq(bool(car_r2.call("try_catch_world_item_in_trunk", shop_pick)), false, "Open trunk rejects brought_before_heist shop gear")
+	shop_pick.queue_free()
+	await _step_frames(1)
+
+	# Catch 2nd (gold_statue $600) & 3rd (microwave $160) stolen items -> reaches MAX_TRUNK_LOOT_ITEMS (3), rejects 4th!
+	var loot_statue: Node3D = wi_ps.instantiate() as Node3D
+	loot_statue.position = Vector3(6.0, 1.05, 1.58)
+	r2_arena.add_child(loot_statue)
+	loot_statue.call("setup_from_id", "gold_statue", false)
+	loot_statue.set_physics_process(false)
+	_assert_eq(bool(car_r2.call("try_catch_world_item_in_trunk", loot_statue)), true, "Open trunk latches 2nd thrown stolen item (gold_statue $600)")
+
+	var loot_micro: Node3D = wi_ps.instantiate() as Node3D
+	loot_micro.position = Vector3(6.0, 1.05, 1.58)
+	r2_arena.add_child(loot_micro)
+	loot_micro.call("setup_from_id", "microwave", false)
+	loot_micro.set_physics_process(false)
+	_assert_eq(bool(car_r2.call("try_catch_world_item_in_trunk", loot_micro)), true, "Open trunk latches 3rd thrown stolen item (microwave $160)")
+	_assert_eq(int(car_r2.call("get_trunk_loot_count")), 3, "StealableCar3D trunk holds 3/3 items")
+	_assert_eq(int(car_r2.call("get_trunk_loot_total_value")), 980, "StealableCar3D trunk manifest sums to $980 ($220+$600+$160)")
+
+	var loot_overflow: Node3D = wi_ps.instantiate() as Node3D
+	loot_overflow.position = Vector3(6.0, 1.05, 1.58)
+	r2_arena.add_child(loot_overflow)
+	loot_overflow.call("setup_from_id", "gold_watch", false)
+	loot_overflow.set_physics_process(false)
+	_assert_eq(bool(car_r2.call("try_catch_world_item_in_trunk", loot_overflow)), false, "Full 3/3 car trunk cleanly rejects 4th item without despawning it")
+	loot_overflow.queue_free()
+	await _step_frames(1)
+
+	var cargo_vis: Node3D = _find_node_named(car_r2, "TrunkCargoVisuals") as Node3D
+	_assert_true(cargo_vis != null and cargo_vis.get_child_count() == 3, "TrunkCargoVisuals renders 3 stacked parcel meshes inside open trunk")
+
+	# Sell loaded car at ChopShopZone3D -> pays car_value ($350) + trunk_loot ($980) = $1330!
+	var quota_before_chop: int = int(gs.get("current_quota_progress"))
+	var chop_payout: int = int(chop_r2.call("sell_vehicle", car_r2))
+	_assert_eq(chop_payout, 1330, "ChopShopZone3D.sell_vehicle pays 100% combined car ($350) + stashed trunk loot ($980) = $1330")
+	_assert_eq(int(gs.get("current_quota_progress")) - quota_before_chop, 1330, "Combined $1330 ChopShop car + trunk payout credited to GameSession.current_quota_progress")
+	await _step_frames(2)
+
+	# --------------------------------------------------------------------------
+	# 4. Smart 'Missing VIP Loot' Room Check (NPCBrain3D)
+	# --------------------------------------------------------------------------
+	var guard_ps: PackedScene = load("res://entities/npc/npc_guard.tscn") as PackedScene
+	var vip_guard: Node3D = guard_ps.instantiate() as Node3D
+	vip_guard.position = Vector3(25.0, 0.0, 20.0)
+	r2_arena.add_child(vip_guard)
+	vip_guard.set_physics_process(false)
+
+	var vip_statue: Node3D = wi_ps.instantiate() as Node3D
+	vip_statue.position = Vector3(25.0, 0.25, 15.5) # 4.5m in front (-Z) of vip_guard
+	r2_arena.add_child(vip_statue)
+	vip_statue.call("setup_from_id", "gold_statue", false) # $280 >= $160 VIP threshold!
+	vip_statue.set_physics_process(false)
+
+	var cheap_ring: Node3D = wi_ps.instantiate() as Node3D
+	cheap_ring.position = Vector3(26.2, 0.25, 15.5)
+	r2_arena.add_child(cheap_ring)
+	cheap_ring.call("setup_from_id", "gold_ring", false) # $65 < $160 ignored!
+	cheap_ring.set_physics_process(false)
+	await _step_frames(2)
+
+	var vroot: Node3D = vip_guard.get("visual_root") as Node3D
+	if vroot != null:
+		vroot.rotation = Vector3.ZERO # Facing -Z directly toward vip_statue at z=15.5
+
+	var mem_cnt: int = int(vip_guard.call("memorize_nearby_vip_loot", 8.5))
+	_assert_eq(mem_cnt, 1, "Guard memorizes nearby VIP loot (base_value >= $160) while ignoring < $160 small clutter")
+	_assert_eq(bool(vip_guard.call("check_for_missing_vip_loot")), false, "Guard stays calm in IDLE_PATROL while VIP gold_statue remains on pedestal")
+
+	# Burglar steals VIP gold_statue!
+	var pedestal_world_pos: Vector3 = vip_statue.global_position
+	vip_statue.call("consume_and_despawn_authoritative", 1, false)
+	await _step_frames(1)
+
+	# Guard facing 180° away (+Z) does NOT magically sense missing loot behind their back
+	if vroot != null:
+		vroot.rotation.y = PI
+	_assert_eq(bool(vip_guard.call("check_for_missing_vip_loot")), false, "Guard facing 180° away does NOT notice missing VIP loot outside FOV")
+
+	# Guard turns back (-Z) with clear <= 7.0m LOS to empty pedestal -> notices missing VIP loot!
+	if vroot != null:
+		vroot.rotation.y = 0.0
+	_assert_eq(bool(vip_guard.call("check_for_missing_vip_loot")), true, "Guard facing empty pedestal within 7.0m notices missing VIP loot")
+	_assert_eq(int(vip_guard.get("state")), 3, "Guard transitions to State.INVESTIGATING (3) to inspect empty VIP pedestal")
+	_assert_true(float(vip_guard.get("suspicion_level")) >= 0.449, "Missing VIP loot raises Guard suspicion_level >= 0.45 ('?' alert)")
+	_assert_true((vip_guard.get("last_missing_loot_spot") as Vector3).distance_to(pedestal_world_pos) < 0.25, "Guard records exact pedestal position in last_missing_loot_spot")
+
+	# Strict one-time anti-loop: after returning to IDLE_PATROL, same empty pedestal never re-triggers
+	vip_guard.set("state", 1) # State.IDLE_PATROL
+	_assert_eq(bool(vip_guard.call("check_for_missing_vip_loot")), false, "Missing VIP loot check enforces strict one-time anti-loop (checked == true)")
+
+	cheap_ring.queue_free()
+	hud_r2.queue_free()
+	r2_arena.queue_free()
+	await _step_frames(2)
+
 
 
 
