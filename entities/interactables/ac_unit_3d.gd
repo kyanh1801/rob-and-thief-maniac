@@ -146,6 +146,12 @@ func _apply_gas_to_occupants(delta: float, initial_burst: bool) -> void:
 	var zone: AABB = get_effective_interior_aabb()
 
 	if ModelLoaderHelper.is_host_authority(self):
+		var detector_zone: AABB = zone.grow(0.45)
+		for det: Node in get_tree().get_nodes_in_group("smoke_detector"):
+			if det is Node3D and is_instance_valid(det) and (det as Node3D).is_inside_tree():
+				if detector_zone.has_point((det as Node3D).global_position) and det.has_method("on_gas_detected_in_zone"):
+					det.call("on_gas_detected_in_zone", 0)
+
 		for npc: Node in get_tree().get_nodes_in_group("npc"):
 			if npc is Node3D and is_instance_valid(npc) and (npc as Node3D).is_inside_tree():
 				var npos: Vector3 = (npc as Node3D).global_position + Vector3(0.0, 0.6, 0.0)

@@ -426,6 +426,36 @@ func _synthesize_fallback_stream(sfx_id: String) -> AudioStreamWAV:
 		end_freq = 190.0
 		noise_mix = 0.56
 		gain = 0.48
+	elif sfx_id == "wrench_repair":
+		duration = 0.19
+		base_freq = 680.0
+		end_freq = 980.0
+		noise_mix = 0.28
+		gain = 0.45
+	elif sfx_id == "arcade_jingle":
+		duration = 0.32
+		base_freq = 520.0
+		end_freq = 1180.0
+		noise_mix = 0.04
+		gain = 0.46
+	elif sfx_id == "smoke_chirp":
+		duration = 0.09
+		base_freq = 2650.0
+		end_freq = 2520.0
+		noise_mix = 0.02
+		gain = 0.44
+	elif sfx_id == "decoy_ring":
+		duration = 0.26
+		base_freq = 1340.0
+		end_freq = 1580.0
+		noise_mix = 0.22
+		gain = 0.50
+	elif sfx_id == "glass_score_trace":
+		duration = 0.22
+		base_freq = 2200.0
+		end_freq = 1850.0
+		noise_mix = 0.72
+		gain = 0.34
 	elif sfx_id.contains("glass") or sfx_id.contains("door") or sfx_id == "heavy_thud":
 		duration = 0.22
 		base_freq = 220.0

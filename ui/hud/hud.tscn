@@ -292,6 +292,18 @@ theme_override_colors/font_color = Color(0.32, 0.94, 0.56, 1)
 theme_override_font_sizes/font_size = 12
 text = "Ví Riêng: $60  |  Hoa Hồng: 20%"
 
+[node name="DailyPerkChip" type="PanelContainer" parent="RootControl/TopRightCard/VBox"]
+visible = false
+layout_mode = 2
+mouse_filter = 2
+
+[node name="DailyPerkLabel" type="Label" parent="RootControl/TopRightCard/VBox/DailyPerkChip"]
+layout_mode = 2
+theme_override_colors/font_color = Color(1, 0.86, 0.34, 1)
+theme_override_font_sizes/font_size = 11
+text = "ĐẶC QUYỀN: BÙA HỐI LỘ (Chặn 1 Sao)"
+clip_text = true
+
 [node name="BottomLeftCard" type="PanelContainer" parent="RootControl"]
 layout_mode = 1
 anchors_preset = 2

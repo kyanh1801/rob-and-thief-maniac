@@ -199,7 +199,11 @@ func open_with_summary(summary: Dictionary) -> void:
 	_line_cond.text = "Độ nguyên vẹn TB:        %d%%" % clampi(avg_cond, 0, 100)
 	_line_stealth.text = "Số lần bị lộ:            %d lần   |   Truy nã đỉnh điểm: %d Sao" % [spotted_cnt, max_stars]
 	_line_tools.text = "Két sắt / Khóa đã phá:   %d Két sắt   |   %d Ổ khóa" % [safes_cnt, locks_cnt]
-	_line_bonus.text = "Thưởng Ẩn Thân:          +$%d" % stealth_bonus
+	var perk_bonus: int = int(current_summary.get("perk_bonus", 0))
+	if perk_bonus > 0:
+		_line_bonus.text = "Thưởng Ẩn Thân & Đặc Quyền: +$%d  (Gồm +$%d Đặc Quyền)" % [stealth_bonus, perk_bonus]
+	else:
+		_line_bonus.text = "Thưởng Ẩn Thân:          +$%d" % stealth_bonus
 	_line_quota.text = "Tiến độ Quota Nhóm:      $%d / $%d" % [q_cur, maxi(q_max, 1)]
 
 	AutoloadBridge.play_sfx_ui(get_tree(), "summary_stamp", -1.5)

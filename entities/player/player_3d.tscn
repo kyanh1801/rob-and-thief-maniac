@@ -73,7 +73,7 @@ transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.22, -0.68)
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.48, -0.92)
 
 [node name="InteractionRay" type="RayCast3D" parent="HeadPivot/FPCamera"]
-target_position = Vector3(0, 0, -3.1)
+target_position = Vector3(0, 0, -3.45)
 collision_mask = 254
 collide_with_areas = true
 

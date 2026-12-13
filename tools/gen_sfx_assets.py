@@ -913,6 +913,113 @@ def sfx_electronics_dent() -> List[float]:
     return out
 
 
+# =============================================================================
+# 4. Championship Round 1 SFX: Workbench Repair, Arcade, Smoke & Decoy (5 Patches)
+# =============================================================================
+
+def sfx_wrench_repair() -> List[float]:
+    """Ratchet wrench clicks + quick solder sizzle + bright restored chime."""
+    rng = random.Random(301)
+    n = int(0.44 * SAMPLE_RATE)
+    metal = biquad_bandpass([rng.uniform(-1.0, 1.0) for _ in range(n)], 3100.0, q=3.2)
+    out = [0.0] * n
+    clicks = (0.01, 0.055, 0.10, 0.145, 0.20, 0.25)
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        ratchet = 0.0
+        for idx, ct in enumerate(clicks):
+            if t >= ct:
+                dt = t - ct
+                f = 2200.0 + 180.0 * idx
+                ratchet += (math.sin(TWO_PI * f * dt) + 0.75 * metal[i]) * math.exp(-dt / 0.011)
+        chime = (
+            0.65 * math.sin(TWO_PI * 1046.50 * (t - 0.29))
+            + 0.45 * math.sin(TWO_PI * 1567.98 * (t - 0.29))
+        ) * env_exp(t - 0.29, 0.002, 0.085)
+        out[i] = soft_clip(0.70 * ratchet + 0.95 * chime, 1.6)
+    return out
+
+
+def sfx_arcade_jingle() -> List[float]:
+    """Retro 8-bit/16-bit arcade voucher coin-in + winning perk arpeggio."""
+    n = int(0.68 * SAMPLE_RATE)
+    notes = [
+        (0.02, 0.09, 523.25),   # C5
+        (0.11, 0.09, 659.25),   # E5
+        (0.20, 0.09, 783.99),   # G5
+        (0.29, 0.09, 987.77),   # B5
+        (0.38, 0.26, 1046.50),  # C6
+    ]
+    out = [0.0] * n
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        s = 0.0
+        for t0, dur, freq in notes:
+            if t0 <= t <= t0 + dur + 0.06:
+                dt = t - t0
+                # Chiptune pulse + octave triangle shimmer
+                sq = 1.0 if math.sin(TWO_PI * freq * dt) >= 0.0 else -1.0
+                sub = math.sin(TWO_PI * (freq * 0.5) * dt)
+                shimmer = math.sin(TWO_PI * (freq * 2.0) * dt)
+                e = env_ad(dt, 0.004, dur + 0.04, 1.5)
+                s += (0.45 * sq + 0.40 * sub + 0.25 * shimmer) * e
+        out[i] = soft_clip(s, 1.35)
+    return out
+
+
+def sfx_smoke_chirp() -> List[float]:
+    """Sharp 3180 Hz piezo ceiling smoke/gas detector warning double-chirp."""
+    n = int(0.24 * SAMPLE_RATE)
+    out = [0.0] * n
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        e1 = env_ad(t - 0.01, 0.003, 0.075, 1.2)
+        e2 = env_ad(t - 0.11, 0.003, 0.095, 1.2)
+        carrier = 0.80 * math.sin(TWO_PI * 3180.0 * t) + 0.25 * math.sin(TWO_PI * 6360.0 * t)
+        out[i] = soft_clip(carrier * (e1 + e2), 1.5)
+    return out
+
+
+def sfx_decoy_ring() -> List[float]:
+    """Frantic mechanical twin-bell brass wind-up alarm clock clatter."""
+    rng = random.Random(304)
+    n = int(0.58 * SAMPLE_RATE)
+    clatter = biquad_bandpass([rng.uniform(-1.0, 1.0) for _ in range(n)], 2800.0, q=3.0)
+    out = [0.0] * n
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        # 26 Hz mechanical striker hammer hitting twin inharmonic brass bells
+        strike_cyc = (t * 26.0) % 1.0
+        hammer = math.exp(-strike_cyc * 5.2)
+        bells = (
+            0.62 * math.sin(TWO_PI * 1845.0 * t)
+            + 0.54 * math.sin(TWO_PI * 2490.0 * t)
+            + 0.32 * math.sin(TWO_PI * 3710.0 * t)
+            + 0.35 * clatter[i]
+        )
+        env = min(1.0, t / 0.015) * min(1.0, (0.58 - t) / 0.05)
+        out[i] = soft_clip(bells * hammer * env, 1.65)
+    return out
+
+
+def sfx_glass_score_trace() -> List[float]:
+    """Crystalline diamond-wheel scoring trace for tactile glass-cut minigame."""
+    rng = random.Random(305)
+    n = int(0.36 * SAMPLE_RATE)
+    grit = biquad_bandpass([rng.uniform(-1.0, 1.0) for _ in range(n)], 4550.0, q=5.0)
+    out = [0.0] * n
+    phase = 0.0
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        env = env_ad(t, 0.025, 0.31, 1.15)
+        freq = 3350.0 + 280.0 * (t / 0.36) + 85.0 * math.sin(TWO_PI * 17.0 * t)
+        phase += TWO_PI * freq / SAMPLE_RATE
+        sing = (0.42 * math.sin(phase) + 0.88 * grit[i]) * env
+        snap = math.sin(TWO_PI * 1450.0 * (t - 0.30)) * env_exp(t - 0.30, 0.001, 0.016) * 0.55
+        out[i] = soft_clip(sing + snap, 1.5)
+    return out
+
+
 SFX_MANIFEST: List[Tuple[str, Callable[[], List[float]]]] = [
     ("step_walk.wav", sfx_step_walk),
     ("step_sprint.wav", sfx_step_sprint),
@@ -958,6 +1065,11 @@ SFX_MANIFEST: List[Tuple[str, Callable[[], List[float]]]] = [
     ("summary_stamp.wav", sfx_summary_stamp),
     ("blowtorch_loop.wav", sfx_blowtorch_loop),
     ("electronics_dent.wav", sfx_electronics_dent),
+    ("wrench_repair.wav", sfx_wrench_repair),
+    ("arcade_jingle.wav", sfx_arcade_jingle),
+    ("smoke_chirp.wav", sfx_smoke_chirp),
+    ("decoy_ring.wav", sfx_decoy_ring),
+    ("glass_score_trace.wav", sfx_glass_score_trace),
 ]
 
 

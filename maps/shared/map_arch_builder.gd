@@ -756,6 +756,30 @@ static func add_street_lamp(parent: Node3D, node_name: String, pos: Vector3, lig
 	omni.light_energy = 0.85
 	omni.omni_range = 12.5
 	root_n.add_child(omni)
+
+	# Subtle warm volumetric light-shaft cone halo under streetlamp (`alpha = 0.055`, feathered ground fade)
+	var halo_mi: MeshInstance3D = MeshInstance3D.new()
+	halo_mi.name = "VolumetricLampHalo"
+	var halo_cyl: CylinderMesh = CylinderMesh.new()
+	halo_cyl.top_radius = 0.22
+	halo_cyl.bottom_radius = 2.65
+	halo_cyl.height = 4.55
+	halo_cyl.radial_segments = 14
+	halo_cyl.cap_top = false
+	halo_cyl.cap_bottom = false
+	halo_mi.mesh = halo_cyl
+	halo_mi.position = Vector3(arm_dir * 0.78, 2.36, 0.0)
+	halo_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var halo_mat: StandardMaterial3D = StandardMaterial3D.new()
+	halo_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	halo_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	halo_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	halo_mat.no_depth_test = false
+	halo_mat.albedo_color = Color(light_color.r, light_color.g, light_color.b, 0.055)
+	halo_mat.proximity_fade_enabled = true
+	halo_mat.proximity_fade_distance = 0.85
+	halo_mi.material_override = halo_mat
+	root_n.add_child(halo_mi)
 	return root_n
 
 

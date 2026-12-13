@@ -49,10 +49,60 @@ func _attempt_player_cut(player: Node) -> bool:
 	if is_broken:
 		return false
 	var peer_id: int = int(player.get("peer_id")) if (player != null and "peer_id" in player) else 1
-	var ok: bool = try_cut_glass(peer_id)
-	if not ok and player != null and player.has_method("notify_message"):
-		player.call("notify_message", "Cần Dao cắt kính để mở êm (hoặc đấm/đập vỡ kính rồi ngồi [Ctrl] chui qua!)")
-	return ok
+	if not ModelLoaderHelper.has_glass_cutter(self, peer_id):
+		if player != null and player.has_method("notify_message"):
+			player.call("notify_message", "Cần Dao cắt kính để mở êm (hoặc đấm/đập vỡ kính rồi ngồi [Ctrl] chui qua!)")
+		return false
+
+	if _try_dispatch_live_glass_cut_minigame(player, peer_id):
+		return true
+
+	return try_cut_glass(peer_id)
+
+
+func _try_dispatch_live_glass_cut_minigame(player: Node, peer_id: int) -> bool:
+	if player == null or not ("_is_live_input_interaction" in player) or not bool(player.get("_is_live_input_interaction")):
+		return false
+	if not is_inside_tree() or get_tree() == null:
+		return false
+	var mg: Node = get_tree().get_first_node_in_group("minigame_overlay_host")
+	if mg == null:
+		return false
+
+	var weak_self: WeakRef = weakref(self)
+	var on_done := func() -> void:
+		var g_obj: Object = weak_self.get_ref()
+		if g_obj is Node and is_instance_valid(g_obj) and g_obj.has_method("complete_glass_cut_from_minigame"):
+			g_obj.call("complete_glass_cut_from_minigame", peer_id)
+
+	for fn_name: String in ["open_glass_cut_minigame", "open_glass_cut", "start_glass_cut_minigame"]:
+		if mg.has_method(fn_name):
+			var args_meta: Array = _get_method_args_meta(mg, fn_name)
+			if args_meta.size() >= 3:
+				mg.call(fn_name, self, peer_id, on_done)
+			elif args_meta.size() == 2:
+				var arg1: Dictionary = args_meta[1] as Dictionary
+				if int(arg1.get("type", 0)) == TYPE_INT or String(arg1.get("name", "")).contains("peer"):
+					mg.call(fn_name, self, peer_id)
+				else:
+					mg.call(fn_name, self, player)
+			elif args_meta.size() == 1:
+				mg.call(fn_name, self)
+			else:
+				mg.call(fn_name)
+			return true
+	return false
+
+
+func complete_glass_cut_from_minigame(peer_id: int = 1) -> bool:
+	return try_cut_glass(peer_id)
+
+
+func _get_method_args_meta(obj: Object, method_name: String) -> Array:
+	for md: Dictionary in obj.get_method_list():
+		if String(md.get("name", "")) == method_name:
+			return md.get("args", []) as Array
+	return []
 
 
 func cut_silently(peer_id: int = 1) -> bool:

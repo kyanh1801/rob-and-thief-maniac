@@ -649,6 +649,23 @@ func _register_items() -> void:
 		"drop_noise_radius": 3.2,
 		"model_path": "res://assets/models/tools/blowtorch.glb",
 	})
+	_add_item({
+		"id": "decoy_lure",
+		"display_name_vi": "Đồng Hồ Dụ Cảnh Sát",
+		"description_vi": "Ném ra hẹn giờ 2 giây rồi reo chuông lớn kéo Bảo vệ và Cảnh sát rời vị trí.",
+		"category": "gear",
+		"weight_class": ItemDef.WeightClass.LIGHT_SLOT,
+		"base_value": 0,
+		"shop_price": 45,
+		"can_buy_in_shop": true,
+		"shop_stack_amount": 1,
+		"is_stolen_loot": false,
+		"is_heavy_two_hand": false,
+		"occupies_hotbar": true,
+		"mass_kg": 0.7,
+		"drop_noise_radius": 2.2,
+		"model_path": "res://assets/models/tools/decoy_alarm_clock.glb",
+	})
 
 	# 5. Stolen Light Loot (is_stolen_loot = true)
 	_add_item({
@@ -689,6 +706,19 @@ func _register_items() -> void:
 		"mass_kg": 0.35,
 		"drop_noise_radius": 1.6,
 		"model_path": "res://assets/models/loot/cash_bundle.glb",
+	})
+	_add_item({
+		"id": "arcade_voucher",
+		"display_name_vi": "Vé Thùng Máy Arcade",
+		"description_vi": "Phiếu thưởng hiếm dùng quay Perk đặc quyền miễn phí tại máy Arcade Căn cứ.",
+		"category": "loot_light",
+		"weight_class": ItemDef.WeightClass.LIGHT_SLOT,
+		"base_value": 50,
+		"is_stolen_loot": true,
+		"occupies_hotbar": true,
+		"mass_kg": 0.15,
+		"drop_noise_radius": 1.2,
+		"model_path": "res://assets/models/loot/bank_card.glb",
 	})
 	_add_item({
 		"id": "debit_card",

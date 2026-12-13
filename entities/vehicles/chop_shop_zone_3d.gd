@@ -46,17 +46,34 @@ func try_sell_car(car: StealableCar3D) -> int:
 	if require_hotwired_or_driver and not car.is_hotwired and car.driver == null:
 		return 0
 
+	var trunk_val: int = car.get_trunk_loot_total_value() if car.has_method("get_trunk_loot_total_value") else 0
+	var trunk_cnt: int = car.get_trunk_loot_count() if car.has_method("get_trunk_loot_count") else 0
+	var value: int = maxi(0, car.car_value) + maxi(0, trunk_val)
+
 	var driver_peer_id: int = car.driver_peer_id if car.driver_peer_id > 0 else 1
 	if car.driver != null and is_instance_valid(car.driver):
 		if "peer_id" in car.driver:
 			driver_peer_id = int(car.driver.get("peer_id"))
 		if car.driver.has_method("notify_message"):
-			car.driver.call("notify_message", "Đã bán xe ăn trộm: +%d$ Quota!" % car.car_value)
+			if trunk_cnt > 0:
+				car.driver.call("notify_message", "Đã bán xe + %d món trong cốp: +$%d Quota!" % [trunk_cnt, value])
+			else:
+				car.driver.call("notify_message", "Đã bán xe ăn trộm: +%d$ Quota!" % value)
 		car.exit_car()
 
-	var value: int = maxi(0, car.car_value)
 	var cid: String = car.car_id
 	car.is_sold = true
+	if trunk_cnt > 0:
+		ModelLoaderHelper.record_heist_stat(self, "items_stolen_count", float(trunk_cnt))
+		ModelLoaderHelper.record_heist_stat(self, "loot_sold_or_secured_value", float(trunk_val))
+		if "trunk_loot_manifest" in car:
+			var raw_manifest: Variant = car.get("trunk_loot_manifest")
+			if raw_manifest is Array:
+				for entry_var: Variant in (raw_manifest as Array):
+					if entry_var is Dictionary:
+						ModelLoaderHelper.record_item_condition_sample(
+							self, float((entry_var as Dictionary).get("condition_pct", 100.0))
+						)
 	ModelLoaderHelper.play_sfx_3d(self, "cash_lever", global_position, 0.5, 0.04, true)
 	if value > 0:
 		ModelLoaderHelper.process_loot_sale(self, value)

@@ -25,6 +25,10 @@ signal swat_dispatched()
 signal map_unlock_contributed(map_id: String, current_pooled: int, unlock_cost: int)
 signal map_unlocked(map_id: String)
 signal clue_collected(clue_id: String, total_clues: int)
+signal hideout_furniture_upgraded(upgrade_id: String, new_level: int, peer_id: int)
+signal daily_perk_changed(perk_id: String, used_voucher: bool, peer_id: int)
+signal insider_intel_changed(is_active: bool)
+signal police_bribe_shield_triggered()
 
 enum GameMode {
 	NORMAL = 0,
@@ -36,6 +40,15 @@ const BASE_CYCLE_QUOTAS: Array[int] = [650, 1050, 1550, 2200, 3000]
 const COOP_EXTRA_PLAYER_QUOTA_BONUS: float = 0.25
 const NIGHT_DURATION_REAL_SECONDS: float = 660.0
 const MAX_WANTED_STARS: int = 3
+const HIDEOUT_BED_COSTS: Array[int] = [180, 320]
+const HIDEOUT_CONDITIONING_COSTS: Array[int] = [190, 340]
+const VOUCHER_ARCADE_SPIN_COST: int = 120
+const INSIDER_INTEL_COST: int = 80
+const DAILY_PERK_IDS: Array[String] = [
+	"police_bribe_shield",
+	"ghost_soles",
+	"golden_fence",
+]
 
 var game_mode: int = GameMode.NORMAL
 var current_cycle_index: int = 0
@@ -65,13 +78,21 @@ var current_night_stats: Dictionary = {}
 var last_night_summary: Dictionary = {}
 var has_pending_night_summary: bool = false
 
+var hideout_bed_lv: int = 0
+var hideout_conditioning_lv: int = 0
+var active_daily_perk: String = ""
+var police_bribe_shield_used: bool = false
+var has_insider_intel: bool = false
+
 var _cycle_start_snapshot: Dictionary = {}
 var _clock_broadcast_accum: float = 0.0
 var _evasion_broadcast_accum: float = 0.0
 var _applying_stealth_bonus_sale: bool = false
+var _arcade_rng: RandomNumberGenerator = RandomNumberGenerator.new()
 
 
 func _init() -> void:
+	_arcade_rng.randomize()
 	_reset_unlocked_maps_default()
 	current_night_stats = _make_fresh_night_stats("suburb_01")
 	base_quota_target = get_base_quota_for_cycle(0)
@@ -146,6 +167,11 @@ func start_new_campaign(
 	current_night_stats = _make_fresh_night_stats("suburb_01")
 	last_night_summary = {}
 	has_pending_night_summary = false
+	hideout_bed_lv = 0
+	hideout_conditioning_lv = 0
+	active_daily_perk = ""
+	police_bribe_shield_used = false
+	has_insider_intel = false
 
 	if PlayerProfileStore != null:
 		PlayerProfileStore.reset_all_profiles()
@@ -289,6 +315,8 @@ func save_cycle_start_snapshot() -> void:
 		"map_unlock_contributions": map_unlock_contributions.duplicate(true),
 		"collected_clues": collected_clues.duplicate(true),
 		"van_cargo_manifest": van_cargo_manifest.duplicate(true),
+		"hideout_bed_lv": hideout_bed_lv,
+		"hideout_conditioning_lv": hideout_conditioning_lv,
 		"profiles_snapshot": profiles_snap,
 	}
 
@@ -319,6 +347,11 @@ func rewind_to_cycle_start_snapshot() -> void:
 		_cycle_start_snapshot.get("map_unlock_contributions", {}) as Dictionary
 	).duplicate(true)
 	collected_clues = (_cycle_start_snapshot.get("collected_clues", {}) as Dictionary).duplicate(true)
+	hideout_bed_lv = clampi(int(_cycle_start_snapshot.get("hideout_bed_lv", 0)), 0, 2)
+	hideout_conditioning_lv = clampi(int(_cycle_start_snapshot.get("hideout_conditioning_lv", 0)), 0, 2)
+	active_daily_perk = ""
+	police_bribe_shield_used = false
+	has_insider_intel = false
 
 	var saved_van: Array = _cycle_start_snapshot.get("van_cargo_manifest", []) as Array
 	var typed_van: Array[Dictionary] = []
@@ -358,6 +391,11 @@ func perform_hardcore_full_wipe() -> void:
 	current_night_stats = _make_fresh_night_stats("suburb_01")
 	last_night_summary = {}
 	has_pending_night_summary = false
+	hideout_bed_lv = 0
+	hideout_conditioning_lv = 0
+	active_daily_perk = ""
+	police_bribe_shield_used = false
+	has_insider_intel = false
 
 	if PlayerProfileStore != null:
 		PlayerProfileStore.reset_all_profiles()
@@ -525,6 +563,17 @@ func _finish_heist_and_return_to_hideout(reason: String, was_team_wipe: bool) ->
 		get_tree().call_group("evidence_table", "on_night_ended", reason)
 
 	_finalize_night_summary(completed_map_id, reason, was_team_wipe)
+
+	var had_perk: bool = not active_daily_perk.is_empty()
+	var had_intel: bool = has_insider_intel
+	active_daily_perk = ""
+	police_bribe_shield_used = false
+	has_insider_intel = false
+	if had_perk:
+		daily_perk_changed.emit("", false, 1)
+	if had_intel:
+		insider_intel_changed.emit(false)
+
 	night_ended.emit(reason, was_team_wipe)
 	complete_day_and_evaluate_quota()
 	last_night_summary["quota_progress"] = current_quota_progress
@@ -794,6 +843,9 @@ func _finalize_night_summary(completed_map_id: String, reason: String, was_team_
 			stealth_bonus = 80
 		elif rating == "A":
 			stealth_bonus = 40
+		if active_daily_perk == "golden_fence":
+			stealth_bonus += 90
+	summary["daily_perk_used"] = active_daily_perk
 	if stealth_bonus > 0:
 		_applying_stealth_bonus_sale = true
 		process_loot_sale(stealth_bonus)
@@ -1082,6 +1134,16 @@ func add_wanted_stars(delta_stars: int, min_floor: int = 0) -> int:
 			_rpc_request_add_wanted_stars.rpc_id(1, delta_stars, min_floor)
 		return clampi(maxi(wanted_stars + delta_stars, min_floor), 0, MAX_WANTED_STARS)
 	var target: int = clampi(maxi(wanted_stars + delta_stars, min_floor), 0, MAX_WANTED_STARS)
+	if target > wanted_stars and active_daily_perk == "police_bribe_shield" and not police_bribe_shield_used:
+		police_bribe_shield_used = true
+		police_bribe_shield_triggered.emit()
+		var tree: SceneTree = _get_active_scene_tree()
+		if tree != null and tree.root != null:
+			var sfx_node: Node = tree.root.get_node_or_null("SfxManager")
+			if sfx_node != null and sfx_node.has_method("play_ui"):
+				sfx_node.call("play_ui", "arcade_jingle", -3.0)
+		_sync_state_if_host()
+		return wanted_stars
 	var prev_stars: int = wanted_stars
 	set_wanted_stars(target)
 	if wanted_stars > 0:
@@ -1224,6 +1286,323 @@ func _rpc_sync_wanted_evasion(
 	)
 
 
+# --- Hideout Furniture Upgrades, Arcade Voucher Daily Perks & Insider Intel ---
+
+func _normalize_furniture_id(upgrade_id: String) -> String:
+	var key: String = upgrade_id.strip_edges().to_lower()
+	if key in ["bed", "hideout_bed", "hideout_bed_lv", "bunk_bed"]:
+		return "bed"
+	if key in ["conditioning", "hideout_conditioning", "hideout_conditioning_lv", "ac_trainer", "trainer", "gym"]:
+		return "conditioning"
+	return ""
+
+
+func get_hideout_furniture_level(upgrade_id: String) -> int:
+	var norm: String = _normalize_furniture_id(upgrade_id)
+	if norm == "bed":
+		return clampi(hideout_bed_lv, 0, 2)
+	if norm == "conditioning":
+		return clampi(hideout_conditioning_lv, 0, 2)
+	return 0
+
+
+func set_hideout_furniture_level(upgrade_id: String, level: int) -> int:
+	var norm: String = _normalize_furniture_id(upgrade_id)
+	var clamped: int = clampi(level, 0, 2)
+	if norm == "bed":
+		hideout_bed_lv = clamped
+	elif norm == "conditioning":
+		hideout_conditioning_lv = clamped
+	else:
+		return 0
+	hideout_furniture_upgraded.emit(norm, clamped, 1)
+	_notify_all_profiles_for_furniture()
+	_sync_state_if_host()
+	return clamped
+
+
+func get_hideout_furniture_upgrade_cost(upgrade_id: String) -> int:
+	var norm: String = _normalize_furniture_id(upgrade_id)
+	var lv: int = get_hideout_furniture_level(norm)
+	if lv < 0 or lv >= 2:
+		return -1
+	if norm == "bed":
+		return HIDEOUT_BED_COSTS[lv]
+	if norm == "conditioning":
+		return HIDEOUT_CONDITIONING_COSTS[lv]
+	return -1
+
+
+func get_hideout_bonus_max_hp() -> float:
+	# Lv 0 -> +0.0 (exact 100.0 baseline!), Lv 1 -> +20.0, Lv 2 -> +40.0.
+	return 20.0 * float(clampi(hideout_bed_lv, 0, 2))
+
+
+func get_hideout_bonus_stamina() -> float:
+	# Lv 0 -> +0.0 (exact 100.0 baseline!), Lv 1 -> +25.0, Lv 2 -> +50.0.
+	return 25.0 * float(clampi(hideout_conditioning_lv, 0, 2))
+
+
+func get_hideout_bonus_move_speed_pct() -> float:
+	# Lv 0 -> +0%, Lv 1 -> +5%, Lv 2 -> +10%.
+	return 0.05 * float(clampi(hideout_conditioning_lv, 0, 2))
+
+
+func get_hideout_bonus_move_speed_multiplier() -> float:
+	return 1.0 + get_hideout_bonus_move_speed_pct()
+
+
+func _notify_all_profiles_for_furniture() -> void:
+	if PlayerProfileStore == null:
+		return
+	var peers: Array[int] = [1]
+	if NetworkManager != null:
+		peers = NetworkManager.get_connected_peers()
+	for pid: int in peers:
+		PlayerProfileStore.profile_updated.emit(pid)
+
+
+func upgrade_hideout_furniture(peer_id: int, upgrade_id: String) -> Dictionary:
+	var norm: String = _normalize_furniture_id(upgrade_id)
+	if norm.is_empty():
+		return {"success": false, "ok": false, "upgrade_id": upgrade_id, "reason": "invalid_upgrade_id"}
+	var cur_lv: int = get_hideout_furniture_level(norm)
+	if cur_lv >= 2:
+		return {
+			"success": false,
+			"ok": false,
+			"upgrade_id": norm,
+			"level": cur_lv,
+			"new_level": cur_lv,
+			"max_level": 2,
+			"cost_paid": 0,
+			"reason": "max_level_reached",
+		}
+	var cost: int = get_hideout_furniture_upgrade_cost(norm)
+	if cost < 0:
+		return {"success": false, "ok": false, "upgrade_id": norm, "reason": "invalid_cost"}
+
+	if NetworkManager != null and not NetworkManager.is_host():
+		if PlayerProfileStore != null and PlayerProfileStore.get_wallet_cash(peer_id) < cost:
+			return {"success": false, "ok": false, "upgrade_id": norm, "reason": "insufficient_funds"}
+		if is_inside_tree() and multiplayer != null and multiplayer.multiplayer_peer != null:
+			_rpc_request_upgrade_furniture.rpc_id(1, peer_id, norm)
+		return {
+			"success": true,
+			"ok": true,
+			"upgrade_id": norm,
+			"level": cur_lv + 1,
+			"new_level": cur_lv + 1,
+			"max_level": 2,
+			"cost_paid": cost,
+			"reason": "",
+		}
+
+	if PlayerProfileStore != null and not PlayerProfileStore.spend_wallet_cash(peer_id, cost):
+		return {"success": false, "ok": false, "upgrade_id": norm, "reason": "insufficient_funds"}
+
+	var next_lv: int = clampi(cur_lv + 1, 0, 2)
+	if norm == "bed":
+		hideout_bed_lv = next_lv
+	else:
+		hideout_conditioning_lv = next_lv
+
+	var tree: SceneTree = _get_active_scene_tree()
+	if tree != null and tree.root != null:
+		var sfx_node: Node = tree.root.get_node_or_null("SfxManager")
+		if sfx_node != null and sfx_node.has_method("play_ui"):
+			sfx_node.call("play_ui", "wrench_repair", -2.5)
+
+	hideout_furniture_upgraded.emit(norm, next_lv, peer_id)
+	_notify_all_profiles_for_furniture()
+	_sync_state_if_host()
+	return {
+		"success": true,
+		"ok": true,
+		"upgrade_id": norm,
+		"level": next_lv,
+		"new_level": next_lv,
+		"max_level": 2,
+		"cost_paid": cost,
+		"bonus_max_hp": get_hideout_bonus_max_hp(),
+		"bonus_stamina": get_hideout_bonus_stamina(),
+		"bonus_move_speed_pct": get_hideout_bonus_move_speed_pct(),
+		"reason": "",
+	}
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _rpc_request_upgrade_furniture(peer_id: int, upgrade_id: String) -> void:
+	if NetworkManager == null or not NetworkManager.is_host():
+		return
+	var sender: int = multiplayer.get_remote_sender_id() if is_inside_tree() and multiplayer != null else 0
+	var actual_peer: int = sender if sender > 0 else peer_id
+	upgrade_hideout_furniture(actual_peer, upgrade_id)
+
+
+func get_active_daily_perk() -> String:
+	return active_daily_perk
+
+
+func set_active_daily_perk(perk_id: String) -> void:
+	if not perk_id.is_empty() and not DAILY_PERK_IDS.has(perk_id):
+		return
+	active_daily_perk = perk_id
+	police_bribe_shield_used = false
+	daily_perk_changed.emit(active_daily_perk, false, 1)
+	_sync_state_if_host()
+
+
+func get_daily_perk_display_name_vi(perk_id: String = "") -> String:
+	var pid: String = perk_id if not perk_id.is_empty() else active_daily_perk
+	if pid == "police_bribe_shield":
+		return "LÁ CHẮN HỐI LỘ"
+	if pid == "ghost_soles":
+		return "ĐẾ GIÀY BÓNG MA"
+	if pid == "golden_fence":
+		return "ĐẦU NẬU VÀNG"
+	return "CHƯA KÍCH HOẠT"
+
+
+func get_daily_perk_description_vi(perk_id: String = "") -> String:
+	var pid: String = perk_id if not perk_id.is_empty() else active_daily_perk
+	if pid == "police_bribe_shield":
+		return "Tự động chặn lần tăng Sao Truy Nã đầu tiên trong đêm."
+	if pid == "ghost_soles":
+		return "Giảm 50% bán kính tiếng bước chân đi bộ và chạy nước rút."
+	if pid == "golden_fence":
+		return "Tăng thêm +$90 tiền Thưởng Ẩn Thân khi rút lui thành công."
+	return "Quay máy Arcade bằng Vé hoặc $120 để nhận đặc quyền đêm nay."
+
+
+func get_footstep_noise_multiplier() -> float:
+	if active_daily_perk == "ghost_soles":
+		return 0.50
+	return 1.0
+
+
+func roll_voucher_arcade_perk(peer_id: int = 1, forced_perk_id: String = "") -> Dictionary:
+	if NetworkManager != null and not NetworkManager.is_host():
+		var client_has_voucher: bool = (
+			PlayerProfileStore != null and PlayerProfileStore.has_hotbar_item(peer_id, "arcade_voucher")
+		)
+		var client_can_pay: bool = (
+			PlayerProfileStore != null and PlayerProfileStore.get_wallet_cash(peer_id) >= VOUCHER_ARCADE_SPIN_COST
+		)
+		if not client_has_voucher and not client_can_pay:
+			return {"success": false, "ok": false, "perk_id": active_daily_perk, "reason": "insufficient_funds"}
+		if is_inside_tree() and multiplayer != null and multiplayer.multiplayer_peer != null:
+			_rpc_request_roll_arcade_perk.rpc_id(1, peer_id, forced_perk_id)
+		return {
+			"success": true,
+			"ok": true,
+			"perk_id": forced_perk_id if DAILY_PERK_IDS.has(forced_perk_id) else DAILY_PERK_IDS[0],
+			"used_voucher": client_has_voucher,
+			"cost_paid": 0 if client_has_voucher else VOUCHER_ARCADE_SPIN_COST,
+			"reason": "",
+		}
+
+	var used_voucher: bool = false
+	var cost_paid: int = 0
+	if PlayerProfileStore != null and PlayerProfileStore.has_hotbar_item(peer_id, "arcade_voucher"):
+		used_voucher = PlayerProfileStore.remove_hotbar_item(peer_id, "arcade_voucher")
+	if not used_voucher:
+		if PlayerProfileStore != null and not PlayerProfileStore.spend_wallet_cash(peer_id, VOUCHER_ARCADE_SPIN_COST):
+			return {
+				"success": false,
+				"ok": false,
+				"perk_id": active_daily_perk,
+				"used_voucher": false,
+				"cost_paid": 0,
+				"reason": "insufficient_funds",
+			}
+		cost_paid = VOUCHER_ARCADE_SPIN_COST
+
+	var chosen: String = ""
+	if not forced_perk_id.is_empty() and DAILY_PERK_IDS.has(forced_perk_id):
+		chosen = forced_perk_id
+	else:
+		var pool: Array[String] = []
+		for candidate: String in DAILY_PERK_IDS:
+			if candidate != active_daily_perk:
+				pool.append(candidate)
+		if pool.is_empty():
+			pool = DAILY_PERK_IDS.duplicate()
+		chosen = pool[_arcade_rng.randi_range(0, pool.size() - 1)]
+
+	active_daily_perk = chosen
+	police_bribe_shield_used = false
+
+	var tree: SceneTree = _get_active_scene_tree()
+	if tree != null and tree.root != null:
+		var sfx_node: Node = tree.root.get_node_or_null("SfxManager")
+		if sfx_node != null and sfx_node.has_method("play_ui"):
+			sfx_node.call("play_ui", "arcade_jingle", -2.0)
+
+	daily_perk_changed.emit(active_daily_perk, used_voucher, peer_id)
+	_sync_state_if_host()
+	return {
+		"success": true,
+		"ok": true,
+		"perk_id": active_daily_perk,
+		"display_name_vi": get_daily_perk_display_name_vi(active_daily_perk),
+		"description_vi": get_daily_perk_description_vi(active_daily_perk),
+		"used_voucher": used_voucher,
+		"cost_paid": cost_paid,
+		"reason": "",
+	}
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _rpc_request_roll_arcade_perk(peer_id: int, forced_perk_id: String) -> void:
+	if NetworkManager == null or not NetworkManager.is_host():
+		return
+	var sender: int = multiplayer.get_remote_sender_id() if is_inside_tree() and multiplayer != null else 0
+	var actual_peer: int = sender if sender > 0 else peer_id
+	roll_voucher_arcade_perk(actual_peer, forced_perk_id)
+
+
+func has_insider_tip() -> bool:
+	return has_insider_intel
+
+
+func set_insider_intel(active: bool) -> void:
+	has_insider_intel = active
+	insider_intel_changed.emit(has_insider_intel)
+	_sync_state_if_host()
+
+
+func purchase_insider_intel(peer_id: int = 1) -> bool:
+	if has_insider_intel:
+		return false
+	if NetworkManager != null and not NetworkManager.is_host():
+		if PlayerProfileStore != null and PlayerProfileStore.get_wallet_cash(peer_id) < INSIDER_INTEL_COST:
+			return false
+		if is_inside_tree() and multiplayer != null and multiplayer.multiplayer_peer != null:
+			_rpc_request_buy_insider_intel.rpc_id(1, peer_id)
+		return true
+	if PlayerProfileStore != null and not PlayerProfileStore.spend_wallet_cash(peer_id, INSIDER_INTEL_COST):
+		return false
+	has_insider_intel = true
+	var tree: SceneTree = _get_active_scene_tree()
+	if tree != null and tree.root != null:
+		var sfx_node: Node = tree.root.get_node_or_null("SfxManager")
+		if sfx_node != null and sfx_node.has_method("play_ui"):
+			sfx_node.call("play_ui", "ping_mark", -2.5)
+	insider_intel_changed.emit(true)
+	_sync_state_if_host()
+	return true
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _rpc_request_buy_insider_intel(peer_id: int) -> void:
+	if NetworkManager == null or not NetworkManager.is_host():
+		return
+	var sender: int = multiplayer.get_remote_sender_id() if is_inside_tree() and multiplayer != null else 0
+	var actual_peer: int = sender if sender > 0 else peer_id
+	purchase_insider_intel(actual_peer)
+
+
 # --- Multiplayer State Sync ---
 
 func _sync_state_if_host() -> void:
@@ -1249,6 +1628,11 @@ func _sync_state_if_host() -> void:
 			"map_unlock_contributions": map_unlock_contributions,
 			"collected_clues": collected_clues,
 			"van_cargo_manifest": van_cargo_manifest,
+			"hideout_bed_lv": hideout_bed_lv,
+			"hideout_conditioning_lv": hideout_conditioning_lv,
+			"active_daily_perk": active_daily_perk,
+			"police_bribe_shield_used": police_bribe_shield_used,
+			"has_insider_intel": has_insider_intel,
 		})
 
 
@@ -1278,6 +1662,26 @@ func _rpc_sync_session_state(state: Dictionary) -> void:
 			if entry is Dictionary:
 				synced_van.append((entry as Dictionary).duplicate(true))
 		van_cargo_manifest = synced_van
+
+	var prev_bed: int = hideout_bed_lv
+	var prev_cond: int = hideout_conditioning_lv
+	var prev_perk: String = active_daily_perk
+	var prev_intel: bool = has_insider_intel
+	hideout_bed_lv = clampi(int(state.get("hideout_bed_lv", hideout_bed_lv)), 0, 2)
+	hideout_conditioning_lv = clampi(int(state.get("hideout_conditioning_lv", hideout_conditioning_lv)), 0, 2)
+	active_daily_perk = String(state.get("active_daily_perk", active_daily_perk))
+	police_bribe_shield_used = bool(state.get("police_bribe_shield_used", police_bribe_shield_used))
+	has_insider_intel = bool(state.get("has_insider_intel", has_insider_intel))
+	if hideout_bed_lv != prev_bed:
+		hideout_furniture_upgraded.emit("bed", hideout_bed_lv, 1)
+		_notify_all_profiles_for_furniture()
+	if hideout_conditioning_lv != prev_cond:
+		hideout_furniture_upgraded.emit("conditioning", hideout_conditioning_lv, 1)
+		_notify_all_profiles_for_furniture()
+	if active_daily_perk != prev_perk:
+		daily_perk_changed.emit(active_daily_perk, false, 1)
+	if has_insider_intel != prev_intel:
+		insider_intel_changed.emit(has_insider_intel)
 
 	quota_updated.emit(current_quota_progress, current_quota_target)
 	day_changed.emit(current_day_in_cycle, current_cycle_index)

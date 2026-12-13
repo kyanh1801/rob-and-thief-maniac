@@ -49,6 +49,8 @@ signal handcuff_windup_started(officer: NPCBrain3D, player: Node3D)
 signal handcuff_windup_canceled(officer: NPCBrain3D)
 signal player_handcuffed(officer: NPCBrain3D, player: Node3D)
 signal open_door_investigated(npc: NPCBrain3D, door: Node3D)
+signal decoy_lure_investigated(npc: NPCBrain3D, lure_pos: Vector3)
+signal missing_vip_loot_noticed(npc: NPCBrain3D, item_id: String, pedestal_pos: Vector3)
 
 @export var role: NPCRole = NPCRole.CIVILIAN
 @export var npc_display_name_vi: String = "Dân Thường"
@@ -119,6 +121,15 @@ var last_known_threat_pos: Vector3 = Vector3.ZERO
 var has_threat_pos: bool = false
 var investigation_target: Vector3 = Vector3.ZERO
 var investigate_timer: float = 0.0
+var last_lure_investigated_pos: Vector3 = Vector3.INF
+var _active_decoy_lure: bool = false
+var _decoy_arrival_yaw: float = 0.0
+var _has_decoy_arrival_yaw: bool = false
+var _active_smoke_alarm_alert: bool = false
+var _active_missing_loot_check: bool = false
+var _memorized_vip_loot: Array[Dictionary] = []
+var _vip_loot_memorized_once: bool = false
+var last_missing_loot_spot: Vector3 = Vector3.INF
 var _investigating_open_door: Node3D = null
 var _last_ragdoll_impulse: Vector3 = Vector3.ZERO
 var _ragdoll_settle_tween: Tween = null
@@ -217,6 +228,8 @@ func _ready() -> void:
 	_update_equipment_visibility()
 	_client_prev_pos = _safe_world_pos()
 	sync_hitboxes_to_visuals()
+	if role in [NPCRole.CIVILIAN, NPCRole.GUARD]:
+		call_deferred("memorize_nearby_vip_loot")
 
 
 func _apply_role_defaults() -> void:
@@ -930,19 +943,45 @@ func is_noise_occluded_by_wall(noise_pos: Vector3) -> bool:
 	return absf(hit_normal.y) < 0.75
 
 
+func is_lured_by_decoy() -> bool:
+	return (not is_incapacitated()) and state == State.INVESTIGATING and _active_decoy_lure and investigate_timer > 0.0
+
+
+func _is_ghost_soles_perk_active() -> bool:
+	if not is_inside_tree() or get_tree() == null:
+		return false
+	var gs: Node = get_tree().root.get_node_or_null("GameSession")
+	if gs == null:
+		return false
+	if "active_daily_perk" in gs and String(gs.get("active_daily_perk")) == "ghost_soles":
+		return true
+	if gs.has_method("get_active_daily_perk") and String(gs.call("get_active_daily_perk")) == "ghost_soles":
+		return true
+	return false
+
+
 func compute_effective_noise_radius(noise_pos: Vector3, base_radius: float, source_type: String = "") -> float:
 	if base_radius <= 0.0:
 		last_noise_was_wall_occluded = false
 		last_effective_noise_radius = 0.0
 		return 0.0
 	var src_lower: String = source_type.to_lower()
-	# Fake camera alarms broadcast electronically on security feed, otherwise apply 0.45x wall occlusion
+	var adjusted_base: float = base_radius
+
+	# Ghost Soles daily perk: halve raw footstep noise radius (guarded against double-halving if already halved upstream)
+	if src_lower.contains("footstep") and _is_ghost_soles_perk_active():
+		if (src_lower.contains("sprint") and adjusted_base > 5.5) or (not src_lower.contains("sprint") and adjusted_base > 2.5):
+			adjusted_base *= 0.50
+
+	# Fake camera alarms broadcast electronically; indoor smoke_alarm sirens pierce interior partitions at 0.85x
 	var occluded: bool = false
 	if not src_lower.contains("fake_camera"):
 		occluded = is_noise_occluded_by_wall(noise_pos)
 	last_noise_was_wall_occluded = occluded
-	var wall_mult: float = WALL_SOUND_OCCLUSION_FACTOR if occluded else 1.0
-	last_effective_noise_radius = base_radius * wall_mult * hearing_sensitivity
+	var wall_mult: float = 1.0
+	if occluded:
+		wall_mult = 0.85 if src_lower.contains("smoke_alarm") else WALL_SOUND_OCCLUSION_FACTOR
+	last_effective_noise_radius = adjusted_base * wall_mult * hearing_sensitivity
 	return last_effective_noise_radius
 
 
@@ -960,22 +999,70 @@ func hear_noise(noise_pos: Vector3, radius: float, source_type: String = "", _pe
 	if dist > effective_radius or effective_radius < noise_wake_threshold:
 		return false
 
-	# Civilian asleep at 21:00 -> wakes up permanently for the night & continuously patrols rooms!
+	var is_decoy_lure: bool = src_lower == "audio_decoy_lure" or src_lower.contains("decoy_lure")
+	var is_smoke_alarm: bool = src_lower.contains("smoke_alarm")
+
+	# Civilian asleep at 21:00 -> wakes up permanently for the night!
 	if state == State.SLEEPING:
 		wake_up_permanently(noise_pos, source_type)
+		if is_decoy_lure:
+			_apply_decoy_lure_investigation(noise_pos)
+		elif is_smoke_alarm:
+			_apply_smoke_alarm_investigation(noise_pos)
 		return true
 
-	# Hacker Lv2 Fake Camera Alarm lures Guards & Police directly to the camera's coordinates!
+	# 1. Audio Decoy Lure Priority: lures awake Civilian/Guard/Police directly to ringing clock when not seeing a player!
+	if is_decoy_lure:
+		if state in [State.IDLE_PATROL, State.ALERT_PATROL, State.INVESTIGATING]:
+			if _find_nearest_visible_active_player(vision_range) == null:
+				_apply_decoy_lure_investigation(noise_pos)
+				return true
+		return false
+
+	# 2. SmokeDetector3D "smoke_alarm" siren: overrides decoys & rushes nearby Guards/Police/Civilians to the gassed room!
+	if is_smoke_alarm and state not in [State.CALLING_POLICE_5S, State.COMBAT_CHASE]:
+		_apply_smoke_alarm_investigation(noise_pos)
+		return true
+
+	# 3. Hacker Lv2 Fake Camera Alarm lures Guards & Police directly to the camera's coordinates!
 	var is_fake_camera_alarm: bool = src_lower.contains("fake") or src_lower.contains("camera")
 	if is_fake_camera_alarm and state != State.CALLING_POLICE_5S:
 		investigate_point(noise_pos, 9.0)
 		return true
+
+	# Keep NPC focused on an active ringing decoy unless a loud gunshot/explosion (>= 18m) overrides it
+	if is_lured_by_decoy() and radius < 18.0:
+		return false
 
 	if state in [State.IDLE_PATROL, State.ALERT_PATROL, State.INVESTIGATING]:
 		investigate_point(noise_pos, 5.5)
 		return true
 
 	return false
+
+
+func _apply_decoy_lure_investigation(lure_pos: Vector3) -> void:
+	_investigating_open_door = null
+	last_lure_investigated_pos = lure_pos
+	investigate_point(lure_pos, 7.0)
+	_active_decoy_lure = true
+	_has_decoy_arrival_yaw = false
+	_active_smoke_alarm_alert = false
+	suspicion_level = maxf(suspicion_level, 0.34)
+	_update_suspicion_billboard()
+	_face_world_point(lure_pos, 14.0, 0.22)
+	decoy_lure_investigated.emit(self, lure_pos)
+
+
+func _apply_smoke_alarm_investigation(alarm_pos: Vector3) -> void:
+	_investigating_open_door = null
+	last_known_threat_pos = alarm_pos
+	has_threat_pos = true
+	investigate_point(alarm_pos, 10.0)
+	_active_smoke_alarm_alert = true
+	suspicion_level = maxf(suspicion_level, 0.65)
+	_update_suspicion_billboard()
+	_face_world_point(alarm_pos, 12.0, 0.16)
 
 
 func wake_up_permanently(first_check_pos: Vector3 = Vector3.INF, source_type: String = "noise") -> void:
@@ -1007,6 +1094,10 @@ func investigate_point(target_pos: Vector3, duration: float = 6.0) -> void:
 	if is_incapacitated() or state == State.CALLING_POLICE_5S:
 		return
 	has_woken_permanently = true
+	_active_decoy_lure = false
+	_has_decoy_arrival_yaw = false
+	_active_smoke_alarm_alert = false
+	_active_missing_loot_check = false
 	var self_pos: Vector3 = _safe_world_pos()
 	investigation_target = Vector3(target_pos.x, self_pos.y, target_pos.z)
 	investigate_timer = maxf(duration, 1.5)
@@ -1307,12 +1398,29 @@ func _process_investigating(delta: float) -> void:
 				_set_state(State.ALERT_PATROL)
 				return
 
-	var dist: float = _move_toward_point(investigation_target, patrol_speed * 1.18, delta)
-	if dist <= 0.80:
+	var move_mult: float = 1.18
+	if _active_smoke_alarm_alert:
+		move_mult = 1.35
+	elif _active_decoy_lure:
+		move_mult = 1.24
+
+	var dist: float = _move_toward_point(investigation_target, patrol_speed * move_mult, delta)
+	if dist <= 0.85:
 		if visual_root != null:
-			visual_root.rotation.y += 2.2 * delta
+			if _active_decoy_lure:
+				# Keep back turned on the real entry point while inspecting the ringing decoy clock!
+				if not _has_decoy_arrival_yaw:
+					_decoy_arrival_yaw = visual_root.rotation.y
+					_has_decoy_arrival_yaw = true
+				visual_root.rotation.y = _decoy_arrival_yaw + sin(investigate_timer * 3.2) * deg_to_rad(15.0)
+			else:
+				visual_root.rotation.y += 2.2 * delta
 	if investigate_timer <= 0.0:
 		_investigating_open_door = null
+		_active_decoy_lure = false
+		_has_decoy_arrival_yaw = false
+		_active_smoke_alarm_alert = false
+		_active_missing_loot_check = false
 		_set_state(State.ALERT_PATROL)
 
 
@@ -1400,6 +1508,138 @@ func _can_see_door_node(door: Node3D) -> bool:
 	return hit.get("collider") == door
 
 
+func memorize_nearby_vip_loot(radius: float = 8.5) -> int:
+	_memorized_vip_loot.clear()
+	_vip_loot_memorized_once = true
+	if not is_inside_tree() or get_tree() == null:
+		return 0
+	if role not in [NPCRole.CIVILIAN, NPCRole.GUARD]:
+		return 0
+
+	var self_pos: Vector3 = _safe_world_pos()
+	var reg: Node = get_tree().root.get_node_or_null("GameRegistry")
+	var seen_nodes: Array[Node] = []
+
+	for g_name: String in ["world_item", "world_items", "loot", "stealable_loot"]:
+		for node: Node in get_tree().get_nodes_in_group(g_name):
+			if node == null or seen_nodes.has(node) or not (node is Node3D):
+				continue
+			seen_nodes.append(node)
+			var item_3d: Node3D = node as Node3D
+			if not item_3d.is_inside_tree() or not item_3d.visible:
+				continue
+			if "is_being_carried" in item_3d and bool(item_3d.get("is_being_carried")):
+				continue
+			if "is_sold_or_consumed" in item_3d and bool(item_3d.get("is_sold_or_consumed")):
+				continue
+
+			var item_id_str: String = String(item_3d.get("item_id")) if "item_id" in item_3d else ""
+			var is_stolen: bool = bool(item_3d.get("is_stolen_loot")) if "is_stolen_loot" in item_3d else false
+			var val: int = int(item_3d.get("base_value")) if "base_value" in item_3d else -1
+			if (val <= 0 or not ("is_stolen_loot" in item_3d)) and reg != null and not item_id_str.is_empty() and reg.has_method("get_item"):
+				var idef: Variant = reg.call("get_item", item_id_str)
+				if idef is Object and idef != null:
+					if val <= 0:
+						val = int((idef as Object).get("base_value"))
+					if not ("is_stolen_loot" in item_3d):
+						is_stolen = bool((idef as Object).get("is_stolen_loot"))
+
+			if not is_stolen or val < 160:
+				continue
+			if self_pos.distance_to(item_3d.global_position) > radius:
+				continue
+
+			_memorized_vip_loot.append({
+				"item_ref": item_3d,
+				"item_id": item_id_str,
+				"base_value": val,
+				"origin_pos": item_3d.global_position,
+				"checked": false,
+			})
+	return _memorized_vip_loot.size()
+
+
+func check_for_missing_vip_loot() -> bool:
+	if not is_inside_tree() or get_tree() == null:
+		return false
+	if is_incapacitated() or state == State.SLEEPING or is_lured_by_decoy():
+		return false
+	if role not in [NPCRole.CIVILIAN, NPCRole.GUARD]:
+		return false
+	if state not in [State.IDLE_PATROL, State.ALERT_PATROL]:
+		return false
+
+	if not _vip_loot_memorized_once:
+		memorize_nearby_vip_loot()
+	if _memorized_vip_loot.is_empty():
+		return false
+
+	var best_idx: int = -1
+	var best_dist: float = INF
+	var self_pos: Vector3 = _safe_world_pos()
+
+	for i: int in range(_memorized_vip_loot.size()):
+		var entry: Dictionary = _memorized_vip_loot[i]
+		if bool(entry.get("checked", false)):
+			continue
+		var origin_pos: Vector3 = entry.get("origin_pos", Vector3.ZERO) as Vector3
+		var iref: Variant = entry.get("item_ref", null)
+		var still_present: bool = false
+		if iref != null and is_instance_valid(iref) and (iref is Node3D):
+			var i3d: Node3D = iref as Node3D
+			var carried: bool = bool(i3d.get("is_being_carried")) if "is_being_carried" in i3d else false
+			var consumed: bool = bool(i3d.get("is_sold_or_consumed")) if "is_sold_or_consumed" in i3d else false
+			if i3d.is_inside_tree() and i3d.visible and (not carried) and (not consumed) and i3d.global_position.distance_to(origin_pos) <= 1.35:
+				still_present = true
+		if still_present:
+			continue
+
+		var d: float = self_pos.distance_to(origin_pos)
+		if d > 7.0:
+			continue
+		if not _can_see_pedestal_spot(origin_pos, 7.0):
+			continue
+		if d < best_dist:
+			best_dist = d
+			best_idx = i
+
+	if best_idx < 0:
+		return false
+
+	var chosen: Dictionary = _memorized_vip_loot[best_idx]
+	chosen["checked"] = true
+	_memorized_vip_loot[best_idx] = chosen
+
+	var missing_pos: Vector3 = chosen.get("origin_pos", Vector3.ZERO) as Vector3
+	var missing_id: String = String(chosen.get("item_id", ""))
+	last_missing_loot_spot = missing_pos
+	investigate_point(missing_pos, 6.5)
+	_active_missing_loot_check = true
+	suspicion_level = maxf(suspicion_level, 0.45)
+	_update_suspicion_billboard()
+	missing_vip_loot_noticed.emit(self, missing_id, missing_pos)
+	return true
+
+
+func _can_see_pedestal_spot(spot_pos: Vector3, max_dist: float = 7.0) -> bool:
+	var eye_pos: Vector3 = _safe_world_pos() + Vector3(0.0, 1.55, 0.0)
+	var target_pt: Vector3 = spot_pos + Vector3(0.0, 0.32, 0.0)
+	var to_spot: Vector3 = target_pt - eye_pos
+	var dist: float = to_spot.length()
+	if dist > max_dist:
+		return false
+	if dist >= 0.95 and visual_root != null:
+		var fwd_basis: Basis = visual_root.global_transform.basis if visual_root.is_inside_tree() else (transform.basis * visual_root.transform.basis)
+		var forward: Vector3 = -fwd_basis.z
+		var flat_to: Vector3 = Vector3(to_spot.x, 0.0, to_spot.z)
+		var flat_fwd: Vector3 = Vector3(forward.x, 0.0, forward.z)
+		if flat_to.length_squared() > 0.0004 and flat_fwd.length_squared() > 0.0004:
+			var cos_half_fov: float = cos(deg_to_rad(vision_fov_deg * 0.5))
+			if flat_fwd.normalized().dot(flat_to.normalized()) < cos_half_fov:
+				return false
+	return _ray_unobstructed_by_wall(eye_pos, target_pt)
+
+
 ## Vision Scans, Fair Night Flashlight Cones, Public Sidewalk Innocence & Gradual "?" Suspicion Meter
 
 func get_suspicion_ratio() -> float:
@@ -1443,6 +1683,8 @@ func _process_vision_checks(delta: float) -> void:
 					return
 		if role in [NPCRole.CIVILIAN, NPCRole.GUARD] and state in [State.IDLE_PATROL, State.ALERT_PATROL]:
 			check_for_open_doors()
+		if role in [NPCRole.CIVILIAN, NPCRole.GUARD] and state in [State.IDLE_PATROL, State.ALERT_PATROL]:
+			check_for_missing_vip_loot()
 
 	# During active COMBAT_CHASE, _process_combat_chase manages target tracking & 6.5s give-up
 	if state == State.COMBAT_CHASE:
@@ -1466,6 +1708,12 @@ func _process_vision_checks(delta: float) -> void:
 	if best_player == null:
 		if state == State.INVESTIGATING and _investigating_open_door != null and is_instance_valid(_investigating_open_door):
 			suspicion_level = maxf(suspicion_level, 0.35)
+		elif state == State.INVESTIGATING and _active_missing_loot_check:
+			suspicion_level = maxf(suspicion_level, 0.35)
+		elif state == State.INVESTIGATING and _active_smoke_alarm_alert:
+			suspicion_level = maxf(suspicion_level, 0.50)
+		elif state == State.INVESTIGATING and _active_decoy_lure:
+			suspicion_level = maxf(suspicion_level, 0.28)
 		else:
 			suspicion_level = move_toward(suspicion_level, 0.0, 0.70 * dt)
 		_update_suspicion_billboard()
@@ -1542,6 +1790,10 @@ func spot_player(player: Node3D) -> void:
 
 	var prev_state: State = state
 	_investigating_open_door = null
+	_active_decoy_lure = false
+	_has_decoy_arrival_yaw = false
+	_active_smoke_alarm_alert = false
+	_active_missing_loot_check = false
 	suspicion_level = 1.0
 	lost_los_timer = 0.0
 	current_target_player = player
@@ -2922,6 +3174,10 @@ func _set_state(new_state: State) -> void:
 	if is_incapacitated() or new_state in [State.KNOCKED_OUT, State.ZIP_TIED, State.ELIMINATED]:
 		suspicion_level = 0.0
 		lost_los_timer = 0.0
+		_active_decoy_lure = false
+		_has_decoy_arrival_yaw = false
+		_active_smoke_alarm_alert = false
+		_active_missing_loot_check = false
 	if state == new_state:
 		_update_sleep_visuals()
 		_update_suspicion_billboard()

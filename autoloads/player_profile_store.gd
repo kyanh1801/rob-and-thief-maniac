@@ -684,6 +684,42 @@ func is_light_carryable_loot(item_id: String) -> bool:
 	return GameRegistry.is_light_carryable_loot(item_id)
 
 
+func upgrade_hideout_furniture(peer_id: int, upgrade_id: String) -> Dictionary:
+	var tree: SceneTree = get_tree() if is_inside_tree() else (Engine.get_main_loop() as SceneTree)
+	if tree != null and tree.root != null:
+		var gs: Node = tree.root.get_node_or_null("GameSession")
+		if gs != null and gs.has_method("upgrade_hideout_furniture"):
+			return gs.call("upgrade_hideout_furniture", peer_id, upgrade_id) as Dictionary
+	return {"success": false, "ok": false, "reason": "no_session"}
+
+
+func get_hideout_bonus_max_hp() -> float:
+	var tree: SceneTree = get_tree() if is_inside_tree() else (Engine.get_main_loop() as SceneTree)
+	if tree != null and tree.root != null:
+		var gs: Node = tree.root.get_node_or_null("GameSession")
+		if gs != null and gs.has_method("get_hideout_bonus_max_hp"):
+			return float(gs.call("get_hideout_bonus_max_hp"))
+	return 0.0
+
+
+func get_hideout_bonus_stamina() -> float:
+	var tree: SceneTree = get_tree() if is_inside_tree() else (Engine.get_main_loop() as SceneTree)
+	if tree != null and tree.root != null:
+		var gs: Node = tree.root.get_node_or_null("GameSession")
+		if gs != null and gs.has_method("get_hideout_bonus_stamina"):
+			return float(gs.call("get_hideout_bonus_stamina"))
+	return 0.0
+
+
+func get_hideout_bonus_move_speed_multiplier() -> float:
+	var tree: SceneTree = get_tree() if is_inside_tree() else (Engine.get_main_loop() as SceneTree)
+	if tree != null and tree.root != null:
+		var gs: Node = tree.root.get_node_or_null("GameSession")
+		if gs != null and gs.has_method("get_hideout_bonus_move_speed_multiplier"):
+			return float(gs.call("get_hideout_bonus_move_speed_multiplier"))
+	return 1.0
+
+
 func try_pickup_item(peer_id: int, item_id: String) -> bool:
 	var def: ItemDef = GameRegistry.get_item(item_id)
 	if def == null:

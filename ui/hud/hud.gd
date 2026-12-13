@@ -36,6 +36,8 @@ const CHAT_IDLE_FADE_SECONDS: float = 6.0
 @onready var quota_label: Label = $RootControl/TopRightCard/VBox/QuotaLabel
 @onready var quota_bar: ProgressBar = $RootControl/TopRightCard/VBox/QuotaBar
 @onready var wallet_cut_label: Label = $RootControl/TopRightCard/VBox/WalletCutLabel
+@onready var daily_perk_chip: PanelContainer = $RootControl/TopRightCard/VBox/DailyPerkChip
+@onready var daily_perk_label: Label = $RootControl/TopRightCard/VBox/DailyPerkChip/DailyPerkLabel
 
 @onready var status_card: PanelContainer = $RootControl/BottomLeftCard
 @onready var stance_label: Label = $RootControl/BottomLeftCard/VBox/StanceLabel
@@ -103,6 +105,8 @@ func _ready() -> void:
 	suspicion_card.visible = false
 	gas_warn_card.visible = false
 	condition_label.visible = false
+	if daily_perk_chip != null:
+		daily_perk_chip.visible = false
 	toast_card.visible = false
 	mic_warn_card.visible = false
 	carry_obscure_rect.visible = false
@@ -131,6 +135,8 @@ func _apply_styles() -> void:
 	UIThemeBuilder.style_panel(suspicion_card, Color(0.06, 0.07, 0.11, 0.86), UIThemeBuilder.ACCENT_GOLD, 1, 6, 5)
 	UIThemeBuilder.style_panel(gas_warn_card, Color(0.04, 0.14, 0.19, 0.90), UIThemeBuilder.ACCENT_CYAN, 2, 6, 5)
 	UIThemeBuilder.style_panel(economy_card, sleek_bg, sleek_border, 1, 6, 7)
+	if daily_perk_chip != null:
+		UIThemeBuilder.style_panel(daily_perk_chip, Color(0.12, 0.16, 0.10, 0.92), UIThemeBuilder.ACCENT_GOLD, 1, 4, 4)
 	UIThemeBuilder.style_panel(status_card, sleek_bg, sleek_border, 1, 6, 7)
 	UIThemeBuilder.style_panel(hotbar_card, sleek_bg, sleek_border, 1, 6, 6)
 	UIThemeBuilder.style_panel(mic_warn_card, Color(0.24, 0.05, 0.06, 0.92), UIThemeBuilder.ACCENT_RED, 2, 5, 5)
@@ -501,6 +507,53 @@ func _update_clock_and_economy(peer_id: int) -> void:
 	var wallet: int = AutoloadBridge.get_wallet_cash(get_tree(), peer_id)
 	var cut_pct: int = AutoloadBridge.get_cut_percent_display(get_tree(), peer_id)
 	wallet_cut_label.text = "Ví Riêng: $%d  |  Hoa Hồng: %d%%" % [wallet, cut_pct]
+	_update_daily_perk_chip(gs)
+
+
+func _update_daily_perk_chip(gs: Node) -> void:
+	if daily_perk_chip == null or daily_perk_label == null:
+		return
+	var perk_id: String = ""
+	var has_intel: bool = false
+	if gs != null:
+		if "active_daily_perk" in gs:
+			perk_id = str(gs.get("active_daily_perk")).strip_edges()
+		if "has_insider_intel" in gs:
+			has_intel = bool(gs.get("has_insider_intel"))
+
+	var parts: Array[String] = []
+	var accent_col: Color = UIThemeBuilder.ACCENT_GOLD
+	match perk_id:
+		"police_bribe_shield":
+			parts.append("ĐẶC QUYỀN: BÙA HỐI LỘ (-1★)" if has_intel else "ĐẶC QUYỀN: BÙA HỐI LỘ (Chặn 1 Sao)")
+			accent_col = UIThemeBuilder.ACCENT_GOLD
+		"ghost_soles":
+			parts.append("ĐẶC QUYỀN: GIÀY MA (-50% Ồn)" if has_intel else "ĐẶC QUYỀN: GIÀY MA (-50% Tiếng Chân)")
+			accent_col = UIThemeBuilder.ACCENT_CYAN
+		"golden_fence":
+			parts.append("ĐẶC QUYỀN: ĐẦU NẬU (+$90)" if has_intel else "ĐẶC QUYỀN: ĐẦU NẬU VÀNG (+$90 Thưởng)")
+			accent_col = UIThemeBuilder.ACCENT_GREEN
+		_:
+			if not perk_id.is_empty():
+				parts.append("ĐẶC QUYỀN: %s" % perk_id.to_upper())
+
+	if has_intel:
+		parts.append("MẬT BÁO 25S" if not parts.is_empty() else "MẬT BÁO NỘI GIÁN: SOI KÉT 25S")
+		if perk_id.is_empty():
+			accent_col = UIThemeBuilder.ACCENT_CYAN
+
+	if parts.is_empty():
+		daily_perk_chip.visible = false
+		daily_perk_label.text = ""
+	else:
+		daily_perk_chip.visible = true
+		daily_perk_label.text = " | ".join(parts)
+		daily_perk_label.add_theme_color_override("font_color", accent_col)
+		UIThemeBuilder.style_panel(daily_perk_chip, Color(0.08, 0.13, 0.16, 0.92), accent_col, 1, 4, 4)
+
+
+func get_active_perk_display_text() -> String:
+	return daily_perk_label.text if (daily_perk_chip != null and daily_perk_chip.visible and daily_perk_label != null) else ""
 
 
 func _is_player_hidden_in_spot(local_player: Node) -> bool:
@@ -979,6 +1032,8 @@ func _resolve_item_short_name(entry: Variant) -> String:
 		"black_card": "Thẻ Đen",
 		"cash_bundle": "Cọc Tiền",
 		"crypto_wallet": "Ví Crypto",
+		"decoy_lure": "Đồng Hồ Dụ",
+		"arcade_voucher": "Vé Arcade",
 		"secret_dossier_1": "Hồ Sơ #1",
 		"secret_dossier_2": "Hồ Sơ #2",
 		"secret_dossier_3": "Hồ Sơ #3",

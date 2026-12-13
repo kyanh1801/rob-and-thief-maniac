@@ -3105,6 +3105,234 @@ def gen_loot_cash_bundle(out_path: Path) -> int:
 
 
 # =============================================================================
+# 6D. Studio Championship Round 1 Hideout Meta, Arcade, Furniture & Stealth Gadgets (6 Models)
+# =============================================================================
+
+def gen_prop_repair_workbench(out_path: Path) -> int:
+    """
+    props/repair_workbench.glb
+    Hideout loot restoration & soldering bench (base at Y=0, front -Z):
+    Nodes: BenchFrame, PegboardTools, SolderingLamp, ItemCradlePad.
+    """
+    scene = GLTFSceneBuilder("RepairWorkbench")
+    frame = MeshBuilder("BenchFrameMesh")
+    for lx in (-0.74, +0.74):
+        for lz in (-0.34, +0.34):
+            frame.add_box((0.065, 0.80, 0.065), "gunmetal", center=(lx, 0.40, lz))
+    frame.add_box((1.50, 0.035, 0.68), "safe_steel", center=(0.0, 0.22, 0.0))  # Lower shelf
+    frame.add_box((0.38, 0.16, 0.30), "cloth_crimson", center=(-0.44, 0.32, -0.04))  # Red toolbox under bench
+    frame.add_box((1.62, 0.06, 0.78), "wood_warm", center=(0.0, 0.81, 0.0))
+    frame.add_box((1.64, 0.026, 0.80), "steel_bright", center=(0.0, 0.79, 0.0))
+    # Rear pegboard uprights (+Z back)
+    for lx in (-0.74, +0.74):
+        frame.add_box((0.055, 0.76, 0.055), "gunmetal", center=(lx, 1.20, +0.35))
+    b_idx = scene.add_node("BenchFrame", mesh=frame)
+
+    peg = MeshBuilder("PegboardToolsMesh")
+    peg.add_box((1.48, 0.68, 0.035), "cloth_dark", center=(0.0, 1.22, +0.35))
+    # Mounted wrench, copper soldering iron, multimeter & vice on pegboard
+    peg.add_box((0.04, 0.28, 0.02), "steel_bright", center=(-0.46, 1.26, +0.32))
+    peg.add_torus(0.035, 0.010, "steel_bright", center=(-0.46, 1.41, +0.32), major_segs=8, minor_segs=5,
+                  xform=mat4_trs(pos=(-0.46, 1.41, +0.32), rot_deg=(90.0, 0.0, 0.0)))
+    peg.add_cylinder(0.016, 0.012, 0.24, "copper_metallic", segments=8,
+                     xform=mat4_trs(pos=(-0.18, 1.14, +0.32), rot_deg=(0.0, 0.0, -18.0)))
+    peg.add_box((0.16, 0.22, 0.045), "ziptie_yellow", center=(+0.26, 1.24, +0.31))
+    peg.add_box((0.11, 0.07, 0.012), "emissive_green", center=(+0.26, 1.29, +0.285))
+    scene.add_node("PegboardTools", mesh=peg, parent=b_idx)
+
+    lamp = MeshBuilder("SolderingLampMesh")
+    arm1 = mat4_trs(pos=(+0.56, 0.84, +0.20), rot_deg=(-24.0, 0.0, 18.0))
+    lamp.add_cylinder(0.018, 0.015, 0.36, "steel_bright", segments=8, base_center=(0.0, 0.0, 0.0), xform=arm1)
+    head_xf = mat4_trs(pos=(+0.44, 1.16, +0.02), rot_deg=(28.0, 0.0, 0.0))
+    lamp.add_cylinder(0.11, 0.08, 0.045, "gunmetal", segments=12, base_center=(0.0, 0.0, 0.0), xform=head_xf)
+    lamp.add_torus(0.085, 0.016, "emissive_headlight", center=(0.0, -0.005, 0.0), major_segs=12, minor_segs=6, xform=head_xf)
+    scene.add_node("SolderingLamp", mesh=lamp, parent=b_idx)
+
+    pad = MeshBuilder("ItemCradlePadMesh")
+    pad.add_tapered_box((0.86, 0.50), (0.82, 0.46), 0.024, "cloth_civ_teal", base_center=(0.0, 0.0, 0.0))
+    pad.add_box((0.74, 0.010, 0.032), "emissive_amber", center=(0.0, 0.022, -0.19))
+    for cx in (-0.38, +0.38):
+        for cz in (-0.20, +0.20):
+            pad.add_box((0.055, 0.038, 0.055), "gold_shiny", center=(cx, 0.019, cz))
+    scene.add_node("ItemCradlePad", mesh=pad, parent=b_idx, translation=(0.0, 0.84, -0.05))
+    return scene.save(out_path)
+
+
+def gen_prop_voucher_arcade(out_path: Path) -> int:
+    """
+    props/voucher_arcade.glb
+    Retro Hideout Voucher Arcade Cabinet (base at Y=0, front -Z):
+    Nodes: ArcadeCabinet, CRTGlass, ControlDeck.
+    """
+    scene = GLTFSceneBuilder("VoucherArcade")
+    cab = MeshBuilder("ArcadeCabinetMesh")
+    # Lower cabinet pedestal + sculpted angled upper CRT hood + overhanging marquee header
+    cab.add_box((0.82, 0.92, 0.76), "van_navy", center=(0.0, 0.46, +0.02))
+    cab.add_tapered_box((0.82, 0.58), (0.82, 0.50), 0.66, "van_navy", base_center=(0.0, 0.92, +0.10))
+    cab.add_tapered_box((0.84, 0.54), (0.84, 0.72), 0.26, "cloth_crimson", base_center=(0.0, 1.58, +0.02), top_offset=(0.0, -0.08))
+    # Side trim moldings + glowing top marquee sign + front coin/voucher dispenser door
+    for sx in (-1, +1):
+        cab.add_box((0.025, 1.78, 0.06), "gold_shiny", center=(0.415 * sx, 0.90, -0.26))
+    marquee_xf = mat4_trs(pos=(0.0, 1.70, -0.28), rot_deg=(-14.0, 0.0, 0.0))
+    cab.add_box((0.76, 0.19, 0.025), "emissive_amber", center=(0.0, 0.0, 0.0), xform=marquee_xf)
+    cab.add_box((0.46, 0.48, 0.03), "gunmetal", center=(0.0, 0.44, -0.365))
+    # Backlit voucher ticket slot + coin return
+    cab.add_box((0.16, 0.032, 0.020), "emissive_amber", center=(-0.10, 0.56, -0.382))
+    cab.add_box((0.08, 0.10, 0.020), "cloth_crimson", center=(+0.12, 0.54, -0.382))
+    a_idx = scene.add_node("ArcadeCabinet", mesh=cab)
+
+    crt = MeshBuilder("CRTGlassMesh")
+    crt_xf = mat4_trs(pos=(0.0, 1.26, -0.06), rot_deg=(24.0, 0.0, 0.0))
+    crt.add_box((0.68, 0.52, 0.04), "rubber_black", center=(0.0, 0.0, 0.0), xform=crt_xf)
+    crt.add_tapered_box((0.58, 0.42), (0.54, 0.38), 0.022, "emissive_cyan",
+                        base_center=(0.0, 0.0, 0.0),
+                        xform=mat4_mul(crt_xf, mat4_rot_x(math.radians(-90.0))))
+    scene.add_node("CRTGlass", mesh=crt, parent=a_idx)
+
+    ctrl = MeshBuilder("ControlDeckMesh")
+    deck_xf = mat4_trs(pos=(0.0, 0.94, -0.26), rot_deg=(12.0, 0.0, 0.0))
+    ctrl.add_box((0.78, 0.06, 0.32), "gunmetal", center=(0.0, 0.0, 0.0), xform=deck_xf)
+    # Classic ball-top arcade joystick + 4 glowing action buttons
+    ctrl.add_cylinder(0.010, 0.010, 0.075, "steel_bright", segments=8, base_center=(-0.20, 0.03, 0.0), xform=deck_xf)
+    ctrl.add_uv_sphere(0.028, "emissive_red", center=(-0.20, 0.11, 0.0), segments=8, rings_count=5, xform=deck_xf)
+    btn_specs = [
+        ((+0.06, 0.03, +0.03), "emissive_red"),
+        ((+0.14, 0.03, -0.01), "emissive_green"),
+        ((+0.22, 0.03, +0.03), "emissive_cyan"),
+        ((+0.14, 0.03, +0.07), "ziptie_yellow"),
+    ]
+    for bpos, bmat in btn_specs:
+        ctrl.add_cylinder(0.022, 0.020, 0.018, bmat, segments=10, base_center=bpos, xform=deck_xf)
+    scene.add_node("ControlDeck", mesh=ctrl, parent=a_idx)
+    return scene.save(out_path)
+
+
+def gen_prop_hideout_bunk_bed(out_path: Path) -> int:
+    """
+    props/hideout_bunk_bed.glb
+    Two-tier crew bunk bed for Hideout +Max HP upgrade (base at Y=0, 1.16m W x 1.84m H x 2.08m L):
+    Nodes: BedFrame, LowerMattress, UpperMattress.
+    """
+    scene = GLTFSceneBuilder("HideoutBunkBed")
+    frame = MeshBuilder("BedFrameMesh")
+    for lx in (-0.54, +0.54):
+        for lz in (-1.00, +1.00):
+            frame.add_cylinder(0.036, 0.036, 1.84, "gunmetal", segments=8, base_center=(lx, 0.0, lz))
+    for by in (0.34, 1.24):
+        frame.add_box((1.12, 0.08, 2.04), "safe_steel", center=(0.0, by, 0.0))
+    # Upper safety guardrails + 4-rung steel side ladder (+X) + under-bed gear chest
+    frame.add_box((0.04, 0.04, 1.96), "gunmetal", center=(-0.54, 1.56, 0.0))
+    frame.add_box((0.04, 0.04, 1.36), "gunmetal", center=(+0.54, 1.56, -0.30))
+    for lz in (+0.42, +0.86):
+        frame.add_cylinder(0.020, 0.020, 1.52, "steel_bright", segments=8, base_center=(+0.57, 0.08, lz))
+    for ry in (0.38, 0.68, 0.98, 1.28):
+        rung_xf = mat4_trs(pos=(+0.57, ry, +0.42), rot_deg=(90.0, 0.0, 0.0))
+        frame.add_cylinder(0.015, 0.015, 0.44, "steel_bright", segments=8, base_center=(0.0, 0.0, 0.0), xform=rung_xf)
+    frame.add_box((0.76, 0.24, 0.56), "kevlar_olive", center=(0.0, 0.12, -0.35))
+    f_idx = scene.add_node("BedFrame", mesh=frame)
+
+    for bname, base_y, blanket_mat in (
+        ("LowerMattress", 0.38, "cloth_crimson"),
+        ("UpperMattress", 1.28, "kevlar_olive"),
+    ):
+        matt = MeshBuilder(f"{bname}Mesh")
+        matt.add_tapered_box((1.02, 1.92), (0.98, 1.88), 0.14, "cloth_civ_cream", base_center=(0.0, base_y, 0.0))
+        matt.add_tapered_box((1.04, 1.28), (1.00, 1.24), 0.15, blanket_mat, base_center=(0.0, base_y + 0.01, +0.28))
+        matt.add_tapered_box((0.66, 0.34), (0.58, 0.26), 0.10, "paper_white", base_center=(0.0, base_y + 0.14, -0.70))
+        scene.add_node(bname, mesh=matt, parent=f_idx)
+    return scene.save(out_path)
+
+
+def gen_prop_hideout_ac_trainer(out_path: Path) -> int:
+    """
+    props/hideout_ac_trainer.glb
+    Hideout Conditioning Gym & Chilled-Air Rig (+Stamina / +MoveSpeed upgrade, base at Y=0):
+    Nodes: GymRackBody, CoolingUnit.
+    """
+    scene = GLTFSceneBuilder("HideoutACTrainer")
+    gym = MeshBuilder("GymRackBodyMesh")
+    # Power-rack steel uprights + pull-up bar + motorized sprint treadmill deck + kettlebells
+    for lx in (-0.68, +0.68):
+        gym.add_box((0.07, 1.90, 0.07), "gunmetal", center=(lx, 0.95, +0.32))
+        gym.add_box((0.07, 0.07, 0.82), "gunmetal", center=(lx, 0.035, -0.04))
+    gym.add_cylinder(0.022, 0.022, 1.36, "steel_bright", segments=8,
+                     xform=mat4_trs(pos=(-0.68, 1.84, +0.32), rot_deg=(0.0, 0.0, -90.0)))
+    # Sprint treadmill base & digital console (-Z front)
+    gym.add_tapered_box((0.78, 1.26), (0.74, 1.22), 0.12, "safe_steel", base_center=(-0.12, 0.04, -0.18))
+    gym.add_box((0.62, 0.02, 1.10), "rubber_black", center=(-0.12, 0.165, -0.18))
+    for sx in (-1, +1):
+        gym.add_cylinder(0.022, 0.022, 0.92, "gunmetal", segments=8, base_center=(-0.12 + 0.34 * sx, 0.14, -0.68))
+    cons_xf = mat4_trs(pos=(-0.12, 1.08, -0.68), rot_deg=(-26.0, 0.0, 0.0))
+    gym.add_box((0.72, 0.24, 0.06), "gunmetal", center=(0.0, 0.0, 0.0), xform=cons_xf)
+    gym.add_box((0.52, 0.13, 0.015), "emissive_green", center=(0.0, 0.02, +0.032), xform=cons_xf)
+    # Side weight plate tree (+X)
+    gym.add_cylinder(0.028, 0.028, 0.82, "gunmetal", segments=8, base_center=(+0.52, 0.07, -0.10))
+    for wy, wr in ((0.26, 0.16), (0.48, 0.13), (0.68, 0.10)):
+        gym.add_cylinder(wr, wr, 0.045, "cast_iron", segments=10, base_center=(+0.52, wy, -0.10))
+    g_idx = scene.add_node("GymRackBody", mesh=gym)
+
+    cool = MeshBuilder("CoolingUnitMesh")
+    cool.add_box((1.24, 0.34, 0.32), "appliance_white", center=(0.0, 1.56, +0.28))
+    cool.add_box((1.12, 0.08, 0.04), "gunmetal", center=(0.0, 1.45, +0.11))
+    cool.add_box((1.06, 0.032, 0.018), "emissive_cyan", center=(0.0, 1.66, +0.115))
+    cool.add_cylinder(0.020, 0.020, 0.95, "copper_metallic", segments=8, base_center=(+0.64, 0.50, +0.32))
+    scene.add_node("CoolingUnit", mesh=cool, parent=g_idx)
+    return scene.save(out_path)
+
+
+def gen_prop_smoke_detector(out_path: Path) -> int:
+    """
+    props/smoke_detector.glb
+    Ceiling-mounted villa smoke & sleep-gas detector:
+    Nodes: DetectorDisc, StatusLED.
+    """
+    scene = GLTFSceneBuilder("SmokeDetector")
+    disc = MeshBuilder("DetectorDiscMesh")
+    disc.add_cylinder(0.115, 0.125, 0.024, "gunmetal", segments=12, base_center=(0.0, -0.024, 0.0))
+    disc.add_cylinder(0.092, 0.115, 0.042, "appliance_white", segments=12, base_center=(0.0, -0.066, 0.0))
+    disc.add_torus(0.068, 0.007, "safe_steel", center=(0.0, -0.066, 0.0), major_segs=12, minor_segs=5)
+    d_idx = scene.add_node("DetectorDisc", mesh=disc)
+
+    led = MeshBuilder("StatusLEDMesh")
+    led.add_uv_sphere(0.015, "emissive_red", center=(0.042, -0.068, 0.0), segments=8, rings_count=5)
+    scene.add_node("StatusLED", mesh=led, parent=d_idx)
+    return scene.save(out_path)
+
+
+def gen_tool_decoy_alarm_clock(out_path: Path) -> int:
+    """
+    tools/decoy_alarm_clock.glb
+    Wind-up twin-bell brass & crimson decoy alarm clock (centered around origin):
+    Nodes: ClockBody, TwinBells.
+    """
+    scene = GLTFSceneBuilder("ToolDecoyAlarmClock")
+    body = MeshBuilder("ClockBodyMesh")
+    c_xf = mat4_rot_x(math.radians(90.0))
+    body.add_cylinder(0.072, 0.072, 0.046, "cloth_crimson", segments=14, base_center=(0.0, -0.023, 0.0), xform=c_xf)
+    body.add_torus(0.072, 0.008, "gold_shiny", center=(0.0, +0.023, 0.0), major_segs=14, minor_segs=6, xform=c_xf)
+    body.add_cylinder(0.062, 0.062, 0.006, "paper_white", segments=14, base_center=(0.0, -0.027, 0.0), xform=c_xf)
+    # Clock hands + electronic fuse LED + 2 brass feet
+    body.add_box((0.006, 0.042, 0.006), "rubber_black", center=(0.0, +0.016, -0.029))
+    body.add_box((0.032, 0.006, 0.006), "rubber_black", center=(+0.014, 0.0, -0.029))
+    body.add_box((0.036, 0.012, 0.006), "emissive_amber", center=(0.0, -0.026, -0.029))
+    for sx in (-1, +1):
+        leg_xf = mat4_trs(pos=(0.042 * sx, -0.068, 0.0), rot_deg=(0.0, 0.0, 24.0 * sx))
+        body.add_cylinder(0.007, 0.009, 0.026, "gold_shiny", segments=6, base_center=(0.0, -0.020, 0.0), xform=leg_xf)
+    c_idx = scene.add_node("ClockBody", mesh=body)
+
+    bells = MeshBuilder("TwinBellsMesh")
+    for sx in (-1, +1):
+        b_xf = mat4_trs(pos=(0.052 * sx, +0.068, 0.0), rot_deg=(0.0, 0.0, -34.0 * sx))
+        bells.add_cylinder(0.034, 0.016, 0.024, "gold_shiny", segments=10, base_center=(0.0, 0.0, 0.0), xform=b_xf)
+    bells.add_cylinder(0.006, 0.006, 0.034, "steel_bright", segments=6, base_center=(0.0, +0.070, 0.0))
+    bells.add_uv_sphere(0.012, "gold_shiny", center=(0.0, +0.106, 0.0), segments=8, rings_count=4)
+    bells.add_torus(0.034, 0.005, "steel_bright", center=(0.0, +0.095, 0.0), major_segs=10, minor_segs=5,
+                    xform=mat4_trs(pos=(0.0, +0.095, 0.0), rot_deg=(90.0, 0.0, 0.0)))
+    scene.add_node("TwinBells", mesh=bells, parent=c_idx)
+    return scene.save(out_path)
+
+
+# =============================================================================
 # 7. Asset Manifest (54 Models), Strict glTF 2.0 Binary Validator (--verify) & CLI
 # =============================================================================
 
@@ -3164,7 +3392,7 @@ ASSET_MANIFEST: List[Tuple[str, object, List[str]]] = [
     ("weapons/npc_taser.glb", gen_weapon_npc_taser, ["TaserBody", "TaserProngs"]),
     ("weapons/npc_flashlight.glb", gen_weapon_npc_flashlight, ["FlashlightBody", "FlashlightLens"]),
     ("weapons/npc_swat_rifle.glb", gen_weapon_npc_swat_rifle, ["SwatRifleBody", "SwatOptic"]),
-    # Tools (9)
+    # Tools (10)
     ("tools/lockpick.glb", gen_tool_lockpick, ["LockpickSet"]),
     ("tools/ziptie.glb", gen_tool_ziptie, ["ZiptieMesh"]),
     ("tools/glass_cutter.glb", gen_tool_glass_cutter, ["GlassCutterMesh"]),
@@ -3174,6 +3402,7 @@ ASSET_MANIFEST: List[Tuple[str, object, List[str]]] = [
     ("tools/ac_sleep_gas.glb", gen_tool_ac_sleep_gas, ["CanisterBody", "ValveGauge"]),
     ("tools/stethoscope.glb", gen_tool_stethoscope, ["Chestpiece", "TubingEarpieces"]),
     ("tools/blowtorch.glb", gen_tool_blowtorch, ["TorchTank", "BrassNozzle"]),
+    ("tools/decoy_alarm_clock.glb", gen_tool_decoy_alarm_clock, ["ClockBody", "TwinBells"]),
     # Loot (10)
     ("loot/gold_ring.glb", gen_loot_gold_ring, ["GoldBand", "DiamondGem"]),
     ("loot/gold_watch.glb", gen_loot_gold_watch, ["WatchStrap", "WatchCase"]),
@@ -3227,6 +3456,11 @@ ASSET_MANIFEST: List[Tuple[str, object, List[str]]] = [
     ("props/alarm_keypad.glb", gen_prop_alarm_keypad, ["KeypadCase"]),
     ("props/ac_outdoor_unit.glb", gen_prop_ac_outdoor_unit, ["ACBody", "FanBlades"]),
     ("props/grass_tuft.glb", gen_prop_grass_tuft, ["GrassTuft"]),
+    ("props/repair_workbench.glb", gen_prop_repair_workbench, ["BenchFrame", "PegboardTools", "SolderingLamp", "ItemCradlePad"]),
+    ("props/voucher_arcade.glb", gen_prop_voucher_arcade, ["ArcadeCabinet", "CRTGlass", "ControlDeck"]),
+    ("props/hideout_bunk_bed.glb", gen_prop_hideout_bunk_bed, ["BedFrame", "LowerMattress", "UpperMattress"]),
+    ("props/hideout_ac_trainer.glb", gen_prop_hideout_ac_trainer, ["GymRackBody", "CoolingUnit"]),
+    ("props/smoke_detector.glb", gen_prop_smoke_detector, ["DetectorDisc", "StatusLED"]),
 ]
 
 
