@@ -48,8 +48,46 @@ func _process(delta: float) -> void:
 		_update_pit_value_tag()
 
 
-func get_interaction_prompt(_player: Node = null) -> String:
+func get_interaction_prompt(player: Node = null) -> String:
+	if player != null and player.has_method("get_duffle_count") and int(player.call("get_duffle_count")) > 0:
+		return "[E] Gạt cần bán toàn bộ đồ ăn trộm (100%%)  |  [F] Xả Túi Duffle (%d món)" % int(player.call("get_duffle_count"))
 	return "[E] Gạt cần bán toàn bộ đồ ăn trộm (100% giá trị)"
+
+
+func use_utility(player: Node = null) -> bool:
+	if player != null and player.has_method("get_duffle_count") and int(player.call("get_duffle_count")) > 0:
+		if player.has_method("dump_duffle_items"):
+			var sp: Array = player.call("dump_duffle_items", self) as Array
+			_update_pit_value_tag()
+			return not sp.is_empty()
+	return false
+
+
+func spawn_items_into_pit(entries: Array, peer_id: int = 1) -> Array[WorldItem3D]:
+	var spawned: Array[WorldItem3D] = []
+	var item_ps: PackedScene = load("res://entities/items/world_item_3d.tscn") as PackedScene
+	if item_ps == null:
+		return spawned
+	var parent_target: Node = get_parent() if get_parent() != null else self
+	var base_pt: Vector3 = global_position + Vector3(0.0, 0.35, 0.0)
+	var idx: int = 0
+	for raw_e: Variant in entries:
+		if not (raw_e is Dictionary):
+			continue
+		var wi: WorldItem3D = item_ps.instantiate() as WorldItem3D
+		if wi == null:
+			continue
+		wi.name = "PitDuffleItem_%d_%d" % [peer_id, idx]
+		parent_target.add_child(wi)
+		var col: int = idx % 2
+		var row: int = idx / 2
+		wi.global_position = base_pt + Vector3(float(col) * 0.44 - 0.22, 0.12 * float(row), float(row) * 0.44 - 0.22)
+		wi.configure_from_slot_dict(raw_e as Dictionary)
+		register_item_in_zone(wi)
+		spawned.append(wi)
+		idx += 1
+	_update_pit_value_tag()
+	return spawned
 
 
 func interact(player: Node = null) -> bool:
@@ -97,6 +135,33 @@ func pull_lever(peer_id: int = 1) -> Dictionary:
 		if item == null or not is_instance_valid(item):
 			continue
 		if item.is_sold_or_consumed or item.is_being_carried:
+			continue
+
+		# Wave C2: Physical thrown TacticalDuffle inside Selling Pit batch-sells all packed loot while preserving the empty bag!
+		if ModelLoaderHelper.is_duffle_bag_item(item.item_id) and item.has_method("has_duffle_payload") and bool(item.call("has_duffle_payload")):
+			var payload_arr: Array = item.call("get_duffle_payload") as Array
+			var kept_non_stolen: Array[Dictionary] = []
+			for raw_p: Variant in payload_arr:
+				if not (raw_p is Dictionary):
+					continue
+				var pd: Dictionary = (raw_p as Dictionary).duplicate(true)
+				if not bool(pd.get("is_stolen_loot", true)):
+					kept_non_stolen.append(pd)
+					continue
+				var p_val: int = ModelLoaderHelper.compute_slot_dict_effective_value(self, pd)
+				total_value += p_val
+				sold_count += 1
+				ModelLoaderHelper.record_item_condition_sample(self, float(pd.get("condition_pct", 100.0)))
+				var p_clue: String = str(pd.get("special_clue_id", ""))
+				var p_id: String = str(pd.get("item_id", ""))
+				if p_clue.is_empty() and p_id.begins_with("secret_dossier_"):
+					p_clue = p_id
+				if not p_clue.is_empty():
+					ModelLoaderHelper.register_special_clue(self, p_clue)
+					clues_registered.append(p_clue)
+			item.call("set_duffle_payload", kept_non_stolen)
+			item.is_stolen_loot = false
+			item.brought_before_heist = true
 			continue
 
 		if not item.is_stolen_loot:
@@ -325,7 +390,14 @@ func _update_pit_value_tag() -> void:
 	for item: WorldItem3D in _gather_items_in_zone():
 		if item == null or not is_instance_valid(item):
 			continue
-		if item.is_sold_or_consumed or item.is_being_carried or not item.is_stolen_loot:
+		if item.is_sold_or_consumed or item.is_being_carried:
+			continue
+		if ModelLoaderHelper.is_duffle_bag_item(item.item_id) and item.has_method("has_duffle_payload") and bool(item.call("has_duffle_payload")):
+			total_val += int(item.call("get_duffle_payload_total_value"))
+			avg_pos += item.global_position
+			count_stolen += 1
+			continue
+		if not item.is_stolen_loot:
 			continue
 		total_val += item.get_effective_value()
 		avg_pos += item.global_position

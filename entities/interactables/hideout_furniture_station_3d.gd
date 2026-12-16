@@ -180,9 +180,16 @@ func _refresh_tier_pip_visuals() -> void:
 		if pip == null or not is_instance_valid(pip):
 			continue
 		var active: bool = (lv >= i + 1)
-		var col: Color = Color(0.28, 0.96, 0.56) if active else Color(0.18, 0.20, 0.25)
-		var em: Color = Color(0.20, 0.85, 0.48) if active else Color.BLACK
-		pip.material_override = ModelLoaderHelper.make_flat_material(col, 0.2, 0.35, em)
+		var col: Color = Color(0.28, 0.92, 0.56) if active else Color(0.16, 0.18, 0.23)
+		var mat := StandardMaterial3D.new()
+		mat.albedo_color = col
+		mat.metallic = 0.25
+		mat.roughness = 0.35
+		if active:
+			mat.emission_enabled = true
+			mat.emission = Color(0.16, 0.68, 0.38)
+			mat.emission_energy_multiplier = 0.72
+		pip.material_override = mat
 
 
 func _ensure_nodes_and_visuals() -> void:
@@ -220,13 +227,27 @@ func _ensure_nodes_and_visuals() -> void:
 			_build_procedural_fallback(is_bed)
 
 	if _tier_pips.is_empty():
+		var badge_plate := MeshInstance3D.new()
+		badge_plate.name = "TierBadgePlate"
+		var bp_mesh := BoxMesh.new()
+		bp_mesh.size = Vector3(0.06, 0.26, 0.08) if is_bed else Vector3(0.08, 0.24, 0.03)
+		badge_plate.mesh = bp_mesh
+		# Bed: welded 0.00m flush onto front-right steel post (+0.54, -1.00) of hideout_bunk_bed.glb!
+		# Conditioning: welded 0.00m flush onto -Z front face of right vertical steel upright (+0.68, +0.32, thickness 0.07) of hideout_ac_trainer.glb!
+		badge_plate.position = Vector3(0.56, 1.18, -1.00) if is_bed else Vector3(0.68, 1.20, 0.28)
+		badge_plate.material_override = ModelLoaderHelper.make_flat_material(Color(0.11, 0.13, 0.16), 0.72, 0.34)
+		visual_root.add_child(badge_plate)
+
 		var pip_mesh := BoxMesh.new()
-		pip_mesh.size = Vector3(0.14, 0.05, 0.05)
+		pip_mesh.size = Vector3(0.072, 0.065, 0.052) if is_bed else Vector3(0.056, 0.064, 0.036)
 		for idx: int in range(2):
 			var pip := MeshInstance3D.new()
 			pip.name = "TierPip_%d" % (idx + 1)
 			pip.mesh = pip_mesh
-			pip.position = Vector3(-0.12 + float(idx) * 0.24, 1.56 if is_bed else 1.74, 0.36)
+			if is_bed:
+				pip.position = Vector3(0.56, 1.12 + float(idx) * 0.12, -1.00)
+			else:
+				pip.position = Vector3(0.68, 1.14 + float(idx) * 0.11, 0.272)
 			visual_root.add_child(pip)
 			_tier_pips.append(pip)
 

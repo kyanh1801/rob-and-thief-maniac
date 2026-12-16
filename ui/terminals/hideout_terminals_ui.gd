@@ -24,9 +24,12 @@ const ORDERED_SHOP_IDS: Array[Dictionary] = [
 	{"id": "stethoscope", "cat": "Ô phụ trợ (Vĩnh viễn)"},
 	{"id": "medkit", "cat": "Thiết bị Hotbar"},
 	{"id": "walkie_talkie", "cat": "Thiết bị Hotbar"},
+	{"id": "tactical_duffle", "cat": "Túi gom 4 món nhẹ"},
 	{"id": "decoy_lure", "cat": "Mồi nhử âm thanh"},
+	{"id": "sleep_meat", "cat": "Khắc chế chó nghiệp vụ"},
 	{"id": "ac_sleep_gas", "cat": "Chiến thuật êm"},
-	{"id": "blowtorch", "cat": "Phá két sắt"},
+	{"id": "spike_strip", "cat": "Phục kích xe bọc thép"},
+	{"id": "blowtorch", "cat": "Phá két & Xe bọc thép"},
 	{"id": "hacker_deck", "cat": "Công nghệ cao"},
 	{"id": "armor_1", "cat": "Áo giáp (15% Giảm ST)"},
 	{"id": "armor_2", "cat": "Áo giáp (30% Giảm ST)"},
@@ -115,6 +118,7 @@ var _btn_shop_intel: Button = null
 @onready var btn_tab_shop: Button = $RootControl/CenterContainer/WindowCard/MainVBox/TabButtonsRow/BtnTabShop
 @onready var btn_tab_skills: Button = $RootControl/CenterContainer/WindowCard/MainVBox/TabButtonsRow/BtnTabSkills
 @onready var btn_tab_maps: Button = $RootControl/CenterContainer/WindowCard/MainVBox/TabButtonsRow/BtnTabMaps
+@onready var btn_tab_contracts: Button = $RootControl/CenterContainer/WindowCard/MainVBox/TabButtonsRow/BtnTabContracts
 
 @onready var shop_view: VBoxContainer = $RootControl/CenterContainer/WindowCard/MainVBox/ContentStack/ShopView
 @onready var chk_deliver_tray: Button = $RootControl/CenterContainer/WindowCard/MainVBox/ContentStack/ShopView/ShopTopBar/ChkDeliverTray
@@ -126,6 +130,9 @@ var _btn_shop_intel: Button = null
 @onready var maps_view: VBoxContainer = $RootControl/CenterContainer/WindowCard/MainVBox/ContentStack/MapsView
 @onready var clue_summary_label: Label = $RootControl/CenterContainer/WindowCard/MainVBox/ContentStack/MapsView/ClueBanner/ClueSummaryLabel
 @onready var maps_list: VBoxContainer = $RootControl/CenterContainer/WindowCard/MainVBox/ContentStack/MapsView/MapsScroll/MapsList
+
+@onready var contracts_view: VBoxContainer = $RootControl/CenterContainer/WindowCard/MainVBox/ContentStack/ContractsView
+@onready var contracts_list: Container = $RootControl/CenterContainer/WindowCard/MainVBox/ContentStack/ContractsView/ContractsScroll/ContractsList
 
 @onready var feedback_label: Label = $RootControl/CenterContainer/WindowCard/MainVBox/FeedbackLabel
 
@@ -146,6 +153,11 @@ func _ready() -> void:
 		AutoloadBridge.play_ui_click(get_tree())
 		switch_tab(2)
 	)
+	if btn_tab_contracts != null:
+		btn_tab_contracts.pressed.connect(func() -> void:
+			AutoloadBridge.play_ui_click(get_tree())
+			switch_tab(3)
+		)
 	chk_deliver_tray.toggled.connect(_on_deliver_tray_toggled)
 	_ensure_shop_insider_intel_button()
 	_refresh_deliver_tray_button()
@@ -207,29 +219,38 @@ func close_terminal() -> void:
 
 
 func switch_tab(tab_idx: int) -> void:
-	active_tab_index = clampi(tab_idx, 0, 2)
+	active_tab_index = clampi(tab_idx, 0, 3)
 	shop_view.visible = (active_tab_index == 0)
 	skills_view.visible = (active_tab_index == 1)
 	maps_view.visible = (active_tab_index == 2)
+	if contracts_view != null:
+		contracts_view.visible = (active_tab_index == 3)
 
 	UIThemeBuilder.style_button(
 		btn_tab_shop,
 		UIThemeBuilder.ACCENT_GOLD if active_tab_index == 0 else UIThemeBuilder.BORDER_MUTED,
 		Color(0.22, 0.18, 0.08, 0.96) if active_tab_index == 0 else UIThemeBuilder.BG_CARD,
-		15
+		14
 	)
 	UIThemeBuilder.style_button(
 		btn_tab_skills,
 		UIThemeBuilder.ACCENT_CYAN if active_tab_index == 1 else UIThemeBuilder.BORDER_MUTED,
 		Color(0.08, 0.20, 0.28, 0.96) if active_tab_index == 1 else UIThemeBuilder.BG_CARD,
-		15
+		14
 	)
 	UIThemeBuilder.style_button(
 		btn_tab_maps,
 		UIThemeBuilder.ACCENT_GREEN if active_tab_index == 2 else UIThemeBuilder.BORDER_MUTED,
 		Color(0.09, 0.24, 0.16, 0.96) if active_tab_index == 2 else UIThemeBuilder.BG_CARD,
-		15
+		14
 	)
+	if btn_tab_contracts != null:
+		UIThemeBuilder.style_button(
+			btn_tab_contracts,
+			UIThemeBuilder.ACCENT_PURPLE if active_tab_index == 3 else UIThemeBuilder.BORDER_MUTED,
+			Color(0.19, 0.10, 0.26, 0.96) if active_tab_index == 3 else UIThemeBuilder.BG_CARD,
+			14
+		)
 	refresh_all_tabs()
 
 
@@ -241,6 +262,7 @@ func refresh_all_tabs() -> void:
 	_populate_shop_tab(peer_id, wallet)
 	_populate_skills_tab(peer_id, wallet)
 	_populate_maps_tab(peer_id, wallet)
+	_populate_contracts_tab(peer_id, wallet)
 
 
 func _set_feedback(msg: String, is_err: bool = false) -> void:
@@ -281,6 +303,14 @@ func _resolve_shop_entry_from_registry(item_id: String, category_label: String) 
 			var r_price: int = int(obj.get("shop_price")) if "shop_price" in obj else 100
 			return {"id": item_id, "cat": category_label, "name": r_name, "desc": r_desc, "price": r_price}
 
+	if item_id == "tactical_duffle":
+		return {
+			"id": "tactical_duffle",
+			"cat": category_label,
+			"name": "Túi Duffle Chiến Thuật (4 Ngăn)",
+			"desc": "Đựng tới 4 món đồ nhẹ ([F] kéo khóa nhét vào túi). Bấm [G] ném cả túi qua cửa sổ vào cốp xe hoặc Khu Bán Đồ.",
+			"price": 125,
+		}
 	if item_id == "decoy_lure":
 		return {
 			"id": "decoy_lure",
@@ -288,6 +318,30 @@ func _resolve_shop_entry_from_registry(item_id: String, category_label: String) 
 			"name": "Đồng Hồ Dụ Cảnh Sát",
 			"desc": "Ném ra sàn để hẹn giờ đổ chuông lớn (22m), dụ Bảo vệ & Cảnh sát rời chốt canh.",
 			"price": 45,
+		}
+	if item_id == "sleep_meat":
+		return {
+			"id": "sleep_meat",
+			"cat": category_label,
+			"name": "Bả Thịt Gây Mê Chó",
+			"desc": "Ném ra sân dụ Chó Nghiệp Vụ chạy lại ăn và ngủ say 75 giây (0 tiếng sủa báo động).",
+			"price": 55,
+		}
+	if item_id == "spike_strip":
+		return {
+			"id": "spike_strip",
+			"cat": category_label,
+			"name": "Bàn Đinh Chặn Xe Bọc Thép",
+			"desc": "Rải ngang mặt đường nhựa để đâm nổ lốp Xe Bọc Thép Chở Vàng hoặc Xe Tuần Tra Cảnh Sát.",
+			"price": 140,
+		}
+	if item_id == "blowtorch":
+		return {
+			"id": "blowtorch",
+			"cat": category_label,
+			"name": "Đèn Khò Phá Két & Xe Vàng",
+			"desc": "Giữ khò 2.8s cắt bản lề cửa hậu Xe Bọc Thép Chở Vàng hoặc phá khóa Két Sắt hạng nặng.",
+			"price": 165,
 		}
 	return {"id": item_id, "cat": category_label, "name": item_id, "desc": "", "price": 100}
 
@@ -998,5 +1052,173 @@ func buy_insider_intel_from_ui() -> bool:
 		refresh_all_tabs()
 		return true
 	_set_feedback("Chưa đủ $80 trong Ví Riêng để mua Mật Báo Nội Gián!", true)
+	refresh_all_tabs()
+	return false
+
+
+func _get_bounty_contracts_catalog(gs: Node) -> Array[Dictionary]:
+	if gs != null and gs.has_method("get_available_bounty_contracts"):
+		var raw_v: Variant = gs.call("get_available_bounty_contracts")
+		if raw_v is Array and not (raw_v as Array).is_empty():
+			var out: Array[Dictionary] = []
+			for entry_v: Variant in (raw_v as Array):
+				if entry_v is Dictionary:
+					out.append(entry_v as Dictionary)
+			if not out.is_empty():
+				return out
+	return [
+		{
+			"id": "contract_ghost_electronics",
+			"title_vi": "HỢP ĐỒNG #1: PHI VỤ TIN TẶC BÓNG MA",
+			"short_title_vi": "Tin Tặc Êm",
+			"desc_vi": "Thu hồi chiến lợi phẩm >= $550 và rút lui an toàn với 0 lần bị lộ diện.",
+			"stake_cost": 0,
+			"reward_bonus": 220,
+		},
+		{
+			"id": "contract_kennel_laser",
+			"title_vi": "HỢP ĐỒNG #2: CHUYÊN GIA KHẮC CHẾ CHÓ & LASER",
+			"short_title_vi": "Khắc Chế Chó/Laser",
+			"desc_vi": "Thu hồi chiến lợi phẩm >= $650 kèm ít nhất 1 pha ru ngủ Chó Nghiệp Vụ hoặc vô hiệu hóa Laser.",
+			"stake_cost": 0,
+			"reward_bonus": 260,
+		},
+		{
+			"id": "contract_kingpin_stake",
+			"title_vi": "HỢP ĐỒNG #3: CƯỢC TRÙM ĐẠO CHÍCH (CỌC TRƯỚC $90)",
+			"short_title_vi": "Cược Trùm",
+			"desc_vi": "Đặt cọc trước $90 Ví Riêng! Thắng lớn >= $850 chiến lợi phẩm mới trong đêm & 0 lần bị lộ -> Hoàn cọc $90 + Thưởng +$420 (Thất bại mất cọc $90).",
+			"stake_cost": 90,
+			"reward_bonus": 420,
+		},
+		{
+			"id": "contract_armored_ambush",
+			"title_vi": "HỢP ĐỒNG #4: PHỤC KÍCH ĐOÀN XE BỌC THÉP CHỞ VÀNG",
+			"short_title_vi": "Chặn Xe Vàng",
+			"desc_vi": "Dùng Bàn Đinh & Đèn Khò phá tung cửa hậu ít nhất 1 Xe Bọc Thép Chở Vàng trong đêm và rút lui an toàn.",
+			"stake_cost": 0,
+			"reward_bonus": 280,
+		},
+	]
+
+
+func _get_active_bounty_contract_id(gs: Node) -> String:
+	if gs == null:
+		return ""
+	if "active_bounty_contract_id" in gs:
+		var cid: String = str(gs.get("active_bounty_contract_id")).strip_edges()
+		if not cid.is_empty():
+			return cid
+	if "active_bounty_contract" in gs and gs.get("active_bounty_contract") is Dictionary:
+		return str((gs.get("active_bounty_contract") as Dictionary).get("id", "")).strip_edges()
+	return ""
+
+
+func _populate_contracts_tab(_peer_id: int, wallet: int) -> void:
+	if contracts_list == null:
+		return
+	for child: Node in contracts_list.get_children():
+		child.queue_free()
+
+	var gs: Node = AutoloadBridge.get_autoload(get_tree(), "GameSession")
+	var active_cid: String = _get_active_bounty_contract_id(gs)
+	var catalog: Array[Dictionary] = _get_bounty_contracts_catalog(gs)
+
+	for c_dict: Dictionary in catalog:
+		var cid: String = str(c_dict.get("id", ""))
+		var title_str: String = str(c_dict.get("title_vi", c_dict.get("title", cid)))
+		var desc_str: String = str(c_dict.get("desc_vi", c_dict.get("description_vi", c_dict.get("desc", ""))))
+		var stake: int = int(c_dict.get("stake_cost", 0))
+		var reward: int = int(c_dict.get("reward_bonus", 220))
+		var is_active: bool = (cid == active_cid and not cid.is_empty())
+
+		var card: PanelContainer = PanelContainer.new()
+		card.name = "ContractCard_%s" % cid
+		card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var border_col: Color = UIThemeBuilder.ACCENT_GREEN if is_active else (UIThemeBuilder.ACCENT_GOLD if stake > 0 else UIThemeBuilder.ACCENT_PURPLE)
+		UIThemeBuilder.style_panel(card, UIThemeBuilder.BG_CARD, border_col, 2 if (is_active or stake > 0) else 1, 8, 9)
+
+		var vbox: VBoxContainer = VBoxContainer.new()
+		vbox.add_theme_constant_override("separation", 4)
+
+		var top_r: HBoxContainer = HBoxContainer.new()
+		var t_lbl: Label = Label.new()
+		t_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		t_lbl.text = title_str
+		t_lbl.clip_text = true
+		t_lbl.add_theme_font_size_override("font_size", 14)
+		t_lbl.add_theme_color_override("font_color", UIThemeBuilder.ACCENT_GREEN if is_active else (UIThemeBuilder.ACCENT_GOLD if stake > 0 else UIThemeBuilder.ACCENT_CYAN))
+		top_r.add_child(t_lbl)
+
+		var terms_lbl: Label = Label.new()
+		if stake > 0:
+			terms_lbl.text = "CỌC: -$%d | +$%d" % [stake, reward]
+			terms_lbl.add_theme_color_override("font_color", UIThemeBuilder.ACCENT_GOLD)
+		else:
+			terms_lbl.text = "CỌC $0 | +$%d" % reward
+			terms_lbl.add_theme_color_override("font_color", UIThemeBuilder.ACCENT_GREEN)
+		terms_lbl.add_theme_font_size_override("font_size", 12)
+		top_r.add_child(terms_lbl)
+		vbox.add_child(top_r)
+
+		var d_lbl: Label = Label.new()
+		d_lbl.text = desc_str
+		d_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		d_lbl.custom_minimum_size = Vector2(0.0, 36.0)
+		d_lbl.add_theme_font_size_override("font_size", 12)
+		d_lbl.add_theme_color_override("font_color", UIThemeBuilder.TEXT_SECONDARY)
+		vbox.add_child(d_lbl)
+
+		var btn_accept: Button = Button.new()
+		btn_accept.name = "BtnAccept_%s" % cid
+		btn_accept.custom_minimum_size = Vector2(0.0, 32.0)
+		if is_active:
+			btn_accept.text = "[ĐANG NHẬN] HỢP ĐỒNG CA ĐÊM TỚI"
+			btn_accept.disabled = true
+			UIThemeBuilder.style_button(btn_accept, UIThemeBuilder.ACCENT_GREEN, Color(0.09, 0.24, 0.16, 0.96), 12)
+		elif stake > 0 and wallet < stake:
+			btn_accept.text = "CẦN $%d TRONG VÍ RIÊNG ĐỂ ĐẶT CỌC TRÙM" % stake
+			btn_accept.disabled = true
+			UIThemeBuilder.style_button(btn_accept, UIThemeBuilder.BORDER_MUTED, UIThemeBuilder.BG_DARK, 12)
+		else:
+			btn_accept.text = ("ĐẶT CỌC -$%d & KÝ HỢP ĐỒNG (+$%d)" % [stake, reward]) if stake > 0 else ("KÝ NHẬN HỢP ĐỒNG ĐÊM (+$%d)" % reward)
+			var btn_col: Color = UIThemeBuilder.ACCENT_GOLD if stake > 0 else UIThemeBuilder.ACCENT_PURPLE
+			var btn_bg: Color = Color(0.24, 0.18, 0.07, 0.96) if stake > 0 else Color(0.18, 0.10, 0.26, 0.96)
+			UIThemeBuilder.style_button(btn_accept, btn_col, btn_bg, 12)
+			var cap_cid: String = cid
+			btn_accept.pressed.connect(func() -> void: accept_bounty_contract_from_ui(cap_cid))
+
+		vbox.add_child(btn_accept)
+		card.add_child(vbox)
+		contracts_list.add_child(card)
+
+
+func accept_bounty_contract_from_ui(contract_id: String) -> bool:
+	AutoloadBridge.play_ui_click(get_tree())
+	var gs: Node = AutoloadBridge.get_autoload(get_tree(), "GameSession")
+	var peer_id: int = AutoloadBridge.get_local_peer_id(get_tree())
+	if gs == null:
+		return false
+	var ok: bool = false
+	var err_reason: String = "Không thể ký hợp đồng (kiểm tra số dư tiền cọc hoặc hợp đồng đang kích hoạt)!"
+	if gs.has_method("accept_bounty_contract"):
+		var res_v: Variant = gs.call("accept_bounty_contract", contract_id, peer_id)
+		if res_v is Dictionary:
+			var rd: Dictionary = res_v as Dictionary
+			ok = bool(rd.get("ok", rd.get("success", false)))
+			if not ok and rd.has("reason"):
+				err_reason = str(rd["reason"])
+		elif typeof(res_v) == TYPE_BOOL:
+			ok = bool(res_v)
+	elif gs.has_method("accept_contract"):
+		ok = bool(gs.call("accept_contract", contract_id))
+
+	if ok:
+		AutoloadBridge.play_sfx_ui(get_tree(), "summary_stamp", -2.5)
+		_set_feedback("✓ Đã ký nhận Hợp Đồng Đêm! Hãy hoàn thành mục tiêu trước khi rút lui!", false)
+		refresh_all_tabs()
+		return true
+
+	_set_feedback(err_reason, true)
 	refresh_all_tabs()
 	return false

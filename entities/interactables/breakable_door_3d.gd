@@ -381,8 +381,31 @@ func _ensure_visual_nodes() -> void:
 		bm.size = Vector3(1.1, 2.2, 0.10)
 		door_mesh.mesh = bm
 		door_mesh.position = Vector3(0.55, 1.1, 0.0)
-		door_mesh.material_override = ModelLoaderHelper.make_flat_material(Color(0.46, 0.30, 0.16), 0.05, 0.88)
 		hinge_pivot.add_child(door_mesh)
+	if door_mesh.material_override == null:
+		door_mesh.material_override = ModelLoaderHelper.make_flat_material(Color(0.42, 0.27, 0.15), 0.05, 0.78)
+	if door_mesh.get_node_or_null("DoorPanelUpper") == null:
+		var trim_mat: StandardMaterial3D = ModelLoaderHelper.make_flat_material(Color(0.32, 0.20, 0.11), 0.06, 0.82)
+		var brass_mat: StandardMaterial3D = ModelLoaderHelper.make_flat_material(Color(0.86, 0.68, 0.24), 0.78, 0.28)
+		for idx: int in range(2):
+			var panel := MeshInstance3D.new()
+			panel.name = "DoorPanelUpper" if idx == 0 else "DoorPanelLower"
+			var pm := BoxMesh.new()
+			pm.size = Vector3(0.76, 0.74, 0.116)
+			panel.mesh = pm
+			panel.position = Vector3(0.0, 0.48 if idx == 0 else -0.48, 0.0)
+			panel.material_override = trim_mat
+			door_mesh.add_child(panel)
+		for side_z: int in [-1, 1]:
+			var knob := MeshInstance3D.new()
+			knob.name = "DoorKnobFront" if side_z < 0 else "DoorKnobBack"
+			var km := SphereMesh.new()
+			km.radius = 0.036
+			km.height = 0.072
+			knob.mesh = km
+			knob.position = Vector3(0.40, -0.05, float(side_z) * 0.078)
+			knob.material_override = brass_mat
+			door_mesh.add_child(knob)
 
 
 func _sync_door_state_visuals(animate_hinge: bool = false) -> void:

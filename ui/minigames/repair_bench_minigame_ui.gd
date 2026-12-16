@@ -8,6 +8,7 @@ signal repair_completed(target_obj: Object, peer_id: int)
 signal repair_canceled(target_obj: Object, peer_id: int)
 
 const TOTAL_STAGES: int = 3
+const MISS_SETBACK_RATIO: float = 0.12
 
 var target_object: Object = null
 var active_peer_id: int = 1
@@ -18,6 +19,11 @@ var sweep_dir: float = 1.0
 var sweep_speed: float = 1.28
 var sweet_centers: Array[float] = [0.30, 0.70, 0.48]
 var sweet_width: float = 0.24
+var miss_count: int = 0
+var miss_penalty_accum: float = 0.0
+var last_miss_setback: float = 0.0
+var _miss_spark_timer: float = 0.0
+var _miss_spark_x: float = 0.5
 var _wave_phase: float = 0.0
 var _flash_timer: float = 0.0
 var _flash_ok: bool = true
@@ -90,11 +96,21 @@ func open_session(bench_or_item: Object, peer_id: int) -> void:
 	target_object = bench_or_item
 	active_peer_id = peer_id
 	calibrated_stages = 0
+	miss_count = 0
+	miss_penalty_accum = 0.0
+	last_miss_setback = 0.0
+	_miss_spark_timer = 0.0
 	_completed = false
 	_flash_timer = 0.0
 	sweep_pos = 0.12
 	sweep_dir = 1.0
-	sweet_centers = [0.30, 0.70, 0.48]
+	var rng: RandomNumberGenerator = RandomNumberGenerator.new()
+	rng.randomize()
+	sweet_centers = [
+		rng.randf_range(0.22, 0.34),
+		rng.randf_range(0.64, 0.78),
+		rng.randf_range(0.44, 0.54),
+	]
 	sweet_width = 0.24
 	start_condition_pct = _detect_target_condition_pct(bench_or_item)
 	if _sub_lbl != null:
@@ -109,10 +125,23 @@ func _detect_target_condition_pct(obj: Object) -> float:
 	if obj != null and is_instance_valid(obj):
 		if "condition_pct" in obj:
 			return clampf(float(obj.get("condition_pct")), 1.0, 99.0)
+		if "_locked_repair_desc" in obj and obj.get("_locked_repair_desc") is Dictionary:
+			var ldesc: Dictionary = obj.get("_locked_repair_desc") as Dictionary
+			if ldesc.has("condition_pct"):
+				return clampf(float(ldesc.get("condition_pct", 82.0)), 1.0, 99.0)
+		for fn_cond: String in ["get_locked_repair_condition_pct", "get_pending_repair_condition_pct"]:
+			if obj.has_method(fn_cond):
+				var cv: float = float(obj.call(fn_cond))
+				if cv > 0.5 and cv < 99.9:
+					return clampf(cv, 1.0, 99.0)
 		if "_pending_minigame_item" in obj and obj.get("_pending_minigame_item") is WeakRef:
 			var pending_ref: Object = (obj.get("_pending_minigame_item") as WeakRef).get_ref()
 			if pending_ref != null and is_instance_valid(pending_ref) and "condition_pct" in pending_ref:
 				return clampf(float(pending_ref.get("condition_pct")), 1.0, 99.0)
+		if obj.has_method("find_repair_target_descriptor"):
+			var rdesc_v: Variant = obj.call("find_repair_target_descriptor", active_peer_id)
+			if rdesc_v is Dictionary and (rdesc_v as Dictionary).has("condition_pct"):
+				return clampf(float((rdesc_v as Dictionary).get("condition_pct", 82.0)), 1.0, 99.0)
 		if obj.has_method("find_repairable_item"):
 			var rep_v: Variant = obj.call("find_repairable_item")
 			if rep_v is Object and rep_v != null and is_instance_valid(rep_v) and "condition_pct" in (rep_v as Object):
@@ -125,12 +154,16 @@ func _detect_target_condition_pct(obj: Object) -> float:
 
 
 func get_preview_condition_pct() -> float:
-	var ratio: float = clampf(float(calibrated_stages) / float(TOTAL_STAGES), 0.0, 1.0)
+	var ratio: float = clampf((float(calibrated_stages) / float(TOTAL_STAGES)) - miss_penalty_accum, 0.0, 1.0)
 	return lerpf(start_condition_pct, 100.0, ratio)
 
 
 func get_calibrated_stages() -> int:
 	return calibrated_stages
+
+
+func get_miss_count() -> int:
+	return miss_count
 
 
 func _process(delta: float) -> void:
@@ -139,6 +172,8 @@ func _process(delta: float) -> void:
 	_wave_phase += delta * 7.2
 	if _flash_timer > 0.0:
 		_flash_timer = maxf(0.0, _flash_timer - delta * 3.4)
+	if _miss_spark_timer > 0.0:
+		_miss_spark_timer = maxf(0.0, _miss_spark_timer - delta * 2.8)
 
 	sweep_pos += sweep_dir * sweep_speed * delta
 	if sweep_pos >= 0.96:
@@ -180,10 +215,12 @@ func attempt_calibration_pulse() -> bool:
 	var target_c: float = sweet_centers[calibrated_stages]
 	if absf(sweep_pos - target_c) <= sweet_width * 0.5:
 		calibrated_stages += 1
+		miss_penalty_accum = maxf(0.0, miss_penalty_accum - MISS_SETBACK_RATIO)
 		_flash_timer = 1.0
 		_flash_ok = true
 		AutoloadBridge.play_sfx_ui(get_tree(), "wrench_repair", -1.5)
 		if calibrated_stages >= TOTAL_STAGES:
+			miss_penalty_accum = 0.0
 			_completed = true
 			_set_status("PHỤC HỒI HOÀN TẤT! ĐỘ MỚI ĐẠT 100% (100% GIÁ TRỊ BÁN)", false)
 			if _canvas != null:
@@ -196,10 +233,28 @@ func attempt_calibration_pulse() -> bool:
 		)
 		return true
 
-	_flash_timer = 0.9
+	# Missed resonance zone: -12% setback pushing needle AWAY from green zone (zero warp-into-green exploit!)
+	miss_count += 1
+	last_miss_setback = MISS_SETBACK_RATIO
+	_miss_spark_x = sweep_pos
+	_miss_spark_timer = 1.0
+	var away_sign: float = 1.0 if sweep_pos >= target_c else -1.0
+	sweep_pos = clampf(sweep_pos + away_sign * MISS_SETBACK_RATIO, 0.04, 0.96)
+	if absf(sweep_pos - target_c) <= sweet_width * 0.5 + 0.02:
+		sweep_pos = 0.92 if target_c < 0.5 else 0.08
+	miss_penalty_accum = minf(0.36, miss_penalty_accum + MISS_SETBACK_RATIO)
+	if calibrated_stages > 0 and miss_penalty_accum >= 0.12:
+		calibrated_stages -= 1
+		miss_penalty_accum = 0.0
+		target_c = sweet_centers[calibrated_stages]
+		if absf(sweep_pos - target_c) <= sweet_width * 0.5 + 0.02:
+			sweep_pos = 0.92 if target_c < 0.5 else 0.08
+	_flash_timer = 1.0
 	_flash_ok = false
-	AutoloadBridge.play_sfx_ui(get_tree(), "reload_click", -3.0)
-	_set_status("LỆCH TẦN SỐ HÀN! CANH ĐÚNG VÙNG XANH CỘNG HƯỞNG (%d / 3)" % calibrated_stages, true)
+	AutoloadBridge.play_sfx_ui(get_tree(), "taser_zap", -3.5)
+	_set_status("TRƯỢT MỐI HÀN (-12%%)! TIA LỬA CHẬP MẠCH — CANH LẠI VÙNG XANH (%d / 3)" % calibrated_stages, true)
+	if _canvas != null:
+		_canvas.queue_redraw()
 	return false
 
 
@@ -301,3 +356,16 @@ func _on_canvas_draw() -> void:
 	if _flash_timer > 0.0:
 		needle_col = Color(0.34, 1.0, 0.64, 1.0) if _flash_ok else Color(1.0, 0.30, 0.30, 1.0)
 	_canvas.draw_line(Vector2(needle_x, bar_rect.position.y - 5.0), Vector2(needle_x, bar_rect.end.y + 5.0), needle_col, 3.6)
+
+	# 10-ray short-circuit spark burst on missed strike
+	if _miss_spark_timer > 0.0:
+		var sp_pt: Vector2 = Vector2(bar_rect.position.x + _miss_spark_x * bar_rect.size.x, bar_rect.position.y + bar_rect.size.y * 0.5)
+		for r_i: int in range(10):
+			var ang: float = float(r_i) * (TAU / 10.0) + _miss_spark_timer * 3.4
+			var r_dir: Vector2 = Vector2(cos(ang), sin(ang))
+			_canvas.draw_line(
+				sp_pt + r_dir * 3.0,
+				sp_pt + r_dir * (19.0 * _miss_spark_timer),
+				Color(1.0, 0.56, 0.22, _miss_spark_timer),
+				2.3
+			)

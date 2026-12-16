@@ -385,12 +385,12 @@ func _build_suburban_house_shell(
 
 	if face_east:
 		MapArchBuilder.add_static_box(h_root, "WallWest", Vector3(-5.0, 1.8, 0.0), Vector3(0.3, 3.6, 9.0), wall_mat, true)
-		MapArchBuilder.add_wall_with_doorway_z(h_root, "WallEastFront", Vector3(5.0, 0.0, 0.0), 9.0, 3.6, 0.3, 0.0, 1.32, 2.28, wall_mat)
-		MapArchBuilder.add_door_frame_trim_z(h_root, "FrontDoorTrim", Vector3(5.0, 0.0, 0.0), 0.0, 1.32, 2.28, 0.3, trim_mat)
+		MapArchBuilder.add_wall_with_doorway_z(h_root, "WallEastFront", Vector3(5.0, 0.0, 0.0), 9.0, 3.6, 0.3, 0.0, 1.10, 2.20, wall_mat)
+		MapArchBuilder.add_door_frame_trim_z(h_root, "FrontDoorTrim", Vector3(5.0, 0.0, 0.0), 0.0, 1.10, 2.20, 0.3, trim_mat)
 	else:
 		MapArchBuilder.add_static_box(h_root, "WallEast", Vector3(5.0, 1.8, 0.0), Vector3(0.3, 3.6, 9.0), wall_mat, true)
-		MapArchBuilder.add_wall_with_doorway_z(h_root, "WallWestFront", Vector3(-5.0, 0.0, 0.0), 9.0, 3.6, 0.3, 0.0, 1.32, 2.28, wall_mat)
-		MapArchBuilder.add_door_frame_trim_z(h_root, "FrontDoorTrim", Vector3(-5.0, 0.0, 0.0), 0.0, 1.32, 2.28, 0.3, trim_mat)
+		MapArchBuilder.add_wall_with_doorway_z(h_root, "WallWestFront", Vector3(-5.0, 0.0, 0.0), 9.0, 3.6, 0.3, 0.0, 1.10, 2.20, wall_mat)
+		MapArchBuilder.add_door_frame_trim_z(h_root, "FrontDoorTrim", Vector3(-5.0, 0.0, 0.0), 0.0, 1.10, 2.20, 0.3, trim_mat)
 
 	MapArchBuilder.add_static_box(h_root, "BaseboardNorth", Vector3(0.0, 0.16, -4.66), Vector3(10.2, 0.32, 0.08), stone_mat, false)
 	MapArchBuilder.add_static_box(h_root, "PorchStep", Vector3(front_sign * 5.75, 0.025, 0.0), Vector3(1.4, 0.05, 2.4), stone_mat, false)
@@ -398,10 +398,10 @@ func _build_suburban_house_shell(
 	var lantern_mat: StandardMaterial3D = MapArchBuilder.make_flat_mat(Color(1.0, 0.86, 0.56), 0.25, 0.1, Color(1.0, 0.80, 0.42), 2.2)
 	MapArchBuilder.add_static_box(h_root, "PorchLanternBulb", Vector3(front_sign * 5.22, 2.35, 1.05), Vector3(0.14, 0.22, 0.14), lantern_mat, false)
 	var porch_light: OmniLight3D = OmniLight3D.new()
-	porch_light.position = Vector3(front_sign * 5.55, 2.30, 1.05)
+	porch_light.position = Vector3(front_sign * 5.75, 2.28, 1.05)
 	porch_light.light_color = Color(1.0, 0.84, 0.56)
-	porch_light.light_energy = 0.72
-	porch_light.omni_range = 5.8
+	porch_light.light_energy = 0.62
+	porch_light.omni_range = 4.6
 	h_root.add_child(porch_light)
 
 	MapArchBuilder.add_static_box(h_root, "InteriorHalfWall", Vector3(back_dir * 4.05, 0.62, 0.25), Vector3(1.65, 1.24, 0.20), wall_mat, true)
@@ -418,10 +418,10 @@ func _build_suburban_house_shell(
 	)
 
 	MapArchBuilder.add_furniture_prop(
-		h_root, "KitchenFridge", Vector3(back_dir * 4.15, 0.0, 3.55), front_sign * 90.0, "res://assets/models/props/kitchen_fridge.glb", Vector3(0.84, 1.82, 0.80), Color(0.80, 0.84, 0.88)
+		h_root, "KitchenFridge", Vector3(back_dir * 4.15, 0.0, 3.55), -front_sign * 90.0, "res://assets/models/props/kitchen_fridge.glb", Vector3(0.84, 1.82, 0.80), Color(0.80, 0.84, 0.88)
 	)
 	MapArchBuilder.add_furniture_prop(
-		h_root, "LivingSofa", Vector3(front_sign * 2.35, 0.0, 2.85), 180.0, "res://assets/models/props/sofa_couch.glb", Vector3(1.75, 0.84, 0.82), Color(0.34, 0.46, 0.56)
+		h_root, "LivingSofa", Vector3(front_sign * 2.35, 0.0, 3.35), 0.0, "res://assets/models/props/sofa_couch.glb", Vector3(1.75, 0.84, 0.82), Color(0.34, 0.46, 0.56)
 	)
 	MapArchBuilder.add_furniture_prop(
 		h_root, "CornerFloorLamp", Vector3(front_sign * 4.15, 0.0, -3.65), 0.0, "res://assets/models/props/floor_lamp.glb", Vector3(0.42, 1.62, 0.42), Color(0.95, 0.82, 0.52)
@@ -468,6 +468,34 @@ func _build_suburban_house_shell(
 		-front_sign * 90.0
 	)
 	_configure_light_zone_world_aabb(sw_node, interior_world_aabb)
+
+	var h_breaker: Node3D = _spawn_wave5_interactable(
+		h_root,
+		"res://entities/interactables/breaker_box_3d.tscn",
+		"res://entities/interactables/breaker_box_3d.gd",
+		"HouseBreakerBox",
+		Vector3(front_sign * 5.18, 1.38, -2.4),
+		front_sign * 90.0
+	)
+	_configure_light_zone_world_aabb(h_breaker, interior_world_aabb)
+
+	var conduit_mat: StandardMaterial3D = MapArchBuilder.make_flat_mat(Color(0.18, 0.20, 0.24), 0.45, 0.45)
+	MapArchBuilder.add_static_box(
+		h_root, "HouseDetectorConduit", Vector3(front_sign * 1.6, 3.32, -0.4), Vector3(0.06, 0.52, 0.06), conduit_mat, false
+	)
+	MapArchBuilder.add_static_box(
+		h_root, "HouseDetectorJunction", Vector3(front_sign * 1.6, 3.07, -0.4), Vector3(0.28, 0.04, 0.28), conduit_mat, false
+	)
+	var h_smoke: Node3D = _spawn_wave5_interactable(
+		h_root,
+		"res://entities/interactables/smoke_detector_3d.tscn",
+		"res://entities/interactables/smoke_detector_3d.gd",
+		"SuburbanSmokeDetector",
+		Vector3(front_sign * 1.6, 3.05, -0.4),
+		0.0,
+		{"house_id": house_name, "house_interior_aabb_world": interior_world_aabb}
+	)
+	_link_smoke_detector_to_breaker(h_smoke, h_breaker)
 
 	_spawn_wave5_interactable(
 		h_root,
@@ -546,8 +574,8 @@ func _build_rich_villa_shell(
 	var garage_z: float = -9.2
 	if face_east:
 		MapArchBuilder.add_static_box(v_root, "WallWestBack", Vector3(-6.5, 2.2, 0.0), Vector3(0.34, 4.4, 11.0), marble_mat, true)
-		MapArchBuilder.add_wall_with_doorway_z(v_root, "WallEastEntry", Vector3(6.5, 0.0, 0.0), 11.0, 4.4, 0.34, 0.0, 1.34, 2.30, marble_mat)
-		MapArchBuilder.add_door_frame_trim_z(v_root, "VillaEntryTrim", Vector3(6.5, 0.0, 0.0), 0.0, 1.34, 2.30, 0.34, gold_trim)
+		MapArchBuilder.add_wall_with_doorway_z(v_root, "WallEastEntry", Vector3(6.5, 0.0, 0.0), 11.0, 4.4, 0.34, 0.0, 1.10, 2.20, marble_mat)
+		MapArchBuilder.add_door_frame_trim_z(v_root, "VillaEntryTrim", Vector3(6.5, 0.0, 0.0), 0.0, 1.10, 2.20, 0.34, gold_trim)
 		MapArchBuilder.add_static_box(v_root, "GarageDriveway", Vector3(6.5, 0.015, garage_z), Vector3(14.0, 0.03, 5.6), drive_mat, false)
 		MapArchBuilder.add_static_box(v_root, "GarageRoof", Vector3(3.2, 3.5, garage_z), Vector3(7.0, 0.26, 6.2), roof_slate_mat, true, false)
 		MapArchBuilder.add_static_box(v_root, "GarageBackW", Vector3(-0.2, 1.7, garage_z), Vector3(0.3, 3.4, 6.2), stone_brick_mat, true)
@@ -555,8 +583,8 @@ func _build_rich_villa_shell(
 		MapArchBuilder.add_static_box(v_root, "GarageCornerPillar", Vector3(6.45, 1.7, garage_z + 2.85), Vector3(0.42, 3.4, 0.42), stone_brick_mat, true)
 	else:
 		MapArchBuilder.add_static_box(v_root, "WallEastBack", Vector3(6.5, 2.2, 0.0), Vector3(0.34, 4.4, 11.0), marble_mat, true)
-		MapArchBuilder.add_wall_with_doorway_z(v_root, "WallWestEntry", Vector3(-6.5, 0.0, 0.0), 11.0, 4.4, 0.34, 0.0, 1.34, 2.30, marble_mat)
-		MapArchBuilder.add_door_frame_trim_z(v_root, "VillaEntryTrim", Vector3(-6.5, 0.0, 0.0), 0.0, 1.34, 2.30, 0.34, gold_trim)
+		MapArchBuilder.add_wall_with_doorway_z(v_root, "WallWestEntry", Vector3(-6.5, 0.0, 0.0), 11.0, 4.4, 0.34, 0.0, 1.10, 2.20, marble_mat)
+		MapArchBuilder.add_door_frame_trim_z(v_root, "VillaEntryTrim", Vector3(-6.5, 0.0, 0.0), 0.0, 1.10, 2.20, 0.34, gold_trim)
 		MapArchBuilder.add_static_box(v_root, "GarageDriveway", Vector3(-6.5, 0.015, garage_z), Vector3(14.0, 0.03, 5.6), drive_mat, false)
 		MapArchBuilder.add_static_box(v_root, "GarageRoof", Vector3(-3.2, 3.5, garage_z), Vector3(7.0, 0.26, 6.2), roof_slate_mat, true, false)
 		MapArchBuilder.add_static_box(v_root, "GarageBackE", Vector3(0.2, 1.7, garage_z), Vector3(0.3, 3.4, 6.2), stone_brick_mat, true)
@@ -567,14 +595,17 @@ func _build_rich_villa_shell(
 	MapArchBuilder.add_static_box(v_root, "EntryCanopy", Vector3(front_sign * 7.15, 2.85, 0.0), Vector3(1.3, 0.16, 3.0), marble_mat, false)
 	for sz_sconce: float in [-1.45, 1.45]:
 		var sc_light: OmniLight3D = OmniLight3D.new()
-		sc_light.position = Vector3(front_sign * 6.95, 2.45, sz_sconce)
+		sc_light.position = Vector3(front_sign * 7.22, 2.45, sz_sconce)
 		sc_light.light_color = Color(1.0, 0.86, 0.58)
-		sc_light.light_energy = 0.65
-		sc_light.omni_range = 5.5
+		sc_light.light_energy = 0.56
+		sc_light.omni_range = 4.5
 		v_root.add_child(sc_light)
 
 	MapArchBuilder.add_furniture_prop(
 		v_root, "ExecutiveVaultDesk", Vector3(vault_side * 4.2, 0.0, 0.0), 90.0, "res://assets/models/props/wood_desk.glb", Vector3(1.42, 0.75, 0.74), Color(0.36, 0.22, 0.14)
+	)
+	MapArchBuilder.add_furniture_prop(
+		v_root, "VillaStudyDesk", Vector3(vault_side * 2.35, 0.0, -4.45), 0.0, "res://assets/models/props/wood_desk.glb", Vector3(1.42, 0.75, 0.74), Color(0.34, 0.21, 0.14)
 	)
 	MapArchBuilder.add_furniture_prop(
 		v_root, "MediaConsoleDesk", Vector3(-vault_side * 2.2, 0.0, 3.4), 0.0, "res://assets/models/props/wood_desk.glb", Vector3(1.42, 0.75, 0.74), Color(0.32, 0.22, 0.15)
@@ -595,33 +626,41 @@ func _build_rich_villa_shell(
 	MapArchBuilder.add_framed_wall_art(v_root, "VaultPainting", Vector3(vault_side * 6.28, 2.35, 0.0), -vault_side * 90.0, Vector2(1.85, 1.15), Color(0.16, 0.22, 0.38), Color(0.95, 0.76, 0.26))
 	MapArchBuilder.add_framed_wall_art(v_root, "FoyerPainting", Vector3(-vault_side * 2.5, 2.35, -5.28), 0.0, Vector2(1.65, 1.05), Color(0.42, 0.16, 0.22), Color(0.92, 0.78, 0.38))
 
+	MapArchBuilder.add_static_box(v_root, "VillaChandelierStem", Vector3(front_sign * 1.45, 4.10, 0.0), Vector3(0.06, 0.54, 0.06), gold_trim, false)
+	MapArchBuilder.add_static_box(v_root, "VillaChandelierRing", Vector3(front_sign * 1.45, 3.80, 0.0), Vector3(0.48, 0.10, 0.48), gold_trim, false)
 	var chandelier: OmniLight3D = OmniLight3D.new()
 	chandelier.name = "VillaInteriorChandelier"
-	chandelier.position = Vector3(0.0, 3.8, 0.0)
+	chandelier.position = Vector3(front_sign * 1.45, 3.72, 0.0)
 	chandelier.light_color = Color(1.0, 0.90, 0.68)
 	chandelier.light_energy = 1.28
 	chandelier.omni_range = 12.2
 	v_root.add_child(chandelier)
 
-	# Wave 5 + Round 1 Deep Simulation Props: MountedSafe3D, Searchable Drawer & Cabinet, LightSwitch, BreakerBox, AlarmKeypad + Desk PIN Note, ACUnit, & Ceiling SmokeDetector3D!
+	# Wave 5 + Wave C3 Deep Simulation Props: MountedSafe3D, Searchable Drawer & Cabinet, LightSwitch, BreakerBox, AlarmKeypad + Desk PIN Note, ACUnit, & Melee-Reachable Ceiling SmokeDetector3D (`y = 3.15m`)!
 	var villa_world_aabb: AABB = AABB(center + Vector3(-6.35, -0.2, -5.35), Vector3(12.7, 4.65, 10.7))
 
-	# Structural foyer ceiling beam (`y = 4.00..4.36m` flush under VillaRoof) so SmokeDetector3D is flush-mounted & reachable!
+	# Structural foyer ceiling beam + vertical steel conduit drop-stem (`y = 3.15..4.02m`) so SmokeDetector3D is flush-mounted & melee-reachable!
 	MapArchBuilder.add_static_box(
 		v_root, "VillaCeilingBeam", Vector3(front_sign * 2.8, 4.18, 0.0), Vector3(0.44, 0.36, 10.8), stone_brick_mat, false
+	)
+	MapArchBuilder.add_static_box(
+		v_root, "VillaDetectorConduitStem", Vector3(front_sign * 2.8, 3.59, 0.0), Vector3(0.07, 0.84, 0.07), iron_mat, false
+	)
+	MapArchBuilder.add_static_box(
+		v_root, "VillaDetectorJunctionBox", Vector3(front_sign * 2.8, 3.17, 0.0), Vector3(0.30, 0.05, 0.30), iron_mat, false
 	)
 	var smoke_node: Node3D = _spawn_wave5_interactable(
 		v_root,
 		"res://entities/interactables/smoke_detector_3d.tscn",
 		"res://entities/interactables/smoke_detector_3d.gd",
 		"VillaSmokeDetector",
-		Vector3(front_sign * 2.8, 3.98, 0.0),
+		Vector3(front_sign * 2.8, 3.15, 0.0),
 		0.0,
 		{"house_id": villa_name, "house_interior_aabb_world": villa_world_aabb}
 	)
 	if smoke_node == null:
 		MapArchBuilder.add_scenic_prop(
-			v_root, "VillaSmokeDetector", Vector3(front_sign * 2.8, 3.98, 0.0), 0.0,
+			v_root, "VillaSmokeDetector", Vector3(front_sign * 2.8, 3.15, 0.0), 0.0,
 			"res://assets/models/props/smoke_detector.glb", Vector3(0.28, 0.10, 0.28), Color(0.88, 0.90, 0.94), false, false
 		)
 
@@ -651,7 +690,7 @@ func _build_rich_villa_shell(
 		"res://entities/interactables/searchable_container_3d.gd",
 		"VillaKitchenCabinet",
 		Vector3(-vault_side * 5.65, 0.0, -2.25),
-		front_sign * 90.0,
+		-front_sign * 90.0,
 		{"container_style": "kitchen_cabinet", "contained_item_ids": PackedStringArray(["gold_ring", "debit_card"])},
 		Vector3(1.28, 0.92, 0.65)
 	)
@@ -675,6 +714,7 @@ func _build_rich_villa_shell(
 		front_sign * 90.0
 	)
 	_configure_light_zone_world_aabb(v_breaker, villa_world_aabb)
+	_link_smoke_detector_to_breaker(smoke_node, v_breaker)
 
 	var v_keypad: Node3D = _spawn_wave5_interactable(
 		v_root,
@@ -702,6 +742,33 @@ func _build_rich_villa_shell(
 		180.0,
 		{"house_interior_aabb_world": villa_world_aabb},
 		Vector3(0.95, 0.85, 0.52)
+	)
+
+	# Wave C1 + Wave C3: Dual-Beam Rhythmic Vault-Arch LaserTripwire3D, Study-Table Luxury Laptop, & Yard GuardDog3D!
+	var v_laser: Node3D = _spawn_wave5_interactable(
+		v_root,
+		"res://entities/interactables/laser_tripwire_3d.tscn",
+		"res://entities/interactables/laser_tripwire_3d.gd",
+		"VillaVaultLaser",
+		Vector3(0.0, 0.92, 0.0),
+		0.0,
+		{
+			"beam_length": 2.32,
+			"span_length": 2.32,
+			"dual_beam": true,
+			"house_id": villa_name,
+			"house_interior_aabb_world": villa_world_aabb,
+		}
+	)
+	_align_laser_tripwire_and_link_breaker(v_laser, true, v_breaker)
+	_spawn_world_loot_item(v_root, "VillaLuxuryLaptop", "luxury_laptop", Vector3(vault_side * 2.35, 0.84, -4.45))
+	_spawn_villa_yard_guard_dog(
+		"GuardDog_%s" % villa_name,
+		center + Vector3(front_sign * 8.2, 0.0, 3.6),
+		PackedVector3Array([
+			center + Vector3(front_sign * 8.2, 0.0, 6.6),
+			center + Vector3(front_sign * 8.2, 0.0, -3.2),
+		])
 	)
 
 	for fz: float in [2.6, 4.8]:
@@ -750,6 +817,21 @@ func _build_suburb_01_geometry(arch: Node3D) -> void:
 	MapArchBuilder.populate_lawn_grass_multimesh(
 		arch, "DistrictWindGrass", Rect2(-26.8, -36.5, 53.6, 85.5), _footprint_exclusions, 1550, 101, 7.9
 	)
+	MapArchBuilder.populate_firefly_motes_multimesh(
+		arch, "DistrictFireflyMotes", Rect2(-26.0, -35.5, 52.0, 82.0), _footprint_exclusions, 160, 1101, 7.9
+	)
+	_spawn_villa_yard_guard_dog(
+		"GuardDog_SuburbWest",
+		Vector3(-9.2, 0.0, 23.0),
+		PackedVector3Array([Vector3(-9.2, 0.0, 33.4), Vector3(-9.2, 0.0, 13.5)])
+	)
+	_spawn_villa_yard_guard_dog(
+		"GuardDog_SuburbEast",
+		Vector3(9.2, 0.0, 26.0),
+		PackedVector3Array([Vector3(9.2, 0.0, 33.4), Vector3(9.2, 0.0, 18.5)])
+	)
+	_spawn_street_police_interceptor("StreetPoliceInterceptor", Vector3(-2.6, 0.05, -28.0), -28.0, 30.0)
+	_spawn_street_armored_truck("StreetArmoredTruck", Vector3(2.6, 0.05, 16.0), -26.0, 30.0)
 
 
 func _build_mansion_district_geometry(arch: Node3D) -> void:
@@ -776,16 +858,109 @@ func _build_mansion_district_geometry(arch: Node3D) -> void:
 	MapArchBuilder.populate_lawn_grass_multimesh(
 		arch, "DistrictWindGrass", Rect2(-26.8, -37.5, 53.6, 86.5), _footprint_exclusions, 1550, 202, 7.9
 	)
+	MapArchBuilder.populate_firefly_motes_multimesh(
+		arch, "DistrictFireflyMotes", Rect2(-26.0, -36.5, 52.0, 83.0), _footprint_exclusions, 175, 2202, 7.9
+	)
+	_spawn_street_police_interceptor("StreetPoliceInterceptor", Vector3(-2.6, 0.05, -28.0), -28.0, 30.0)
+	_spawn_street_armored_truck("StreetArmoredTruck", Vector3(2.6, 0.05, 16.0), -26.0, 30.0)
+
+
+func _build_secret_vault_exterior_spine(arch: Node3D) -> void:
+	var grass_mat: StandardMaterial3D = MapArchBuilder.make_textured_mat("grass_turf.png", Color(0.22, 0.38, 0.24), 0.24, 0.94, 0.0)
+	var road_mat: StandardMaterial3D = MapArchBuilder.make_textured_mat("asphalt_road.png", Color(0.26, 0.28, 0.33), 0.30, 0.88, 0.04)
+	var walk_mat: StandardMaterial3D = MapArchBuilder.make_textured_mat("concrete_floor.png", Color(0.46, 0.49, 0.54), 0.36, 0.86, 0.04)
+	var curb_mat: StandardMaterial3D = MapArchBuilder.make_textured_mat("concrete_floor.png", Color(0.56, 0.59, 0.64), 0.50, 0.84, 0.04)
+	var plaza_mat: StandardMaterial3D = MapArchBuilder.make_textured_mat("concrete_floor.png", Color(0.36, 0.40, 0.48), 0.32, 0.88, 0.06)
+	var line_mat: StandardMaterial3D = MapArchBuilder.make_flat_mat(
+		Color(0.95, 0.78, 0.20), 0.5, 0.1, Color(0.25, 0.18, 0.03), 0.45
+	)
+
+	var z_terrain_min: float = -62.0
+	var z_max: float = 52.0
+	var terrain_span: float = z_max - z_terrain_min
+	var terrain_mid: float = (z_terrain_min + z_max) * 0.5
+	MapArchBuilder.add_static_box(
+		arch, "GroundTerrain", Vector3(0.0, -0.3, terrain_mid), Vector3(112.0, 0.6, terrain_span + 28.0), grass_mat, true, false
+	)
+
+	# South Approach Boulevard (`z = +18.5 .. +52.0` — strictly outside SecretVaultComplex `z in [-8, +16]`!)
+	var s_min: float = 18.5
+	var s_span: float = z_max - s_min
+	var s_mid: float = (s_min + z_max) * 0.5
+	MapArchBuilder.add_static_box(arch, "MainAsphaltRoad", Vector3(0.0, 0.01, s_mid), Vector3(11.0, 0.02, s_span), road_mat, false)
+	MapArchBuilder.add_static_box(arch, "SidewalkWest", Vector3(-6.6, 0.025, s_mid), Vector3(2.2, 0.05, s_span), walk_mat, false)
+	MapArchBuilder.add_static_box(arch, "SidewalkEast", Vector3(6.6, 0.025, s_mid), Vector3(2.2, 0.05, s_span), walk_mat, false)
+	MapArchBuilder.add_static_box(arch, "CurbWest", Vector3(-5.55, 0.05, s_mid), Vector3(0.18, 0.10, s_span), curb_mat, false)
+	MapArchBuilder.add_static_box(arch, "CurbEast", Vector3(5.55, 0.05, s_mid), Vector3(0.18, 0.10, s_span), curb_mat, false)
+	MapArchBuilder.add_static_box(arch, "VaultSouthForecourt", Vector3(0.0, 0.014, 21.6), Vector3(29.0, 0.028, 10.6), plaza_mat, false)
+
+	var dash_z: float = 21.0
+	var dash_idx: int = 0
+	while dash_z <= z_max - 4.0:
+		MapArchBuilder.add_static_box(
+			arch, "RoadDash_%d" % dash_idx, Vector3(0.0, 0.026, dash_z), Vector3(0.20, 0.01, 2.6), line_mat, false
+		)
+		dash_z += 5.2
+		dash_idx += 1
+
+	MapArchBuilder.add_street_lamp(arch, "StreetLamp_SouthW", Vector3(-7.2, 0.0, 42.0))
+	MapArchBuilder.add_street_lamp(arch, "StreetLamp_SouthE", Vector3(7.2, 0.0, 31.0))
+	MapArchBuilder.add_street_lamp(arch, "StreetLamp_PlazaW", Vector3(-14.6, 0.0, 20.5))
+	MapArchBuilder.add_street_lamp(arch, "StreetLamp_PlazaE", Vector3(14.6, 0.0, 20.5))
+
+	# North Police Precinct Service Road (`z = -39.5 .. -10.5` — strictly outside SecretVaultComplex!)
+	var n_min: float = -39.5
+	var n_max: float = -10.5
+	var n_span: float = n_max - n_min
+	var n_mid: float = (n_min + n_max) * 0.5
+	MapArchBuilder.add_static_box(arch, "NorthPrecinctRoad", Vector3(0.0, 0.01, n_mid), Vector3(11.0, 0.02, n_span), road_mat, false)
+	MapArchBuilder.add_static_box(arch, "NorthSidewalkWest", Vector3(-6.6, 0.025, n_mid), Vector3(2.2, 0.05, n_span), walk_mat, false)
+	MapArchBuilder.add_static_box(arch, "NorthSidewalkEast", Vector3(6.6, 0.025, n_mid), Vector3(2.2, 0.05, n_span), walk_mat, false)
+	MapArchBuilder.add_static_box(arch, "NorthCurbWest", Vector3(-5.55, 0.05, n_mid), Vector3(0.18, 0.10, n_span), curb_mat, false)
+	MapArchBuilder.add_static_box(arch, "NorthCurbEast", Vector3(5.55, 0.05, n_mid), Vector3(0.18, 0.10, n_span), curb_mat, false)
+	MapArchBuilder.add_static_box(arch, "StationForecourt", Vector3(0.0, 0.015, n_min - 1.5), Vector3(15.6, 0.03, 3.2), plaza_mat, false)
+	MapArchBuilder.add_static_box(arch, "VaultNorthExitPad", Vector3(0.0, 0.014, -9.4), Vector3(9.6, 0.028, 2.2), plaza_mat, false)
+
+	var n_dash_z: float = n_min + 3.0
+	while n_dash_z <= n_max - 2.5:
+		MapArchBuilder.add_static_box(
+			arch, "RoadDash_%d" % dash_idx, Vector3(0.0, 0.026, n_dash_z), Vector3(0.20, 0.01, 2.6), line_mat, false
+		)
+		n_dash_z += 5.2
+		dash_idx += 1
+
+	MapArchBuilder.add_street_lamp(arch, "StreetLamp_NorthW", Vector3(-7.2, 0.0, -16.0))
+	MapArchBuilder.add_street_lamp(arch, "StreetLamp_NorthE", Vector3(7.2, 0.0, -30.0))
+
+	_footprint_exclusions.append(Rect2(-12.5, z_max - 14.0, 9.0, 11.0))
+	_footprint_exclusions.append(Rect2(-15.5, 16.0, 31.0, 11.2))
+
+	var tree_z: float = z_max - 4.0
+	var t_idx: int = 0
+	while tree_z >= z_terrain_min + 6.0:
+		var is_pine: bool = (t_idx % 2 == 0)
+		var g_left: String = "res://assets/models/props/pine_tree.glb" if is_pine else "res://assets/models/props/oak_tree.glb"
+		var g_right: String = "res://assets/models/props/oak_tree.glb" if is_pine else "res://assets/models/props/pine_tree.glb"
+		var s_val: float = 1.05 + float(t_idx % 3) * 0.14
+		MapArchBuilder.add_scenic_prop(
+			arch, "PerimeterTreeW_%d" % t_idx, Vector3(-28.5 - float(t_idx % 3) * 1.8, 0.0, tree_z), float(t_idx * 37), g_left, Vector3(0.5, 2.4, 0.5), Color(0.16, 0.42, 0.22), false, false, s_val
+		)
+		MapArchBuilder.add_scenic_prop(
+			arch, "PerimeterTreeE_%d" % t_idx, Vector3(28.5 + float((t_idx + 1) % 3) * 1.8, 0.0, tree_z - 3.0), float(t_idx * 53), g_right, Vector3(0.5, 2.4, 0.5), Color(0.18, 0.44, 0.22), false, false, s_val
+		)
+		tree_z -= 13.5
+		t_idx += 1
 
 
 func _build_secret_vault_geometry(arch: Node3D) -> void:
-	_build_street_spine(arch, -62.0, -39.5, 52.0)
+	_build_secret_vault_exterior_spine(arch)
 	_build_police_facade_accents(arch, -48.0)
 
 	_footprint_exclusions.append(Rect2(-17.0, -9.0, 34.0, 26.0))
 
-	var steel_mat: StandardMaterial3D = MapArchBuilder.make_textured_mat("concrete_floor.png", Color(0.24, 0.28, 0.35), 0.35, 0.45, 0.72)
-	var floor_vault_mat: StandardMaterial3D = MapArchBuilder.make_textured_mat("concrete_floor.png", Color(0.32, 0.35, 0.42), 0.30, 0.55, 0.28)
+	var steel_mat: StandardMaterial3D = MapArchBuilder.make_textured_mat("concrete_floor.png", Color(0.36, 0.41, 0.50), 0.35, 0.54, 0.22)
+	var marble_bulkhead_mat: StandardMaterial3D = MapArchBuilder.make_textured_mat("plaster_siding.png", Color(0.34, 0.38, 0.46), 0.38, 0.56, 0.20)
+	var floor_vault_mat: StandardMaterial3D = MapArchBuilder.make_textured_mat("concrete_floor.png", Color(0.34, 0.38, 0.45), 0.30, 0.58, 0.18)
 	var gold_mat: StandardMaterial3D = MapArchBuilder.make_flat_mat(
 		Color(1.0, 0.80, 0.18), 0.20, 0.92, Color(0.32, 0.22, 0.03), 0.75
 	)
@@ -798,16 +973,39 @@ func _build_secret_vault_geometry(arch: Node3D) -> void:
 	MapArchBuilder.add_static_box(vault, "VaultFloor", Vector3(0.0, 0.02, 0.0), Vector3(31.8, 0.04, 23.8), floor_vault_mat, false)
 	MapArchBuilder.add_static_box(vault, "VaultRoof", Vector3(0.0, 5.2, 0.0), Vector3(32.4, 0.5, 24.4), steel_mat, true, false)
 	MapArchBuilder.add_static_box(vault, "VaultCornice", Vector3(0.0, 5.52, 0.0), Vector3(32.8, 0.18, 24.8), gold_mat, false)
-	MapArchBuilder.add_wall_with_doorway_x(vault, "VaultSouthFront", Vector3(0.0, 0.0, 12.0), 32.0, 5.0, 0.45, 0.0, 1.4, 2.3, steel_mat)
-	MapArchBuilder.add_wall_with_doorway_x(vault, "VaultNorthExit", Vector3(0.0, 0.0, -12.0), 32.0, 5.0, 0.45, 0.0, 1.4, 2.3, steel_mat)
+	MapArchBuilder.add_wall_with_doorway_x(vault, "VaultSouthFront", Vector3(0.0, 0.0, 12.0), 32.0, 5.0, 0.45, 0.0, 1.10, 2.20, steel_mat)
+	MapArchBuilder.add_door_frame_trim_x(vault, "VaultSouthDoorTrim", Vector3(0.0, 0.0, 12.0), 0.0, 1.10, 2.20, 0.45, gold_mat)
+	MapArchBuilder.add_wall_with_doorway_x(vault, "VaultNorthExit", Vector3(0.0, 0.0, -12.0), 32.0, 5.0, 0.45, 0.0, 1.10, 2.20, steel_mat)
+	MapArchBuilder.add_door_frame_trim_x(vault, "VaultNorthDoorTrim", Vector3(0.0, 0.0, -12.0), 0.0, 1.10, 2.20, 0.45, gold_mat)
 	MapArchBuilder.add_static_box(vault, "VaultWestWall", Vector3(-16.0, 2.5, 0.0), Vector3(0.45, 5.0, 24.0), steel_mat, true)
 	MapArchBuilder.add_static_box(vault, "VaultEastWall", Vector3(16.0, 2.5, 0.0), Vector3(0.45, 5.0, 24.0), steel_mat, true)
 	MapArchBuilder.add_static_box(vault, "VaultGoldPillarL", Vector3(-6.0, 2.5, 0.0), Vector3(1.2, 5.0, 1.2), gold_mat, true)
 	MapArchBuilder.add_static_box(vault, "VaultGoldPillarR", Vector3(6.0, 2.5, 0.0), Vector3(1.2, 5.0, 1.2), gold_mat, true)
 
+	# Full-Width Interior Marble & Gold Security Chokepoint Archways Anchoring VaultLaserSouth & VaultLaserNorth!
+	MapArchBuilder.add_wall_with_doorway_x(vault, "VaultSecurityBulkheadSouth", Vector3(0.0, 0.0, 9.8), 31.6, 5.0, 0.38, 0.0, 2.80, 3.35, marble_bulkhead_mat)
+	MapArchBuilder.add_door_frame_trim_x(vault, "VaultChokeTrimSouth", Vector3(0.0, 0.0, 9.8), 0.0, 2.80, 3.35, 0.38, gold_mat)
+	MapArchBuilder.add_static_box(vault, "VaultArchPillarSL", Vector3(-1.52, 1.72, 9.8), Vector3(0.28, 3.44, 0.54), gold_mat, true)
+	MapArchBuilder.add_static_box(vault, "VaultArchPillarSR", Vector3(1.52, 1.72, 9.8), Vector3(0.28, 3.44, 0.54), gold_mat, true)
+
+	MapArchBuilder.add_wall_with_doorway_x(vault, "VaultSecurityBulkheadNorth", Vector3(0.0, 0.0, -10.2), 31.6, 5.0, 0.38, 0.0, 2.80, 3.35, marble_bulkhead_mat)
+	MapArchBuilder.add_door_frame_trim_x(vault, "VaultChokeTrimNorth", Vector3(0.0, 0.0, -10.2), 0.0, 2.80, 3.35, 0.38, gold_mat)
+	MapArchBuilder.add_static_box(vault, "VaultArchPillarNL", Vector3(-1.52, 1.72, -10.2), Vector3(0.28, 3.44, 0.54), gold_mat, true)
+	MapArchBuilder.add_static_box(vault, "VaultArchPillarNR", Vector3(1.52, 1.72, -10.2), Vector3(0.28, 3.44, 0.54), gold_mat, true)
+
 	MapArchBuilder.add_architectural_wall_plaque(
 		vault, "VaultFasciaSign", Vector3(0.0, 3.65, 12.26), 0.0, Vector2(5.4, 0.56), "FEDERAL BULLION VAULT", Color(1.0, 0.84, 0.28), 0.0062
 	)
+	for fx_sign: float in [-4.2, 4.2]:
+		var fac_spot: SpotLight3D = SpotLight3D.new()
+		fac_spot.name = "VaultFacadeSpot_%s" % str(fx_sign)
+		fac_spot.position = Vector3(fx_sign, 4.55, 13.4)
+		fac_spot.rotation_degrees = Vector3(-52.0, 180.0, 0.0)
+		fac_spot.light_color = Color(1.0, 0.88, 0.64)
+		fac_spot.light_energy = 1.65
+		fac_spot.spot_range = 12.0
+		fac_spot.spot_angle = 56.0
+		vault.add_child(fac_spot)
 
 	MapArchBuilder.add_furniture_prop(
 		vault, "VaultTableWest", Vector3(-2.8, 0.0, 3.0), 0.0, "res://assets/models/props/wood_desk.glb", Vector3(1.42, 0.75, 0.74), Color(0.24, 0.28, 0.35)
@@ -820,30 +1018,102 @@ func _build_secret_vault_geometry(arch: Node3D) -> void:
 	)
 
 	var vault_world_aabb: AABB = AABB(Vector3(-15.7, -0.2, -7.7), Vector3(31.4, 5.2, 23.4))
+	# Mounted safes placed at local `z = -3.0` (world `z = +1.0`), 6.5m clear of VaultLockerWest/East at world `z = +7.5` (`0.00 m³` AABB overlap!)
 	_spawn_wave5_interactable(
 		vault, "res://entities/interactables/mounted_safe_3d.tscn", "res://entities/interactables/mounted_safe_3d.gd",
-		"VaultMountedSafeWest", Vector3(-14.9, 0.0, 0.0), 90.0,
+		"VaultMountedSafeWest", Vector3(-15.1, 0.0, -3.0), 90.0,
 		{"combo_digits": PackedInt32Array([10, 50, 90]), "contained_item_ids": PackedStringArray(["black_card", "crypto_wallet", "cash_bundle"])},
 		Vector3(0.88, 1.05, 0.82)
 	)
 	_spawn_wave5_interactable(
 		vault, "res://entities/interactables/mounted_safe_3d.tscn", "res://entities/interactables/mounted_safe_3d.gd",
-		"VaultMountedSafeEast", Vector3(14.9, 0.0, 0.0), -90.0,
+		"VaultMountedSafeEast", Vector3(15.1, 0.0, -3.0), -90.0,
 		{"combo_digits": PackedInt32Array([77, 33, 11]), "contained_item_ids": PackedStringArray(["black_card", "crypto_wallet", "cash_bundle"])},
 		Vector3(0.88, 1.05, 0.82)
 	)
 	var vb_node: Node3D = _spawn_wave5_interactable(
 		vault, "res://entities/interactables/breaker_box_3d.tscn", "res://entities/interactables/breaker_box_3d.gd",
-		"VaultBreakerBox", Vector3(-16.25, 1.45, 9.0), -90.0
+		"VaultBreakerBox", Vector3(-15.72, 1.45, 10.9), 90.0
 	)
 	_configure_light_zone_world_aabb(vb_node, vault_world_aabb)
 
-	for lp: Vector3 in [Vector3(0.0, 4.9, 0.0), Vector3(-9.0, 4.9, 0.0), Vector3(9.0, 4.9, 0.0)]:
-		MapArchBuilder.add_hanging_industrial_lamp(vault, "VaultSpotlight_%s" % str(lp.x), lp, 0.85, Color(1.0, 0.86, 0.48), 2.5, 16.0, 58.0)
+	MapArchBuilder.add_static_box(
+		vault, "VaultDetectorConduit", Vector3(0.0, 4.06, 1.8), Vector3(0.08, 1.78, 0.08), steel_mat, false
+	)
+	MapArchBuilder.add_static_box(
+		vault, "VaultDetectorJunction", Vector3(0.0, 3.17, 1.8), Vector3(0.32, 0.05, 0.32), gold_mat, false
+	)
+	var v_smoke: Node3D = _spawn_wave5_interactable(
+		vault,
+		"res://entities/interactables/smoke_detector_3d.tscn",
+		"res://entities/interactables/smoke_detector_3d.gd",
+		"VaultSmokeDetector",
+		Vector3(0.0, 3.15, 1.8),
+		0.0,
+		{"house_id": "SecretVaultComplex", "house_interior_aabb_world": vault_world_aabb}
+	)
+	_link_smoke_detector_to_breaker(v_smoke, vb_node)
+
+	# Wave C3: Dual-Beam Security Archway LaserTripwire3D Barriers & Executive Laptops inside Secret Vault
+	var v_laser_s: Node3D = _spawn_wave5_interactable(
+		vault,
+		"res://entities/interactables/laser_tripwire_3d.tscn",
+		"res://entities/interactables/laser_tripwire_3d.gd",
+		"VaultLaserSouth",
+		Vector3(0.0, 0.92, 9.8),
+		0.0,
+		{"beam_length": 2.76, "span_length": 2.76, "dual_beam": true, "house_interior_aabb_world": vault_world_aabb}
+	)
+	_align_laser_tripwire_and_link_breaker(v_laser_s, false, vb_node)
+	var v_laser_n: Node3D = _spawn_wave5_interactable(
+		vault,
+		"res://entities/interactables/laser_tripwire_3d.tscn",
+		"res://entities/interactables/laser_tripwire_3d.gd",
+		"VaultLaserNorth",
+		Vector3(0.0, 0.92, -10.2),
+		0.0,
+		{"beam_length": 2.76, "span_length": 2.76, "dual_beam": true, "house_interior_aabb_world": vault_world_aabb}
+	)
+	_align_laser_tripwire_and_link_breaker(v_laser_n, false, vb_node)
+	_spawn_world_loot_item(vault, "VaultLuxuryLaptopWest", "luxury_laptop", Vector3(-2.8, 0.84, 3.0))
+	_spawn_world_loot_item(vault, "VaultLuxuryLaptopEast", "luxury_laptop", Vector3(2.8, 0.84, 3.0))
+
+	# Full 12-fixture vault ceiling lighting grid illuminating center, 4 corners, West/East safe wings, and breaker vestibule!
+	var vault_lamp_positions: Array[Vector3] = [
+		Vector3(0.0, 4.9, 0.0),
+		Vector3(-9.0, 4.9, 0.0),
+		Vector3(9.0, 4.9, 0.0),
+		Vector3(-12.2, 4.9, -6.8),
+		Vector3(12.2, 4.9, -6.8),
+		Vector3(-12.2, 4.9, 6.8),
+		Vector3(12.2, 4.9, 6.8),
+		Vector3(-13.4, 4.9, -2.5),
+		Vector3(13.4, 4.9, -2.5),
+		Vector3(0.0, 4.9, 10.9),
+		Vector3(-12.6, 4.9, 10.9),
+		Vector3(0.0, 4.9, -11.1),
+	]
+	for l_i: int in range(vault_lamp_positions.size()):
+		var lp: Vector3 = vault_lamp_positions[l_i]
+		MapArchBuilder.add_hanging_industrial_lamp(vault, "VaultSpotlight_%d" % l_i, lp, 0.85, Color(1.0, 0.86, 0.48), 2.45, 16.5, 60.0)
 
 	MapArchBuilder.populate_lawn_grass_multimesh(
 		arch, "DistrictWindGrass", Rect2(-26.8, -37.5, 53.6, 85.0), _footprint_exclusions, 900, 303, 7.9
 	)
+	MapArchBuilder.populate_firefly_motes_multimesh(
+		arch, "DistrictFireflyMotes", Rect2(-26.0, -36.5, 52.0, 82.0), _footprint_exclusions, 135, 3303, 7.9
+	)
+	_spawn_villa_yard_guard_dog(
+		"GuardDog_VaultPlazaWest",
+		Vector3(-13.5, 0.0, 26.0),
+		PackedVector3Array([Vector3(-13.5, 0.0, 31.5), Vector3(-13.5, 0.0, 20.5)])
+	)
+	_spawn_villa_yard_guard_dog(
+		"GuardDog_VaultPlazaEast",
+		Vector3(13.5, 0.0, 26.0),
+		PackedVector3Array([Vector3(13.5, 0.0, 31.5), Vector3(13.5, 0.0, 20.5)])
+	)
+	_spawn_street_police_interceptor("StreetPoliceInterceptor", Vector3(-2.6, 0.05, 26.5), 22.8, 37.5)
 
 
 func _build_district_navigation_region() -> void:
@@ -989,6 +1259,7 @@ func _check_and_trigger_insider_intel() -> void:
 
 
 ## Highlights all MountedSafe3D, heavy_safe, and secret_dossier_* locations through walls for `duration_sec` (25s)!
+## Uses `insider_ping.gdshader` translucent pulsing cyan-gold Fresnel rim (no opaque solid blocks!).
 func trigger_insider_intel_pings(duration_sec: float = 25.0) -> int:
 	if not is_inside_tree():
 		return 0
@@ -997,13 +1268,7 @@ func trigger_insider_intel_pings(duration_sec: float = 25.0) -> int:
 	if targets.is_empty():
 		return 0
 
-	var intel_mat: StandardMaterial3D = StandardMaterial3D.new()
-	intel_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	intel_mat.no_depth_test = true
-	intel_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	intel_mat.albedo_color = Color(0.24, 0.96, 0.86, 0.62)
-	intel_mat.grow = true
-	intel_mat.grow_amount = 0.034
+	var intel_mat: Material = _make_insider_ping_material()
 
 	for tgt: Node3D in targets:
 		if tgt == null or not is_instance_valid(tgt):
@@ -1058,3 +1323,267 @@ func _apply_material_overlay_recursive(node: Node, mat: Material) -> void:
 		(node as MeshInstance3D).material_overlay = mat
 	for ch: Node in node.get_children():
 		_apply_material_overlay_recursive(ch, mat)
+
+
+static var _insider_ping_shader_cache: Shader = null
+
+
+static func _make_insider_ping_material() -> ShaderMaterial:
+	var sh: Shader = _insider_ping_shader_cache
+	if sh == null:
+		var ping_path: String = "res://assets/shaders/insider_ping.gdshader"
+		if ResourceLoader.exists(ping_path):
+			sh = load(ping_path) as Shader
+			_insider_ping_shader_cache = sh
+		elif FileAccess.file_exists(ping_path):
+			var p_code: String = FileAccess.get_file_as_string(ping_path)
+			if not p_code.is_empty():
+				sh = Shader.new()
+				sh.code = p_code
+				_insider_ping_shader_cache = sh
+
+	if sh == null:
+		sh = Shader.new()
+		sh.code = """shader_type spatial;
+render_mode blend_mix, depth_test_disabled, depth_draw_never, cull_back, unshaded;
+uniform vec4 rim_color : source_color = vec4(0.24, 0.96, 0.86, 0.35);
+void fragment() {
+	float ndv = clamp(abs(dot(normalize(NORMAL), normalize(VIEW))), 0.0, 1.0);
+	float fresnel = pow(1.0 - ndv, 2.2);
+	float pulse = 0.82 + 0.18 * sin(TIME * 4.2);
+	ALBEDO = mix(rim_color.rgb, vec3(1.0, 0.86, 0.34), fresnel * 0.42);
+	ALPHA = clamp((0.06 + rim_color.a * fresnel) * pulse, 0.04, 0.42);
+}
+"""
+	var smat: ShaderMaterial = ShaderMaterial.new()
+	smat.shader = sh
+	return smat
+
+
+func _spawn_world_loot_item(parent: Node3D, node_name: String, item_id_str: String, local_pos: Vector3) -> Node3D:
+	var item_scene_path: String = "res://entities/items/world_item_3d.tscn"
+	if not ResourceLoader.exists(item_scene_path):
+		return null
+	var ps: PackedScene = load(item_scene_path) as PackedScene
+	if ps == null:
+		return null
+	var wi: Node3D = ps.instantiate() as Node3D
+	if wi == null:
+		return null
+	wi.name = node_name
+	wi.position = local_pos
+	if "item_id" in wi:
+		wi.set("item_id", item_id_str)
+	parent.add_child(wi)
+	if wi.has_method("setup_from_item_id"):
+		wi.call("setup_from_item_id", item_id_str, false)
+	return wi
+
+
+func _spawn_villa_yard_guard_dog(node_name: String, world_pos: Vector3, waypoints: PackedVector3Array) -> Node3D:
+	if get_node_or_null(node_name) != null:
+		return get_node_or_null(node_name) as Node3D
+	var dog_inst: Node3D = null
+	for p: String in [
+		"res://entities/npc/guard_dog.tscn",
+		"res://entities/npc/guard_dog_3d.tscn",
+	]:
+		if ResourceLoader.exists(p):
+			var ps: PackedScene = load(p) as PackedScene
+			if ps != null:
+				dog_inst = ps.instantiate() as Node3D
+				if dog_inst != null:
+					break
+	if dog_inst == null and ResourceLoader.exists("res://entities/npc/guard_dog_3d.gd"):
+		var scr: GDScript = load("res://entities/npc/guard_dog_3d.gd") as GDScript
+		if scr != null:
+			var obj: Variant = scr.new()
+			if obj is Node3D:
+				dog_inst = obj as Node3D
+	if dog_inst == null:
+		return null
+
+	dog_inst.name = node_name
+	dog_inst.position = world_pos
+	if "patrol_waypoints" in dog_inst:
+		dog_inst.set("patrol_waypoints", waypoints)
+	if "npc_display_name_vi" in dog_inst:
+		dog_inst.set("npc_display_name_vi", "Chó Nghiệp Vụ Canh Sân")
+	add_child(dog_inst)
+	return dog_inst
+
+
+func _align_laser_tripwire_and_link_breaker(laser_node: Node3D, span_along_z: bool, breaker_node: Node3D) -> void:
+	if laser_node == null or not is_instance_valid(laser_node):
+		return
+	if breaker_node != null and is_instance_valid(breaker_node):
+		for prop_name: String in ["linked_breaker_box", "breaker_box", "linked_breaker"]:
+			if prop_name in laser_node:
+				laser_node.set(prop_name, breaker_node)
+		if laser_node.has_method("bind_breaker_box"):
+			laser_node.call("bind_breaker_box", breaker_node)
+		elif laser_node.has_method("set_breaker_box"):
+			laser_node.call("set_breaker_box", breaker_node)
+
+	var local_span: Vector3 = _detect_local_beam_extents(laser_node)
+	if local_span.x > local_span.z * 1.35:
+		laser_node.rotation_degrees.y = 90.0 if span_along_z else 0.0
+	elif local_span.z > local_span.x * 1.35:
+		laser_node.rotation_degrees.y = 0.0 if span_along_z else 90.0
+
+
+func _detect_local_beam_extents(node: Node) -> Vector3:
+	var best: Vector3 = Vector3.ZERO
+	for ch: Node in node.get_children():
+		if ch is CollisionShape3D and (ch as CollisionShape3D).shape is BoxShape3D:
+			var sz: Vector3 = ((ch as CollisionShape3D).shape as BoxShape3D).size
+			if maxf(sz.x, sz.z) > maxf(best.x, best.z):
+				best = sz
+		elif ch is MeshInstance3D and (ch as MeshInstance3D).mesh != null:
+			var aabb_sz: Vector3 = (ch as MeshInstance3D).mesh.get_aabb().size
+			if maxf(aabb_sz.x, aabb_sz.z) > maxf(best.x, best.z):
+				best = aabb_sz
+		var sub: Vector3 = _detect_local_beam_extents(ch)
+		if maxf(sub.x, sub.z) > maxf(best.x, best.z):
+			best = sub
+	return best
+
+
+func _spawn_street_police_interceptor(node_name: String, world_pos: Vector3, z_north: float, z_south: float) -> Node3D:
+	if get_node_or_null(node_name) != null:
+		return get_node_or_null(node_name) as Node3D
+	var cruiser_inst: Node3D = null
+	for p: String in [
+		"res://entities/npc/police_interceptor.tscn",
+		"res://entities/npc/police_interceptor_3d.tscn",
+		"res://entities/vehicles/police_interceptor_3d.tscn",
+	]:
+		if ResourceLoader.exists(p):
+			var ps: PackedScene = load(p) as PackedScene
+			if ps != null:
+				cruiser_inst = ps.instantiate() as Node3D
+				if cruiser_inst != null:
+					break
+	if cruiser_inst == null:
+		for sp: String in [
+			"res://entities/npc/police_interceptor_3d.gd",
+			"res://entities/vehicles/police_interceptor_3d.gd",
+		]:
+			if ResourceLoader.exists(sp):
+				var scr: GDScript = load(sp) as GDScript
+				if scr != null:
+					var obj: Variant = scr.new()
+					if obj is Node3D:
+						cruiser_inst = obj as Node3D
+						break
+	if cruiser_inst == null:
+		return null
+
+	cruiser_inst.name = node_name
+	cruiser_inst.position = world_pos
+	var waypoints: PackedVector3Array = PackedVector3Array([
+		Vector3(world_pos.x, world_pos.y, z_north),
+		Vector3(world_pos.x, world_pos.y, z_south),
+	])
+	if "patrol_waypoints" in cruiser_inst:
+		cruiser_inst.set("patrol_waypoints", waypoints)
+	if "lane_x" in cruiser_inst:
+		cruiser_inst.set("lane_x", world_pos.x)
+	if "route_start_z" in cruiser_inst:
+		cruiser_inst.set("route_start_z", z_north)
+	if "route_end_z" in cruiser_inst:
+		cruiser_inst.set("route_end_z", z_south)
+	if "patrol_min_z" in cruiser_inst:
+		cruiser_inst.set("patrol_min_z", minf(z_north, z_south))
+	if "patrol_max_z" in cruiser_inst:
+		cruiser_inst.set("patrol_max_z", maxf(z_north, z_south))
+	if "route_min_z" in cruiser_inst:
+		cruiser_inst.set("route_min_z", minf(z_north, z_south))
+	if "route_max_z" in cruiser_inst:
+		cruiser_inst.set("route_max_z", maxf(z_north, z_south))
+	add_child(cruiser_inst)
+	return cruiser_inst
+
+
+func _link_smoke_detector_to_breaker(smoke_node: Node3D, breaker_node: Node3D) -> void:
+	if smoke_node == null or not is_instance_valid(smoke_node) or breaker_node == null or not is_instance_valid(breaker_node):
+		return
+	for prop_name: String in ["linked_breaker_box", "breaker_box", "linked_breaker"]:
+		if prop_name in smoke_node:
+			smoke_node.set(prop_name, breaker_node)
+	if smoke_node.has_method("bind_breaker_box"):
+		smoke_node.call("bind_breaker_box", breaker_node)
+	elif smoke_node.has_method("set_breaker_box"):
+		smoke_node.call("set_breaker_box", breaker_node)
+
+	if breaker_node.has_signal("breaker_toggled"):
+		var weak_smoke: WeakRef = weakref(smoke_node)
+		breaker_node.connect("breaker_toggled", func(lights_on_now: bool, peer_id: int) -> void:
+			if lights_on_now:
+				return
+			var s_obj: Object = weak_smoke.get_ref()
+			if s_obj is Node and is_instance_valid(s_obj):
+				var sn: Node = s_obj as Node
+				if "is_disabled" in sn and bool(sn.get("is_disabled")):
+					return
+				if sn.has_method("on_house_breaker_cut"):
+					sn.call("on_house_breaker_cut", peer_id)
+				elif sn.has_method("disable_detector"):
+					sn.call("disable_detector", peer_id, "breaker_box")
+		)
+
+
+func _spawn_street_armored_truck(node_name: String, world_pos: Vector3, z_north: float, z_south: float) -> Node3D:
+	if get_node_or_null(node_name) != null:
+		return get_node_or_null(node_name) as Node3D
+	var truck_inst: Node3D = null
+	for p: String in [
+		"res://entities/vehicles/armored_truck_3d.tscn",
+		"res://entities/vehicles/armored_truck.tscn",
+		"res://entities/npc/armored_truck_3d.tscn",
+	]:
+		if ResourceLoader.exists(p):
+			var ps: PackedScene = load(p) as PackedScene
+			if ps != null:
+				truck_inst = ps.instantiate() as Node3D
+				if truck_inst != null:
+					break
+	if truck_inst == null:
+		for sp: String in [
+			"res://entities/vehicles/armored_truck_3d.gd",
+			"res://entities/npc/armored_truck_3d.gd",
+		]:
+			if ResourceLoader.exists(sp):
+				var scr: GDScript = load(sp) as GDScript
+				if scr != null:
+					var obj: Variant = scr.new()
+					if obj is Node3D:
+						truck_inst = obj as Node3D
+						break
+	if truck_inst == null:
+		return null
+
+	truck_inst.name = node_name
+	truck_inst.position = world_pos
+	var waypoints: PackedVector3Array = PackedVector3Array([
+		Vector3(world_pos.x, world_pos.y, z_north),
+		Vector3(world_pos.x, world_pos.y, z_south),
+	])
+	if "patrol_waypoints" in truck_inst:
+		truck_inst.set("patrol_waypoints", waypoints)
+	if "lane_x" in truck_inst:
+		truck_inst.set("lane_x", world_pos.x)
+	if "route_start_z" in truck_inst:
+		truck_inst.set("route_start_z", z_north)
+	if "route_end_z" in truck_inst:
+		truck_inst.set("route_end_z", z_south)
+	if "route_min_z" in truck_inst:
+		truck_inst.set("route_min_z", minf(z_north, z_south))
+	if "route_max_z" in truck_inst:
+		truck_inst.set("route_max_z", maxf(z_north, z_south))
+	if "patrol_min_z" in truck_inst:
+		truck_inst.set("patrol_min_z", minf(z_north, z_south))
+	if "patrol_max_z" in truck_inst:
+		truck_inst.set("patrol_max_z", maxf(z_north, z_south))
+	add_child(truck_inst)
+	return truck_inst

@@ -106,6 +106,17 @@ func _sync_child_light_switches(turn_on: bool, peer_id: int) -> void:
 			if house_aabb.has_point((sw as Node3D).global_position):
 				if sw.has_method("set_lights_state"):
 					sw.call("set_lights_state", turn_on, peer_id, true)
+	if not turn_on:
+		for lt: Node in get_tree().get_nodes_in_group("laser_tripwire"):
+			if lt is Node3D and is_instance_valid(lt) and (lt as Node3D).is_inside_tree():
+				if house_aabb.has_point((lt as Node3D).global_position):
+					if lt.has_method("on_house_breaker_cut"):
+						lt.call("on_house_breaker_cut", peer_id)
+		for sd: Node in get_tree().get_nodes_in_group("smoke_detector"):
+			if sd is Node3D and is_instance_valid(sd) and (sd as Node3D).is_inside_tree():
+				if house_aabb.has_point((sd as Node3D).global_position):
+					if sd.has_method("on_house_breaker_cut"):
+						sd.call("on_house_breaker_cut", peer_id)
 
 
 func refresh_controlled_lights() -> void:

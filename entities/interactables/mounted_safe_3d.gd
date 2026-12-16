@@ -25,6 +25,7 @@ var _safe_door_node: Node3D = null
 var _dial_wheel_node: Node3D = null
 var _door_tween: Tween = null
 var _torch_noise_cooldown: float = 0.0
+var _last_live_blowtorch_usec: int = 0
 
 @onready var collision_shape: CollisionShape3D = get_node_or_null("CollisionShape3D") as CollisionShape3D
 @onready var visual_root: Node3D = get_node_or_null("VisualRoot") as Node3D
@@ -50,6 +51,17 @@ func _process(delta: float) -> void:
 
 func get_interaction_prompt(player: Node = null) -> String:
 	if is_unlocked:
+		var items: Array[WorldItem3D] = get_spawned_items()
+		if not items.is_empty():
+			var aimed: WorldItem3D = null
+			if player != null and player.has_method("_get_aim_origin") and player.has_method("_get_aim_direction"):
+				aimed = find_aimed_contained_item(
+					player.call("_get_aim_origin") as Vector3,
+					player.call("_get_aim_direction") as Vector3
+				)
+			if aimed == null:
+				aimed = items[0]
+			return aimed.get_interaction_prompt()
 		return "%s (Đã mở khóa)" % display_name_vi
 	var peer_id: int = int(player.get("peer_id")) if (player != null and "peer_id" in player) else 1
 	if player != null and player.has_method("get_equipped_item_id") and str(player.call("get_equipped_item_id")) == "blowtorch":
@@ -103,6 +115,18 @@ func get_acoustic_db_at_dial(dial_val: int, has_stethoscope: bool = true) -> flo
 
 func interact(player: Node = null) -> bool:
 	if is_unlocked:
+		var items: Array[WorldItem3D] = get_spawned_items()
+		if not items.is_empty() and player != null:
+			var target_item: WorldItem3D = null
+			if player.has_method("_get_aim_origin") and player.has_method("_get_aim_direction"):
+				target_item = find_aimed_contained_item(
+					player.call("_get_aim_origin") as Vector3,
+					player.call("_get_aim_direction") as Vector3
+				)
+			if target_item == null:
+				target_item = items[0]
+			if target_item != null:
+				return target_item.interact(player)
 		return false
 	var peer_id: int = int(player.get("peer_id")) if (player != null and "peer_id" in player) else 1
 
@@ -110,8 +134,9 @@ func interact(player: Node = null) -> bool:
 	if player != null and player.has_method("get_equipped_item_id"):
 		if str(player.call("get_equipped_item_id")) == "blowtorch":
 			var is_live_torch: bool = bool(player.get("_is_live_input_interaction")) if ("_is_live_input_interaction" in player) else false
-			var step_dt: float = 0.36 if is_live_torch else blowtorch_duration_sec
-			var torch_res: Dictionary = apply_blowtorch_step(peer_id, step_dt)
+			if is_live_torch:
+				return try_blowtorch_from_player(player)
+			var torch_res: Dictionary = apply_blowtorch_step(peer_id, blowtorch_duration_sec)
 			return bool(torch_res.get("ok", false))
 
 	var is_live: bool = (
@@ -205,6 +230,22 @@ func _rpc_request_submit_digit(requester_peer_id: int, dial_val: int) -> void:
 		submit_dial_digit(sender if sender > 0 else requester_peer_id, dial_val)
 
 
+func try_blowtorch_from_player(player: Node) -> bool:
+	if is_unlocked:
+		return true
+	var peer_id: int = int(player.get("peer_id")) if (player != null and "peer_id" in player) else 1
+	var now_usec: int = Time.get_ticks_usec()
+	var step_dt: float = 0.05
+	if _last_live_blowtorch_usec > 0:
+		var elapsed_sec: float = float(now_usec - _last_live_blowtorch_usec) / 1000000.0
+		step_dt = 0.05 if elapsed_sec > 0.35 else clampf(elapsed_sec, 0.0, 0.15)
+	_last_live_blowtorch_usec = now_usec
+	if step_dt <= 0.0005:
+		return false
+	var res: Dictionary = apply_blowtorch_step(peer_id, step_dt)
+	return bool(res.get("ok", false))
+
+
 func apply_blowtorch_step(peer_id: int, delta: float) -> Dictionary:
 	if is_unlocked:
 		return {"ok": true, "progress": 1.0, "is_unlocked": true, "unlocked": true}
@@ -283,9 +324,44 @@ func _rpc_sync_safe_state(
 func get_spawned_items() -> Array[WorldItem3D]:
 	var out: Array[WorldItem3D] = []
 	for wi: WorldItem3D in _spawned_items:
-		if wi != null and is_instance_valid(wi) and not wi.is_sold_or_consumed:
+		if (
+			wi != null
+			and is_instance_valid(wi)
+			and not wi.is_sold_or_consumed
+			and not wi.is_being_carried
+			and not wi.detached_from_container
+		):
 			out.append(wi)
 	return out
+
+
+func find_aimed_contained_item(ray_origin: Vector3, ray_dir: Vector3, max_perp_dist: float = 0.48) -> WorldItem3D:
+	if not is_unlocked:
+		return null
+	var items: Array[WorldItem3D] = get_spawned_items()
+	if items.is_empty():
+		return null
+	var norm_dir: Vector3 = ray_dir.normalized()
+	if norm_dir.length_squared() < 0.0001:
+		return items[0]
+	var best_item: WorldItem3D = null
+	var best_perp: float = max_perp_dist
+	for wi: WorldItem3D in items:
+		if wi._pickup_locked or not wi.visible:
+			continue
+		var item_pos: Vector3 = wi.global_position if wi.is_inside_tree() else wi.position
+		var to_item: Vector3 = item_pos - ray_origin
+		var along: float = to_item.dot(norm_dir)
+		if along < -0.15 or along > 4.0:
+			continue
+		var closest_pt: Vector3 = ray_origin + norm_dir * clampf(along, 0.0, 4.0)
+		var perp_base: float = item_pos.distance_to(closest_pt)
+		var perp_mid: float = (item_pos + Vector3(0.0, 0.06, 0.0)).distance_to(closest_pt)
+		var perp: float = minf(perp_base, perp_mid)
+		if perp <= best_perp:
+			best_perp = perp
+			best_item = wi
+	return best_item
 
 
 func _spawn_safe_loot_if_needed() -> void:
@@ -324,7 +400,13 @@ func _apply_safe_visual_state(animate: bool) -> void:
 			_safe_door_node.rotation.y = target_yaw
 
 	for wi: WorldItem3D in _spawned_items:
-		if wi == null or not is_instance_valid(wi) or wi.is_sold_or_consumed or wi.is_being_carried:
+		if (
+			wi == null
+			or not is_instance_valid(wi)
+			or wi.is_sold_or_consumed
+			or wi.is_being_carried
+			or wi.detached_from_container
+		):
 			continue
 		if wi.get_parent() != loot_anchor:
 			continue
@@ -332,11 +414,13 @@ func _apply_safe_visual_state(animate: bool) -> void:
 			wi.visible = true
 			wi._pickup_locked = false
 			wi.freeze = true
+			wi.position.z = 0.20
 			wi._apply_physics_layers()
 		else:
 			wi.visible = false
 			wi._pickup_locked = true
 			wi.freeze = true
+			wi.position.z = 0.14
 			wi.collision_layer = 0
 			wi.collision_mask = 0
 

@@ -10,6 +10,7 @@ signal weapon_hit_received(hit_info: Dictionary, result: Dictionary)
 @export var npc_brain_path: NodePath = NodePath("..")
 
 var npc_brain: NPCBrain3D = null
+var custom_hit_owner: Node3D = null
 
 
 func _init() -> void:
@@ -23,11 +24,13 @@ func _ready() -> void:
 	if npc_brain == null or not npc_brain.is_being_carried:
 		collision_layer = LAYER_NPC_HITBOX
 	collision_mask = 0
-	monitoring = true
-	monitorable = true
+	set_deferred("monitoring", true)
+	set_deferred("monitorable", true)
 	add_to_group("npc_hitbox")
 	add_to_group("pingable")
 	_resolve_brain()
+	if npc_brain == null:
+		_resolve_custom_owner()
 
 
 func _resolve_brain() -> NPCBrain3D:
@@ -47,14 +50,37 @@ func _resolve_brain() -> NPCBrain3D:
 	return null
 
 
-func get_npc_brain() -> NPCBrain3D:
-	return _resolve_brain()
+func _resolve_custom_owner() -> Node3D:
+	if custom_hit_owner != null and is_instance_valid(custom_hit_owner):
+		return custom_hit_owner
+	if not npc_brain_path.is_empty() and is_inside_tree():
+		var target: Node = get_node_or_null(npc_brain_path)
+		if target is Node3D and not (target is NPCBrain3D) and target.has_method("receive_hitbox_weapon_hit"):
+			custom_hit_owner = target as Node3D
+			return custom_hit_owner
+	var cursor: Node = get_parent()
+	while cursor != null:
+		if cursor is Node3D and not (cursor is NPCBrain3D) and cursor.has_method("receive_hitbox_weapon_hit"):
+			custom_hit_owner = cursor as Node3D
+			return custom_hit_owner
+		cursor = cursor.get_parent()
+	return null
+
+
+func get_npc_brain() -> Node3D:
+	var brain: NPCBrain3D = _resolve_brain()
+	if brain != null:
+		return brain
+	return _resolve_custom_owner()
 
 
 func take_weapon_hit(hit_info: Dictionary = {}) -> Dictionary:
 	var brain: NPCBrain3D = _resolve_brain()
 	if brain == null:
-		return {"handled": false, "reason": "no_npc_brain"}
+		var alt_owner: Node3D = _resolve_custom_owner()
+		if alt_owner == null:
+			return {"handled": false, "reason": "no_npc_brain"}
+		return _forward_hit_to_custom_owner(alt_owner, hit_info)
 
 	var weapon_id: String = _extract_weapon_id(hit_info)
 	var effective_is_head: bool = (
@@ -236,6 +262,48 @@ func apply_ping_highlight(duration: float = 5.0) -> void:
 	var brain: NPCBrain3D = _resolve_brain()
 	if brain != null:
 		brain.apply_ping_highlight(duration)
+		return
+	var alt_owner: Node3D = _resolve_custom_owner()
+	if alt_owner != null and alt_owner.has_method("apply_ping_highlight"):
+		alt_owner.call("apply_ping_highlight", duration)
+
+
+func _forward_hit_to_custom_owner(alt_owner: Node3D, hit_info: Dictionary) -> Dictionary:
+	var weapon_id: String = _extract_weapon_id(hit_info)
+	var effective_is_head: bool = (
+		is_head
+		or bool(hit_info.get("is_head", false))
+		or bool(hit_info.get("is_headshot", false))
+		or bool(hit_info.get("headshot", false))
+	)
+	var attacker_peer_id: int = _extract_attacker_peer_id(hit_info)
+	var impulse: Vector3 = _extract_impulse_for_node(hit_info, alt_owner)
+	var shot_id: int = int(hit_info.get("shot_id", -1))
+	var weapon_def: Object = _lookup_weapon_def(weapon_id, hit_info)
+
+	var knockout_on_standing: bool = _read_bool_prop(hit_info, weapon_def, "knockout_on_standing", false)
+	var lethal_on_knocked_out: bool = _read_bool_prop(hit_info, weapon_def, "lethal_on_knocked_out", false)
+	var is_lethal: bool = _read_bool_prop(hit_info, weapon_def, "is_lethal", false)
+	var headshot_oneshot: bool = _read_bool_prop(hit_info, weapon_def, "headshot_oneshot", false)
+	var raw_damage: float = _read_damage_prop(hit_info, weapon_def, 25.0)
+
+	var res_var: Variant = alt_owner.call(
+		"receive_hitbox_weapon_hit",
+		hit_info,
+		weapon_id,
+		effective_is_head,
+		attacker_peer_id,
+		impulse,
+		shot_id,
+		knockout_on_standing,
+		lethal_on_knocked_out,
+		is_lethal,
+		headshot_oneshot,
+		raw_damage
+	)
+	var result: Dictionary = res_var as Dictionary if res_var is Dictionary else {"handled": true}
+	weapon_hit_received.emit(hit_info, result)
+	return result
 
 
 func set_ping_highlighted(duration: float = 5.0) -> void:
@@ -330,6 +398,10 @@ func _extract_attacker_peer_id(hit_info: Dictionary) -> int:
 
 
 func _extract_impulse(hit_info: Dictionary, brain: NPCBrain3D) -> Vector3:
+	return _extract_impulse_for_node(hit_info, brain)
+
+
+func _extract_impulse_for_node(hit_info: Dictionary, owner_3d: Node3D) -> Vector3:
 	var raw_imp: Variant = hit_info.get("impulse", hit_info.get("knockback", null))
 	if raw_imp is Vector3:
 		var v: Vector3 = raw_imp as Vector3
@@ -341,9 +413,9 @@ func _extract_impulse(hit_info: Dictionary, brain: NPCBrain3D) -> Vector3:
 		if d.length_squared() > 0.001:
 			return d * 6.0 + Vector3(0.0, 2.2, 0.0)
 	var attacker: Variant = hit_info.get("attacker", null)
-	if attacker is Node3D and is_instance_valid(attacker) and brain.is_inside_tree():
+	if attacker is Node3D and is_instance_valid(attacker) and owner_3d != null and owner_3d.is_inside_tree():
 		var attacker_3d: Node3D = attacker as Node3D
-		var away: Vector3 = (brain.global_position - attacker_3d.global_position)
+		var away: Vector3 = (owner_3d.global_position - attacker_3d.global_position)
 		away.y = 0.0
 		if away.length_squared() > 0.001:
 			return away.normalized() * 5.5 + Vector3(0.0, 2.0, 0.0)

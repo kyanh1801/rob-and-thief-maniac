@@ -16,6 +16,7 @@ signal hardcore_wiped()
 signal game_mode_changed(new_mode: int)
 signal heist_started(map_id: String)
 signal night_clock_updated(formatted_time: String, elapsed_sec: float, duration_sec: float)
+signal night_hour_chime(in_game_hour: int)
 signal night_ended(reason: String, was_team_wipe: bool)
 signal night_summary_ready(summary: Dictionary)
 signal team_wiped()
@@ -29,6 +30,9 @@ signal hideout_furniture_upgraded(upgrade_id: String, new_level: int, peer_id: i
 signal daily_perk_changed(perk_id: String, used_voucher: bool, peer_id: int)
 signal insider_intel_changed(is_active: bool)
 signal police_bribe_shield_triggered()
+signal bounty_contract_changed(contract_id: String, peer_id: int)
+signal tactical_counterplay_recorded(kind: String, total_count: int)
+signal armored_truck_breached_recorded(total_count: int)
 
 enum GameMode {
 	NORMAL = 0,
@@ -83,12 +87,17 @@ var hideout_conditioning_lv: int = 0
 var active_daily_perk: String = ""
 var police_bribe_shield_used: bool = false
 var has_insider_intel: bool = false
+var active_bounty_contract_id: String = ""
+var active_bounty_stake_peer_id: int = 1
+var active_bounty_stake_escrowed: int = 0
 
 var _cycle_start_snapshot: Dictionary = {}
 var _clock_broadcast_accum: float = 0.0
 var _evasion_broadcast_accum: float = 0.0
 var _applying_stealth_bonus_sale: bool = false
 var _arcade_rng: RandomNumberGenerator = RandomNumberGenerator.new()
+var _completed_heist_nights_in_campaign: int = 0
+var _pre_heist_smuggled_stolen_counts: Dictionary = {}
 
 
 func _init() -> void:
@@ -172,6 +181,11 @@ func start_new_campaign(
 	active_daily_perk = ""
 	police_bribe_shield_used = false
 	has_insider_intel = false
+	active_bounty_contract_id = ""
+	active_bounty_stake_peer_id = 1
+	active_bounty_stake_escrowed = 0
+	_completed_heist_nights_in_campaign = 0
+	_pre_heist_smuggled_stolen_counts.clear()
 
 	if PlayerProfileStore != null:
 		PlayerProfileStore.reset_all_profiles()
@@ -352,6 +366,11 @@ func rewind_to_cycle_start_snapshot() -> void:
 	active_daily_perk = ""
 	police_bribe_shield_used = false
 	has_insider_intel = false
+	active_bounty_contract_id = ""
+	active_bounty_stake_peer_id = 1
+	active_bounty_stake_escrowed = 0
+	_completed_heist_nights_in_campaign = 0
+	_pre_heist_smuggled_stolen_counts.clear()
 
 	var saved_van: Array = _cycle_start_snapshot.get("van_cargo_manifest", []) as Array
 	var typed_van: Array[Dictionary] = []
@@ -396,6 +415,11 @@ func perform_hardcore_full_wipe() -> void:
 	active_daily_perk = ""
 	police_bribe_shield_used = false
 	has_insider_intel = false
+	active_bounty_contract_id = ""
+	active_bounty_stake_peer_id = 1
+	active_bounty_stake_escrowed = 0
+	_completed_heist_nights_in_campaign = 0
+	_pre_heist_smuggled_stolen_counts.clear()
 
 	if PlayerProfileStore != null:
 		PlayerProfileStore.reset_all_profiles()
@@ -450,6 +474,14 @@ func start_heist_night(map_id: String = "suburb_01") -> bool:
 		return true
 
 	mark_all_van_cargo_pre_heist()
+	var tree_pre: SceneTree = _get_active_scene_tree()
+	var launching_from_hideout_scene: bool = (
+		tree_pre != null and not tree_pre.get_nodes_in_group("hideout_map").is_empty()
+	)
+	_pre_heist_smuggled_stolen_counts.clear()
+	if PlayerProfileStore != null and (_completed_heist_nights_in_campaign > 0 or launching_from_hideout_scene):
+		PlayerProfileStore.mark_all_peer_loot_pre_heist()
+		_snapshot_pre_heist_smuggled_stolen_items()
 
 	is_in_heist_night = true
 	active_heist_map_id = map_id
@@ -477,17 +509,43 @@ func _rpc_request_start_heist_night(map_id: String) -> void:
 func advance_night_clock(delta_sec: float) -> void:
 	if not is_in_heist_night or delta_sec <= 0.0:
 		return
+	var prev_hour_idx: int = _get_night_hour_index_from_elapsed(night_elapsed_seconds)
 	night_elapsed_seconds = minf(night_elapsed_seconds + delta_sec, NIGHT_DURATION_REAL_SECONDS)
+	var new_hour_idx: int = _get_night_hour_index_from_elapsed(night_elapsed_seconds)
 	_clock_broadcast_accum += delta_sec
 	var clock_str: String = get_formatted_clock()
 	night_clock_updated.emit(clock_str, night_elapsed_seconds, NIGHT_DURATION_REAL_SECONDS)
+	_emit_crossed_hour_chimes(prev_hour_idx, new_hour_idx)
 
 	if _clock_broadcast_accum >= 1.0:
 		_clock_broadcast_accum = 0.0
 		_broadcast_clock_if_host()
 
-	if night_elapsed_seconds >= NIGHT_DURATION_REAL_SECONDS:
+	if is_in_heist_night and night_elapsed_seconds >= NIGHT_DURATION_REAL_SECONDS:
 		trigger_morning_auto_return()
+
+
+func _get_night_hour_index_from_elapsed(elapsed_sec: float) -> int:
+	var progress: float = clampf(elapsed_sec / NIGHT_DURATION_REAL_SECONDS, 0.0, 1.0)
+	if progress >= 1.0:
+		return 10
+	var total_minutes: int = int(floor(progress * 600.0 + 0.0001))
+	return clampi(total_minutes / 60, 0, 10)
+
+
+func _emit_crossed_hour_chimes(prev_hour_idx: int, new_hour_idx: int) -> void:
+	var start_idx: int = clampi(prev_hour_idx, 0, 10)
+	var end_idx: int = mini(clampi(new_hour_idx, 0, 10), 9)
+	if end_idx <= start_idx:
+		return
+	for idx: int in range(start_idx + 1, end_idx + 1):
+		var chime_hour: int = (21 + idx) % 24
+		night_hour_chime.emit(chime_hour)
+
+
+func get_current_night_hour() -> int:
+	var hour_idx: int = _get_night_hour_index_from_elapsed(night_elapsed_seconds)
+	return (21 + hour_idx) % 24
 
 
 func get_formatted_clock() -> String:
@@ -531,6 +589,13 @@ func trigger_team_wipe() -> void:
 			_rpc_request_team_wipe.rpc_id(1)
 		return
 	wipe_stolen_van_cargo_manifest()
+	if PlayerProfileStore != null:
+		var wipe_peers: Array[int] = [1]
+		if NetworkManager != null:
+			wipe_peers = NetworkManager.get_connected_peers()
+		for w_pid: int in wipe_peers:
+			PlayerProfileStore.clear_duffle_items(w_pid)
+			PlayerProfileStore.clear_carried_item_meta(w_pid)
 	if is_inside_tree():
 		get_tree().call_group("team_van", "on_team_wipe")
 	team_wiped.emit()
@@ -563,16 +628,28 @@ func _finish_heist_and_return_to_hideout(reason: String, was_team_wipe: bool) ->
 		get_tree().call_group("evidence_table", "on_night_ended", reason)
 
 	_finalize_night_summary(completed_map_id, reason, was_team_wipe)
+	_completed_heist_nights_in_campaign += 1
+	if not was_team_wipe:
+		mark_all_van_cargo_pre_heist()
+		_stamp_live_van_cargo_counted_prior_night()
+		if PlayerProfileStore != null:
+			PlayerProfileStore.mark_all_peer_loot_pre_heist()
 
 	var had_perk: bool = not active_daily_perk.is_empty()
 	var had_intel: bool = has_insider_intel
+	var had_contract: bool = not active_bounty_contract_id.is_empty()
 	active_daily_perk = ""
 	police_bribe_shield_used = false
 	has_insider_intel = false
+	active_bounty_contract_id = ""
+	active_bounty_stake_peer_id = 1
+	active_bounty_stake_escrowed = 0
 	if had_perk:
 		daily_perk_changed.emit("", false, 1)
 	if had_intel:
 		insider_intel_changed.emit(false)
+	if had_contract:
+		bounty_contract_changed.emit("", 1)
 
 	night_ended.emit(reason, was_team_wipe)
 	complete_day_and_evaluate_quota()
@@ -609,9 +686,67 @@ func _make_fresh_night_stats(map_id: String = "suburb_01") -> Dictionary:
 		"doors_lockpicked": 0,
 		"safes_cracked": 0,
 		"ac_gas_used": 0,
+		"tactical_counterplays": 0,
+		"tactical_counterplay_kinds": [],
+		"armored_trucks_breached": 0,
 		"condition_sum": 0.0,
 		"condition_count": 0,
 	}
+
+
+func record_armored_truck_breached(amount: int = 1) -> int:
+	var step_amt: int = maxi(amount, 1)
+	if NetworkManager != null and not NetworkManager.is_host():
+		if is_inside_tree() and multiplayer != null and multiplayer.multiplayer_peer != null:
+			_rpc_record_armored_truck_breached.rpc_id(1, step_amt)
+		return get_armored_trucks_breached_count() + step_amt
+	if current_night_stats.is_empty():
+		current_night_stats = _make_fresh_night_stats(active_heist_map_id)
+	var next_cnt: int = maxi(int(current_night_stats.get("armored_trucks_breached", 0)) + step_amt, 1)
+	current_night_stats["armored_trucks_breached"] = next_cnt
+	armored_truck_breached_recorded.emit(next_cnt)
+	return next_cnt
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _rpc_record_armored_truck_breached(amount: int) -> void:
+	if NetworkManager != null and NetworkManager.is_host():
+		record_armored_truck_breached(amount)
+
+
+func get_armored_trucks_breached_count() -> int:
+	return maxi(int(current_night_stats.get("armored_trucks_breached", 0)), 0)
+
+
+func record_tactical_counterplay(kind: String = "generic") -> int:
+	var clean_kind: String = kind.strip_edges() if not kind.strip_edges().is_empty() else "generic"
+	if NetworkManager != null and not NetworkManager.is_host():
+		if is_inside_tree() and multiplayer != null and multiplayer.multiplayer_peer != null:
+			_rpc_record_tactical_counterplay.rpc_id(1, clean_kind)
+		return get_tactical_counterplay_count() + 1
+	if current_night_stats.is_empty():
+		current_night_stats = _make_fresh_night_stats(active_heist_map_id)
+	var next_cnt: int = maxi(int(current_night_stats.get("tactical_counterplays", 0)) + 1, 1)
+	current_night_stats["tactical_counterplays"] = next_cnt
+	var kinds_arr: Array = (
+		current_night_stats.get("tactical_counterplay_kinds", []) as Array
+		if current_night_stats.get("tactical_counterplay_kinds") is Array
+		else []
+	)
+	kinds_arr.append(clean_kind)
+	current_night_stats["tactical_counterplay_kinds"] = kinds_arr
+	tactical_counterplay_recorded.emit(clean_kind, next_cnt)
+	return next_cnt
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _rpc_record_tactical_counterplay(kind: String) -> void:
+	if NetworkManager != null and NetworkManager.is_host():
+		record_tactical_counterplay(kind)
+
+
+func get_tactical_counterplay_count() -> int:
+	return maxi(int(current_night_stats.get("tactical_counterplays", 0)), 0)
 
 
 func record_heist_stat(stat_key: String, delta_amount: float = 1.0) -> void:
@@ -686,6 +821,26 @@ func compute_star_rating(summary: Dictionary) -> String:
 	return "C"
 
 
+func _snapshot_pre_heist_smuggled_stolen_items() -> void:
+	_pre_heist_smuggled_stolen_counts.clear()
+	if PlayerProfileStore != null:
+		var peers: Array[int] = [1]
+		if NetworkManager != null:
+			peers = NetworkManager.get_connected_peers()
+		for pid: int in peers:
+			for s_id: String in PlayerProfileStore.get_hotbar_items(pid):
+				if not s_id.is_empty() and GameRegistry.is_stolen_loot(s_id):
+					_pre_heist_smuggled_stolen_counts[s_id] = int(_pre_heist_smuggled_stolen_counts.get(s_id, 0)) + 1
+			for d_entry: Dictionary in PlayerProfileStore.get_duffle_items(pid):
+				var d_id: String = String(d_entry.get("item_id", ""))
+				if not d_id.is_empty() and GameRegistry.is_stolen_loot(d_id):
+					_pre_heist_smuggled_stolen_counts[d_id] = int(_pre_heist_smuggled_stolen_counts.get(d_id, 0)) + 1
+	for v_entry: Dictionary in van_cargo_manifest:
+		var v_id: String = String(v_entry.get("item_id", ""))
+		if not v_id.is_empty() and GameRegistry.is_stolen_loot(v_id):
+			_pre_heist_smuggled_stolen_counts[v_id] = int(_pre_heist_smuggled_stolen_counts.get(v_id, 0)) + 1
+
+
 func _collect_unsold_extracted_stolen_loot() -> Dictionary:
 	var extra_items: int = 0
 	var extra_value: int = 0
@@ -693,6 +848,8 @@ func _collect_unsold_extracted_stolen_loot() -> Dictionary:
 	var extra_cond_count: int = 0
 	var seen_instance_ids: Dictionary = {}
 	var found_live_heist_van: bool = false
+	var flagged_prior_counts: Dictionary = {}
+	var unflagged_entries: Array[Dictionary] = []
 
 	var tree: SceneTree = _get_active_scene_tree()
 	if tree != null:
@@ -719,54 +876,102 @@ func _collect_unsold_extracted_stolen_loot() -> Dictionary:
 				if "is_sold_or_consumed" in item_obj and bool(item_obj.get("is_sold_or_consumed")):
 					continue
 				var item_id_str: String = String(item_obj.get("item_id")) if "item_id" in item_obj else ""
+				var pre_heist: bool = (
+					("brought_before_heist" in item_obj and bool(item_obj.get("brought_before_heist")))
+					or ("prior_night_extracted" in item_obj and bool(item_obj.get("prior_night_extracted")))
+					or (item_obj.has_meta("prior_night_extracted") and bool(item_obj.get_meta("prior_night_extracted")))
+				)
+				var counted_prior_night: bool = (
+					item_obj.has_meta("counted_in_prior_night")
+					and bool(item_obj.get_meta("counted_in_prior_night"))
+				)
+				var bag_payload: Array = []
+				if "carried_duffle_payload" in item_obj and item_obj.get("carried_duffle_payload") is Array:
+					bag_payload = item_obj.get("carried_duffle_payload") as Array
+				elif item_obj.has_meta("carried_duffle_payload") and item_obj.get_meta("carried_duffle_payload") is Array:
+					bag_payload = item_obj.get_meta("carried_duffle_payload") as Array
+				if not bag_payload.is_empty():
+					seen_instance_ids[inst_id] = true
+					for p_var: Variant in bag_payload:
+						if not (p_var is Dictionary):
+							continue
+						var p_dict: Dictionary = p_var as Dictionary
+						var p_id: String = String(p_dict.get("item_id", ""))
+						if p_id.is_empty() or not GameRegistry.is_stolen_loot(p_id):
+							continue
+						var p_prior: bool = (
+							counted_prior_night
+							or bool(p_dict.get("brought_before_heist", false))
+							or bool(p_dict.get("prior_night_extracted", false))
+						)
+						if p_prior:
+							flagged_prior_counts[p_id] = int(flagged_prior_counts.get(p_id, 0)) + 1
+							continue
+						var p_cond: float = clampf(float(p_dict.get("condition_pct", 100.0)), 25.0, 100.0)
+						var p_boosted: bool = bool(p_dict.get("is_decoded_boosted", false))
+						unflagged_entries.append({
+							"item_id": p_id,
+							"val": GameRegistry.compute_effective_loot_value(p_id, p_cond, p_boosted),
+							"cond": p_cond,
+						})
+					continue
+
 				var is_stolen: bool = (
 					bool(item_obj.get("is_stolen_loot"))
 					if "is_stolen_loot" in item_obj
 					else GameRegistry.is_stolen_loot(item_id_str)
 				)
-				var pre_heist: bool = (
-					bool(item_obj.get("brought_before_heist"))
-					if "brought_before_heist" in item_obj
-					else false
-				)
-				if not is_stolen or pre_heist:
+				if not is_stolen:
 					continue
 				seen_instance_ids[inst_id] = true
+				if pre_heist or counted_prior_night:
+					flagged_prior_counts[item_id_str] = int(flagged_prior_counts.get(item_id_str, 0)) + 1
+					continue
 
 				var cond_pct: float = 100.0
 				if "condition_pct" in item_obj:
 					cond_pct = clampf(float(item_obj.get("condition_pct")), 25.0, 100.0)
+				var is_boosted_obj: bool = (
+					bool(item_obj.get("is_decoded_boosted"))
+					if "is_decoded_boosted" in item_obj
+					else false
+				)
 				var eff_val: int = 0
 				if item_obj.has_method("get_effective_value"):
 					eff_val = maxi(int(item_obj.call("get_effective_value")), 0)
 				else:
-					var def: ItemDef = GameRegistry.get_item(item_id_str)
-					if def != null:
-						eff_val = maxi(roundi(float(def.base_value) * clampf(cond_pct / 100.0, 0.25, 1.0)), 0)
-				extra_items += 1
-				extra_value += eff_val
-				extra_cond_sum += cond_pct
-				extra_cond_count += 1
+					eff_val = GameRegistry.compute_effective_loot_value(item_id_str, cond_pct, is_boosted_obj)
+				unflagged_entries.append({
+					"item_id": item_id_str,
+					"val": eff_val,
+					"cond": cond_pct,
+				})
 
 	if not found_live_heist_van and not van_cargo_manifest.is_empty():
 		for entry: Dictionary in van_cargo_manifest:
 			var m_item_id: String = String(entry.get("item_id", ""))
-			var m_pre_heist: bool = bool(entry.get("brought_before_heist", false))
+			var m_pre_heist: bool = (
+				bool(entry.get("brought_before_heist", false))
+				or bool(entry.get("prior_night_extracted", false))
+			)
 			var m_stolen: bool = bool(entry.get("is_stolen_loot", GameRegistry.is_stolen_loot(m_item_id)))
-			if not m_stolen or m_pre_heist:
+			if not m_stolen:
+				continue
+			if m_pre_heist:
+				flagged_prior_counts[m_item_id] = int(flagged_prior_counts.get(m_item_id, 0)) + 1
 				continue
 			var m_cond: float = clampf(float(entry.get("condition_pct", 100.0)), 25.0, 100.0)
+			var m_boosted: bool = bool(entry.get("is_decoded_boosted", false))
 			var m_val: int = 0
 			if entry.has("effective_value"):
 				m_val = maxi(int(entry.get("effective_value", 0)), 0)
 			else:
-				var m_def: ItemDef = GameRegistry.get_item(m_item_id)
-				if m_def != null:
-					m_val = maxi(roundi(float(m_def.base_value) * clampf(m_cond / 100.0, 0.25, 1.0)), 0)
-			extra_items += 1
-			extra_value += m_val
-			extra_cond_sum += m_cond
-			extra_cond_count += 1
+				m_val = GameRegistry.compute_effective_loot_value(m_item_id, m_cond, m_boosted)
+			unflagged_entries.append({
+				"item_id": m_item_id,
+				"val": m_val,
+				"cond": m_cond,
+			})
 
 	if PlayerProfileStore != null:
 		var peers: Array[int] = [1]
@@ -774,15 +979,58 @@ func _collect_unsold_extracted_stolen_loot() -> Dictionary:
 			peers = NetworkManager.get_connected_peers()
 		for pid: int in peers:
 			var hb_items: Array[String] = PlayerProfileStore.get_hotbar_items(pid)
-			for slot_id: String in hb_items:
+			for slot_idx: int in range(hb_items.size()):
+				var slot_id: String = hb_items[slot_idx]
 				if slot_id.is_empty() or not GameRegistry.is_stolen_loot(slot_id):
 					continue
-				var hb_def: ItemDef = GameRegistry.get_item(slot_id)
-				var hb_val: int = maxi(hb_def.base_value, 0) if hb_def != null else 0
-				extra_items += 1
-				extra_value += hb_val
-				extra_cond_sum += 100.0
-				extra_cond_count += 1
+				var slot_meta: Dictionary = PlayerProfileStore.get_hotbar_slot_meta(pid, slot_idx)
+				if bool(slot_meta.get("brought_before_heist", false)) or bool(slot_meta.get("prior_night_extracted", false)):
+					flagged_prior_counts[slot_id] = int(flagged_prior_counts.get(slot_id, 0)) + 1
+					continue
+				var hb_cond: float = clampf(float(slot_meta.get("condition_pct", 100.0)), 25.0, 100.0)
+				var hb_boosted: bool = bool(slot_meta.get("is_decoded_boosted", false))
+				var hb_val: int = GameRegistry.compute_effective_loot_value(slot_id, hb_cond, hb_boosted)
+				unflagged_entries.append({
+					"item_id": slot_id,
+					"val": hb_val,
+					"cond": hb_cond,
+				})
+			var duffle_list: Array[Dictionary] = PlayerProfileStore.get_duffle_items(pid)
+			for d_entry: Dictionary in duffle_list:
+				var d_id: String = String(d_entry.get("item_id", ""))
+				if d_id.is_empty() or not GameRegistry.is_stolen_loot(d_id):
+					continue
+				if bool(d_entry.get("brought_before_heist", false)) or bool(d_entry.get("prior_night_extracted", false)):
+					flagged_prior_counts[d_id] = int(flagged_prior_counts.get(d_id, 0)) + 1
+					continue
+				var d_cond: float = clampf(float(d_entry.get("condition_pct", 100.0)), 25.0, 100.0)
+				var d_boosted: bool = bool(d_entry.get("is_decoded_boosted", false))
+				var d_val: int = GameRegistry.compute_effective_loot_value(d_id, d_cond, d_boosted)
+				unflagged_entries.append({
+					"item_id": d_id,
+					"val": d_val,
+					"cond": d_cond,
+				})
+
+	var laundered_debt_by_id: Dictionary = {}
+	for sm_key: Variant in _pre_heist_smuggled_stolen_counts.keys():
+		var sm_id: String = String(sm_key)
+		var entered_cnt: int = int(_pre_heist_smuggled_stolen_counts[sm_key])
+		var still_flagged: int = int(flagged_prior_counts.get(sm_id, 0))
+		var missing_flagged: int = maxi(entered_cnt - still_flagged, 0)
+		if missing_flagged > 0:
+			laundered_debt_by_id[sm_id] = missing_flagged
+
+	for u_entry: Dictionary in unflagged_entries:
+		var u_id: String = String(u_entry.get("item_id", ""))
+		var debt: int = int(laundered_debt_by_id.get(u_id, 0))
+		if debt > 0:
+			laundered_debt_by_id[u_id] = debt - 1
+			continue
+		extra_items += 1
+		extra_value += int(u_entry.get("val", 0))
+		extra_cond_sum += float(u_entry.get("cond", 100.0))
+		extra_cond_count += 1
 
 	return {
 		"items_count": extra_items,
@@ -814,6 +1062,10 @@ func _finalize_night_summary(completed_map_id: String, reason: String, was_team_
 	if cond_cnt > 0:
 		avg_cond = clampf(cond_sum / float(cond_cnt), 0.0, 100.0)
 
+	var spotted_cnt: int = int(current_night_stats.get("times_spotted", 0))
+	var tactical_cnt: int = int(current_night_stats.get("tactical_counterplays", 0))
+	var trucks_breached_cnt: int = int(current_night_stats.get("armored_trucks_breached", 0))
+
 	var summary: Dictionary = {
 		"map_id": String(current_night_stats.get("map_id", completed_map_id)),
 		"reason": reason,
@@ -822,13 +1074,26 @@ func _finalize_night_summary(completed_map_id: String, reason: String, was_team_
 		"cycle_index": current_cycle_index,
 		"loot_sold_or_secured_value": loot_val,
 		"items_stolen_count": items_cnt,
-		"times_spotted": int(current_night_stats.get("times_spotted", 0)),
+		"times_spotted": spotted_cnt,
 		"max_wanted_stars": int(current_night_stats.get("max_wanted_stars", 0)),
 		"doors_lockpicked": int(current_night_stats.get("doors_lockpicked", 0)),
 		"safes_cracked": int(current_night_stats.get("safes_cracked", 0)),
 		"ac_gas_used": int(current_night_stats.get("ac_gas_used", 0)),
+		"tactical_counterplays": tactical_cnt,
+		"armored_trucks_breached": trucks_breached_cnt,
 		"avg_condition_pct": avg_cond,
 		"stealth_bonus": 0,
+		"bounty_contract_id": active_bounty_contract_id,
+		"active_contract_id": active_bounty_contract_id,
+		"bounty_contract_title_vi": "",
+		"bounty_contract_short_title_vi": "",
+		"bounty_contract_completed": false,
+		"contract_completed": false,
+		"bounty_reward_bonus": 0,
+		"contract_bonus": 0,
+		"contract_stake_cost": 0,
+		"contract_stake_refunded": 0,
+		"contract_stake_forfeited": 0,
 		"quota_progress": current_quota_progress,
 		"quota_target": current_quota_target,
 	}
@@ -843,7 +1108,7 @@ func _finalize_night_summary(completed_map_id: String, reason: String, was_team_
 			stealth_bonus = 80
 		elif rating == "A":
 			stealth_bonus = 40
-		if active_daily_perk == "golden_fence":
+		if active_daily_perk == "golden_fence" and (rating == "S" or rating == "A"):
 			stealth_bonus += 90
 	summary["daily_perk_used"] = active_daily_perk
 	if stealth_bonus > 0:
@@ -851,6 +1116,42 @@ func _finalize_night_summary(completed_map_id: String, reason: String, was_team_
 		process_loot_sale(stealth_bonus)
 		_applying_stealth_bonus_sale = false
 	summary["stealth_bonus"] = stealth_bonus
+
+	if not active_bounty_contract_id.is_empty():
+		var c_def: Dictionary = get_bounty_contract_def(active_bounty_contract_id)
+		var c_stake: int = maxi(active_bounty_stake_escrowed, int(c_def.get("stake_cost", 0)))
+		var c_reward: int = maxi(int(c_def.get("reward_bonus", 0)), 0)
+		summary["bounty_contract_title_vi"] = String(c_def.get("title_vi", ""))
+		summary["bounty_contract_short_title_vi"] = String(c_def.get("short_title_vi", ""))
+		summary["contract_stake_cost"] = c_stake
+
+		var c_passed: bool = _evaluate_bounty_contract_completion(
+			active_bounty_contract_id,
+			was_team_wipe,
+			loot_val,
+			spotted_cnt,
+			tactical_cnt,
+			trucks_breached_cnt
+		)
+		summary["bounty_contract_completed"] = c_passed
+		summary["contract_completed"] = c_passed
+		if c_passed:
+			if active_bounty_stake_escrowed > 0 and PlayerProfileStore != null:
+				PlayerProfileStore.add_wallet_cash(active_bounty_stake_peer_id, active_bounty_stake_escrowed)
+			summary["contract_stake_refunded"] = active_bounty_stake_escrowed
+			summary["contract_stake_forfeited"] = 0
+			summary["bounty_reward_bonus"] = c_reward
+			summary["contract_bonus"] = c_reward
+			if c_reward > 0:
+				_applying_stealth_bonus_sale = true
+				process_loot_sale(c_reward)
+				_applying_stealth_bonus_sale = false
+		else:
+			summary["contract_stake_refunded"] = 0
+			summary["contract_stake_forfeited"] = active_bounty_stake_escrowed
+			summary["bounty_reward_bonus"] = 0
+			summary["contract_bonus"] = 0
+
 	summary["quota_progress"] = current_quota_progress
 	summary["quota_target"] = current_quota_target
 
@@ -891,13 +1192,15 @@ func set_van_cargo_manifest(entries: Array[Dictionary]) -> void:
 func add_van_cargo_entry(
 	item_id: String,
 	brought_before_heist: bool,
-	condition_pct: float = 100.0
+	condition_pct: float = 100.0,
+	is_decoded_boosted: bool = false
 ) -> void:
 	van_cargo_manifest.append({
 		"item_id": item_id,
 		"brought_before_heist": brought_before_heist,
 		"is_stolen_loot": GameRegistry.is_stolen_loot(item_id),
 		"condition_pct": clampf(condition_pct, 25.0, 100.0),
+		"is_decoded_boosted": is_decoded_boosted,
 	})
 	_sync_state_if_host()
 
@@ -911,9 +1214,39 @@ func get_van_cargo_manifest() -> Array[Dictionary]:
 
 func mark_all_van_cargo_pre_heist() -> void:
 	for e: Dictionary in van_cargo_manifest:
-		var item_id: String = String(e.get("item_id", ""))
-		if not GameRegistry.is_stolen_loot(item_id):
-			e["brought_before_heist"] = true
+		e["brought_before_heist"] = true
+	var tree: SceneTree = _get_active_scene_tree()
+	if tree != null:
+		for van_node: Node in tree.get_nodes_in_group("team_van"):
+			if van_node == null or not is_instance_valid(van_node) or van_node.is_queued_for_deletion():
+				continue
+			if "is_in_hideout" in van_node and bool(van_node.get("is_in_hideout")):
+				if van_node.has_method("mark_current_cargo_as_pre_heist"):
+					van_node.call("mark_current_cargo_as_pre_heist")
+
+
+func _stamp_live_van_cargo_counted_prior_night() -> void:
+	var tree: SceneTree = _get_active_scene_tree()
+	if tree == null:
+		return
+	for van_node: Node in tree.get_nodes_in_group("team_van"):
+		if van_node == null or not is_instance_valid(van_node) or van_node.is_queued_for_deletion():
+			continue
+		if not van_node.has_method("get_cargo_items"):
+			continue
+		var cargo_list: Array = van_node.call("get_cargo_items") as Array
+		for item_var: Variant in cargo_list:
+			if not (item_var is Object):
+				continue
+			var item_obj: Object = item_var as Object
+			if item_obj == null or not is_instance_valid(item_obj):
+				continue
+			item_obj.set_meta("counted_in_prior_night", true)
+			if "carried_duffle_payload" in item_obj and item_obj.get("carried_duffle_payload") is Array:
+				var raw_p: Array = item_obj.get("carried_duffle_payload") as Array
+				for pv: Variant in raw_p:
+					if pv is Dictionary:
+						(pv as Dictionary)["brought_before_heist"] = true
 
 
 func wipe_stolen_van_cargo_manifest() -> void:
@@ -1559,7 +1892,8 @@ func _rpc_request_roll_arcade_perk(peer_id: int, forced_perk_id: String) -> void
 		return
 	var sender: int = multiplayer.get_remote_sender_id() if is_inside_tree() and multiplayer != null else 0
 	var actual_peer: int = sender if sender > 0 else peer_id
-	roll_voucher_arcade_perk(actual_peer, forced_perk_id)
+	var safe_forced: String = forced_perk_id if sender == 0 else ""
+	roll_voucher_arcade_perk(actual_peer, safe_forced)
 
 
 func has_insider_tip() -> bool:
@@ -1603,6 +1937,225 @@ func _rpc_request_buy_insider_intel(peer_id: int) -> void:
 	purchase_insider_intel(actual_peer)
 
 
+# --- Staked Night Bounty Contracts (Wave C2) ---
+
+func get_available_bounty_contracts() -> Array[Dictionary]:
+	return [
+		{
+			"id": "contract_ghost_electronics",
+			"title_vi": "Phi Vụ Tin Tặc Bóng Ma",
+			"short_title_vi": "Tin Tặc Êm",
+			"description_vi": "Thu gom từ $550 chiến lợi phẩm mới trong đêm và rút lui êm thấm (0 lần bị phát hiện).",
+			"stake_cost": 0,
+			"reward_bonus": 220,
+			"min_loot_value": 550,
+			"max_times_spotted": 0,
+			"min_tactical_counterplays": 0,
+			"min_armored_trucks_breached": 0,
+		},
+		{
+			"id": "contract_kennel_laser",
+			"title_vi": "Chuyên Gia Khắc Chế Chó & Laser",
+			"short_title_vi": "Khắc Chế Chó/Laser",
+			"description_vi": "Thu gom từ $650 chiến lợi phẩm mới và vô hiệu hóa ít nhất 1 Chó Nghiệp Vụ hoặc Cổng Laser.",
+			"stake_cost": 0,
+			"reward_bonus": 260,
+			"min_loot_value": 650,
+			"max_times_spotted": -1,
+			"min_tactical_counterplays": 1,
+			"min_armored_trucks_breached": 0,
+		},
+		{
+			"id": "contract_armored_ambush",
+			"title_vi": "Phục Kích Đoàn Xe Bọc Thép",
+			"short_title_vi": "Chặn Xe Vàng",
+			"description_vi": "Rải Bàn Đinh chặn đứng và phá thành công ít nhất 1 khoang Xe Bọc Thép chở vàng rồi rút lui an toàn.",
+			"stake_cost": 0,
+			"reward_bonus": 280,
+			"min_loot_value": 0,
+			"max_times_spotted": -1,
+			"min_tactical_counterplays": 0,
+			"min_armored_trucks_breached": 1,
+		},
+		{
+			"id": "contract_kingpin_stake",
+			"title_vi": "Kèo Cược Trùm Đêm Đen",
+			"short_title_vi": "Cược Trùm",
+			"description_vi": "Đặt cọc trước $90 từ Ví: gom từ $850 chiến lợi phẩm mới và 0 lần bị phát hiện để hoàn cọc + thưởng +$420 (thất bại mất cọc).",
+			"stake_cost": 90,
+			"reward_bonus": 420,
+			"min_loot_value": 850,
+			"max_times_spotted": 0,
+			"min_tactical_counterplays": 0,
+			"min_armored_trucks_breached": 0,
+		},
+	]
+
+
+func get_available_contracts() -> Array[Dictionary]:
+	return get_available_bounty_contracts()
+
+
+func get_bounty_contract_def(contract_id: String) -> Dictionary:
+	if contract_id.is_empty():
+		return {}
+	for c_def: Dictionary in get_available_bounty_contracts():
+		if String(c_def.get("id", "")) == contract_id:
+			return c_def.duplicate(true)
+	return {}
+
+
+func get_active_bounty_contract_id() -> String:
+	return active_bounty_contract_id
+
+
+func get_active_bounty_contract() -> Dictionary:
+	return get_bounty_contract_def(active_bounty_contract_id)
+
+
+func _evaluate_bounty_contract_completion(
+	contract_id: String,
+	was_team_wipe: bool,
+	loot_val: int,
+	spotted_cnt: int,
+	tactical_cnt: int,
+	trucks_breached_cnt: int = 0
+) -> bool:
+	if was_team_wipe or contract_id.is_empty():
+		return false
+	if contract_id == "contract_ghost_electronics":
+		return loot_val >= 550 and spotted_cnt == 0
+	if contract_id == "contract_kennel_laser":
+		return loot_val >= 650 and tactical_cnt >= 1
+	if contract_id == "contract_armored_ambush":
+		return trucks_breached_cnt >= 1
+	if contract_id == "contract_kingpin_stake":
+		return loot_val >= 850 and spotted_cnt == 0
+	return false
+
+
+func accept_bounty_contract(contract_id: String, peer_id: int = 1) -> Dictionary:
+	if contract_id.is_empty():
+		return cancel_bounty_contract(peer_id)
+	var c_def: Dictionary = get_bounty_contract_def(contract_id)
+	if c_def.is_empty():
+		return {"success": false, "ok": false, "contract_id": active_bounty_contract_id, "stake_paid": 0, "reason": "invalid_contract_id"}
+	if is_in_heist_night and active_bounty_stake_escrowed > 0:
+		return {"success": false, "ok": false, "contract_id": active_bounty_contract_id, "stake_paid": 0, "reason": "heist_in_progress"}
+	if active_bounty_contract_id == contract_id:
+		return {"success": false, "ok": false, "contract_id": active_bounty_contract_id, "stake_paid": 0, "reason": "already_active"}
+
+	var stake_cost: int = maxi(int(c_def.get("stake_cost", 0)), 0)
+	if NetworkManager != null and not NetworkManager.is_host():
+		if stake_cost > 0 and PlayerProfileStore != null and PlayerProfileStore.get_wallet_cash(peer_id) < stake_cost:
+			return {"success": false, "ok": false, "contract_id": active_bounty_contract_id, "stake_paid": 0, "reason": "insufficient_funds"}
+		if is_inside_tree() and multiplayer != null and multiplayer.multiplayer_peer != null:
+			_rpc_request_accept_bounty_contract.rpc_id(1, contract_id, peer_id)
+		return {
+			"success": true,
+			"ok": true,
+			"contract_id": contract_id,
+			"short_title_vi": String(c_def.get("short_title_vi", "")),
+			"stake_paid": stake_cost,
+			"reward_bonus": int(c_def.get("reward_bonus", 0)),
+			"reason": "",
+		}
+
+	# Check wallet before refunding/switching so switching fails cleanly if unaffordable
+	var refundable: int = active_bounty_stake_escrowed if active_bounty_stake_peer_id == peer_id else 0
+	if stake_cost > 0 and PlayerProfileStore != null:
+		if PlayerProfileStore.get_wallet_cash(peer_id) + refundable < stake_cost:
+			return {"success": false, "ok": false, "contract_id": active_bounty_contract_id, "stake_paid": 0, "reason": "insufficient_funds"}
+
+	if active_bounty_stake_escrowed > 0 and PlayerProfileStore != null:
+		PlayerProfileStore.add_wallet_cash(active_bounty_stake_peer_id, active_bounty_stake_escrowed)
+		active_bounty_stake_escrowed = 0
+
+	if stake_cost > 0 and PlayerProfileStore != null:
+		if not PlayerProfileStore.spend_wallet_cash(peer_id, stake_cost):
+			return {"success": false, "ok": false, "contract_id": active_bounty_contract_id, "stake_paid": 0, "reason": "insufficient_funds"}
+
+	active_bounty_contract_id = contract_id
+	active_bounty_stake_peer_id = peer_id
+	active_bounty_stake_escrowed = stake_cost
+
+	var tree: SceneTree = _get_active_scene_tree()
+	if tree != null and tree.root != null:
+		var sfx_node: Node = tree.root.get_node_or_null("SfxManager")
+		if sfx_node != null and sfx_node.has_method("play_ui"):
+			sfx_node.call("play_ui", "summary_stamp", -3.0)
+
+	bounty_contract_changed.emit(active_bounty_contract_id, peer_id)
+	_sync_state_if_host()
+	return {
+		"success": true,
+		"ok": true,
+		"contract_id": active_bounty_contract_id,
+		"short_title_vi": String(c_def.get("short_title_vi", "")),
+		"stake_paid": stake_cost,
+		"reward_bonus": int(c_def.get("reward_bonus", 0)),
+		"reason": "",
+	}
+
+
+func accept_contract(contract_id: String, peer_id: int = 1) -> Dictionary:
+	return accept_bounty_contract(contract_id, peer_id)
+
+
+func cancel_bounty_contract(peer_id: int = 1) -> Dictionary:
+	if is_in_heist_night and active_bounty_stake_escrowed > 0:
+		return {"success": false, "ok": false, "contract_id": active_bounty_contract_id, "reason": "heist_in_progress"}
+	if NetworkManager != null and not NetworkManager.is_host():
+		if is_inside_tree() and multiplayer != null and multiplayer.multiplayer_peer != null:
+			_rpc_request_accept_bounty_contract.rpc_id(1, "", peer_id)
+		return {"success": true, "ok": true, "contract_id": "", "stake_refunded": active_bounty_stake_escrowed, "reason": ""}
+
+	var refunded: int = 0
+	if active_bounty_stake_escrowed > 0 and PlayerProfileStore != null:
+		PlayerProfileStore.add_wallet_cash(active_bounty_stake_peer_id, active_bounty_stake_escrowed)
+		refunded = active_bounty_stake_escrowed
+	active_bounty_contract_id = ""
+	active_bounty_stake_peer_id = 1
+	active_bounty_stake_escrowed = 0
+	bounty_contract_changed.emit("", peer_id)
+	_sync_state_if_host()
+	return {"success": true, "ok": true, "contract_id": "", "stake_refunded": refunded, "reason": ""}
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _rpc_request_accept_bounty_contract(contract_id: String, peer_id: int) -> void:
+	if NetworkManager == null or not NetworkManager.is_host():
+		return
+	var sender: int = multiplayer.get_remote_sender_id() if is_inside_tree() and multiplayer != null else 0
+	var actual_peer: int = sender if sender > 0 else peer_id
+	accept_bounty_contract(contract_id, actual_peer)
+
+
+func sell_peer_duffle_items(peer_id: int = 1) -> int:
+	if PlayerProfileStore == null:
+		return 0
+	var popped_items: Array[Dictionary] = PlayerProfileStore.clear_duffle_items(peer_id)
+	var total_val: int = 0
+	var item_cnt: int = 0
+	for entry: Dictionary in popped_items:
+		var d_id: String = String(entry.get("item_id", ""))
+		var def: ItemDef = GameRegistry.get_item(d_id)
+		if def == null or not def.is_stolen_loot:
+			continue
+		if not def.special_clue_tag.is_empty():
+			register_collected_clue(def.special_clue_tag)
+		var d_cond: float = clampf(float(entry.get("condition_pct", 100.0)), 25.0, 100.0)
+		var d_boosted: bool = bool(entry.get("is_decoded_boosted", false))
+		total_val += GameRegistry.compute_effective_loot_value(d_id, d_cond, d_boosted)
+		record_item_condition_sample(d_cond)
+		item_cnt += 1
+	if total_val > 0:
+		process_loot_sale(total_val)
+		if is_in_heist_night and item_cnt > 1:
+			record_heist_stat("items_stolen_count", float(item_cnt - 1))
+	return total_val
+
+
 # --- Multiplayer State Sync ---
 
 func _sync_state_if_host() -> void:
@@ -1633,6 +2186,9 @@ func _sync_state_if_host() -> void:
 			"active_daily_perk": active_daily_perk,
 			"police_bribe_shield_used": police_bribe_shield_used,
 			"has_insider_intel": has_insider_intel,
+			"active_bounty_contract_id": active_bounty_contract_id,
+			"active_bounty_stake_peer_id": active_bounty_stake_peer_id,
+			"active_bounty_stake_escrowed": active_bounty_stake_escrowed,
 		})
 
 
@@ -1667,11 +2223,15 @@ func _rpc_sync_session_state(state: Dictionary) -> void:
 	var prev_cond: int = hideout_conditioning_lv
 	var prev_perk: String = active_daily_perk
 	var prev_intel: bool = has_insider_intel
+	var prev_contract: String = active_bounty_contract_id
 	hideout_bed_lv = clampi(int(state.get("hideout_bed_lv", hideout_bed_lv)), 0, 2)
 	hideout_conditioning_lv = clampi(int(state.get("hideout_conditioning_lv", hideout_conditioning_lv)), 0, 2)
 	active_daily_perk = String(state.get("active_daily_perk", active_daily_perk))
 	police_bribe_shield_used = bool(state.get("police_bribe_shield_used", police_bribe_shield_used))
 	has_insider_intel = bool(state.get("has_insider_intel", has_insider_intel))
+	active_bounty_contract_id = String(state.get("active_bounty_contract_id", active_bounty_contract_id))
+	active_bounty_stake_peer_id = int(state.get("active_bounty_stake_peer_id", active_bounty_stake_peer_id))
+	active_bounty_stake_escrowed = maxi(int(state.get("active_bounty_stake_escrowed", active_bounty_stake_escrowed)), 0)
 	if hideout_bed_lv != prev_bed:
 		hideout_furniture_upgraded.emit("bed", hideout_bed_lv, 1)
 		_notify_all_profiles_for_furniture()
@@ -1682,6 +2242,8 @@ func _rpc_sync_session_state(state: Dictionary) -> void:
 		daily_perk_changed.emit(active_daily_perk, false, 1)
 	if has_insider_intel != prev_intel:
 		insider_intel_changed.emit(has_insider_intel)
+	if active_bounty_contract_id != prev_contract:
+		bounty_contract_changed.emit(active_bounty_contract_id, active_bounty_stake_peer_id)
 
 	quota_updated.emit(current_quota_progress, current_quota_target)
 	day_changed.emit(current_day_in_cycle, current_cycle_index)
@@ -1710,5 +2272,9 @@ func _broadcast_clock_if_host() -> void:
 
 @rpc("authority", "call_remote", "unreliable_ordered")
 func _rpc_sync_night_clock(elapsed_sec: float) -> void:
+	var prev_hour_idx: int = _get_night_hour_index_from_elapsed(night_elapsed_seconds)
 	night_elapsed_seconds = elapsed_sec
+	var new_hour_idx: int = _get_night_hour_index_from_elapsed(night_elapsed_seconds)
 	night_clock_updated.emit(get_formatted_clock(), night_elapsed_seconds, NIGHT_DURATION_REAL_SECONDS)
+	if is_in_heist_night:
+		_emit_crossed_hour_chimes(prev_hour_idx, new_hour_idx)

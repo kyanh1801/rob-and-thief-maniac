@@ -2,8 +2,8 @@ extends Control
 
 ## High-Craft `HỒ SƠ TỔNG KẾT PHI VỤ ĐÊM` Dossier Receipt Modal (`group "night_summary_ui"`).
 ## Auto-displays on returning to Hideout when `GameSession.has_pending_night_summary == true`,
-## featuring geometric `_draw()` Star Crest + angled rubber stamp (`HẠNG S / A / B / C / THẤT BẠI`),
-## itemized night telemetry, `summary_stamp` SFX, and custom-styled `[SPACE / ĐÓNG HỒ SƠ]` button!
+## featuring geometric `_draw()` Star Crest + tilted `-8°` rubber stamp (`HẠNG S / A / B / C / THẤT BẠI`),
+## pixel-aligned 2-column `HBoxContainer` receipt ledger, `summary_stamp` SFX, and custom-styled button!
 
 signal summary_closed
 
@@ -12,6 +12,7 @@ var current_summary: Dictionary = {}
 
 var _card: PanelContainer = null
 var _crest_canvas: Control = null
+var _stamp_panel: PanelContainer = null
 var _stamp_lbl: Label = null
 var _subtitle_lbl: Label = null
 var _line_loot: Label = null
@@ -19,6 +20,9 @@ var _line_cond: Label = null
 var _line_stealth: Label = null
 var _line_tools: Label = null
 var _line_bonus: Label = null
+var _row_contract: HBoxContainer = null
+var _key_contract: Label = null
+var _line_contract: Label = null
 var _line_quota: Label = null
 var _btn_close: Button = null
 
@@ -49,7 +53,7 @@ func _build_layout() -> void:
 	add_child(center)
 
 	_card = PanelContainer.new()
-	_card.custom_minimum_size = Vector2(620.0, 460.0)
+	_card.custom_minimum_size = Vector2(636.0, 468.0)
 	UIThemeBuilder.style_panel(_card, Color(0.06, 0.08, 0.12, 0.98), Color(0.92, 0.78, 0.34, 0.92), 2, 10, 20)
 	center.add_child(_card)
 
@@ -70,39 +74,52 @@ func _build_layout() -> void:
 	_subtitle_lbl.add_theme_color_override("font_color", Color(0.68, 0.78, 0.90))
 	vbox.add_child(_subtitle_lbl)
 
-	# Geometric Star Crest + Rubber Stamp Header Row
+	# Geometric Star Crest + Genuinely Tilted (-8 deg) Rubber Stamp Header Row!
 	var crest_row: HBoxContainer = HBoxContainer.new()
 	crest_row.alignment = BoxContainer.ALIGNMENT_CENTER
-	crest_row.add_theme_constant_override("separation", 20)
+	crest_row.add_theme_constant_override("separation", 22)
 	_crest_canvas = Control.new()
-	_crest_canvas.custom_minimum_size = Vector2(96.0, 84.0)
+	_crest_canvas.custom_minimum_size = Vector2(96.0, 86.0)
 	_crest_canvas.draw.connect(_on_crest_draw)
 	crest_row.add_child(_crest_canvas)
 
-	var stamp_panel: PanelContainer = PanelContainer.new()
-	stamp_panel.custom_minimum_size = Vector2(240.0, 64.0)
-	UIThemeBuilder.style_panel(stamp_panel, Color(0.14, 0.11, 0.06, 0.96), Color(1.0, 0.82, 0.28, 0.95), 2, 6, 10)
+	# Non-Container Control slot so HBoxContainer never overrides _stamp_panel.rotation_degrees!
+	var stamp_slot: Control = Control.new()
+	stamp_slot.custom_minimum_size = Vector2(264.0, 86.0)
+	_stamp_panel = PanelContainer.new()
+	_stamp_panel.position = Vector2(8.0, 11.0)
+	_stamp_panel.size = Vector2(248.0, 64.0)
+	_stamp_panel.custom_minimum_size = Vector2(248.0, 64.0)
+	_stamp_panel.pivot_offset = Vector2(124.0, 32.0)
+	_stamp_panel.rotation_degrees = -8.0
+	UIThemeBuilder.style_panel(_stamp_panel, Color(0.14, 0.11, 0.06, 0.96), Color(1.0, 0.82, 0.28, 0.95), 2, 6, 10)
 	_stamp_lbl = Label.new()
 	_stamp_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_stamp_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	_stamp_lbl.add_theme_font_size_override("font_size", 24)
-	stamp_panel.add_child(_stamp_lbl)
-	crest_row.add_child(stamp_panel)
+	_stamp_lbl.add_theme_font_size_override("font_size", 22)
+	_stamp_panel.add_child(_stamp_lbl)
+	stamp_slot.add_child(_stamp_panel)
+	crest_row.add_child(stamp_slot)
 	vbox.add_child(crest_row)
 
-	# Itemized Dossier Ledger
+	# True 2-Column Right-Aligned Itemized Dossier Ledger
 	var ledger: PanelContainer = PanelContainer.new()
-	UIThemeBuilder.style_panel(ledger, Color(0.04, 0.06, 0.09, 0.96), Color(0.28, 0.36, 0.48, 0.85), 1, 6, 12)
+	UIThemeBuilder.style_panel(ledger, Color(0.04, 0.06, 0.09, 0.96), Color(0.28, 0.36, 0.48, 0.85), 1, 6, 14)
 	var lvbox: VBoxContainer = VBoxContainer.new()
 	lvbox.add_theme_constant_override("separation", 7)
 	ledger.add_child(lvbox)
 
-	_line_loot = _make_ledger_row(lvbox, Color(0.92, 0.96, 1.0))
-	_line_cond = _make_ledger_row(lvbox, Color(0.86, 0.92, 0.98))
-	_line_stealth = _make_ledger_row(lvbox, Color(0.86, 0.92, 0.98))
-	_line_tools = _make_ledger_row(lvbox, Color(0.76, 0.88, 0.98))
-	_line_bonus = _make_ledger_row(lvbox, Color(0.34, 0.96, 0.62))
-	_line_quota = _make_ledger_row(lvbox, Color(1.0, 0.84, 0.32))
+	_line_loot = _make_two_column_ledger_row(lvbox, "Chiến lợi phẩm thu về:", Color(0.92, 0.96, 1.0))["val"] as Label
+	_line_cond = _make_two_column_ledger_row(lvbox, "Độ nguyên vẹn trung bình:", Color(0.86, 0.92, 0.98))["val"] as Label
+	_line_stealth = _make_two_column_ledger_row(lvbox, "Hồ sơ ẩn thân & Truy nã:", Color(0.86, 0.92, 0.98))["val"] as Label
+	_line_tools = _make_two_column_ledger_row(lvbox, "Két sắt & Ổ khóa đã phá:", Color(0.76, 0.88, 0.98))["val"] as Label
+	_line_bonus = _make_two_column_ledger_row(lvbox, "Thưởng Ẩn Thân & Đặc Quyền:", Color(0.34, 0.96, 0.62))["val"] as Label
+	var c_pair: Dictionary = _make_two_column_ledger_row(lvbox, "Hợp đồng Đêm:", Color(0.98, 0.84, 0.34))
+	_row_contract = c_pair["row"] as HBoxContainer
+	_key_contract = c_pair["key"] as Label
+	_line_contract = c_pair["val"] as Label
+	_row_contract.visible = false
+	_line_quota = _make_two_column_ledger_row(lvbox, "Tiến độ Quota Nhóm:", Color(1.0, 0.84, 0.32))["val"] as Label
 	vbox.add_child(ledger)
 
 	_btn_close = Button.new()
@@ -113,12 +130,26 @@ func _build_layout() -> void:
 	vbox.add_child(_btn_close)
 
 
-func _make_ledger_row(parent: VBoxContainer, col: Color) -> Label:
-	var lbl: Label = Label.new()
-	lbl.add_theme_font_size_override("font_size", 14)
-	lbl.add_theme_color_override("font_color", col)
-	parent.add_child(lbl)
-	return lbl
+func _make_two_column_ledger_row(parent: VBoxContainer, key_text: String, val_col: Color) -> Dictionary:
+	var row: HBoxContainer = HBoxContainer.new()
+	row.add_theme_constant_override("separation", 12)
+
+	var k_lbl: Label = Label.new()
+	k_lbl.text = key_text
+	k_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	k_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
+	k_lbl.add_theme_font_size_override("font_size", 14)
+	k_lbl.add_theme_color_override("font_color", Color(0.72, 0.82, 0.92))
+	row.add_child(k_lbl)
+
+	var v_lbl: Label = Label.new()
+	v_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	v_lbl.add_theme_font_size_override("font_size", 14)
+	v_lbl.add_theme_color_override("font_color", val_col)
+	row.add_child(v_lbl)
+
+	parent.add_child(row)
+	return {"row": row, "key": k_lbl, "val": v_lbl}
 
 
 func _process(_delta: float) -> void:
@@ -173,6 +204,10 @@ func open_with_summary(summary: Dictionary) -> void:
 
 	_stamp_lbl.text = stamp_txt
 	_stamp_lbl.add_theme_color_override("font_color", stamp_col)
+	if _stamp_panel != null:
+		_stamp_panel.pivot_offset = _stamp_panel.size * 0.5
+		_stamp_panel.rotation_degrees = -8.0
+		UIThemeBuilder.style_panel(_stamp_panel, Color(0.14, 0.11, 0.06, 0.96), stamp_col, 2, 6, 10)
 
 	var reason_str: String = str(current_summary.get("reason", "early_retreat"))
 	var reason_vi: String = "Rút lui an toàn về Căn cứ"
@@ -195,16 +230,41 @@ func open_with_summary(summary: Dictionary) -> void:
 	var q_cur: int = int(current_summary.get("quota_progress", int(gs.get("current_quota_progress")) if (gs != null and "current_quota_progress" in gs) else 0))
 	var q_max: int = int(current_summary.get("quota_target", int(gs.get("current_quota_target")) if (gs != null and "current_quota_target" in gs) else 650))
 
-	_line_loot.text = "Chiến lợi phẩm thu về:   $%d  (%d món)" % [loot_val, items_cnt]
-	_line_cond.text = "Độ nguyên vẹn TB:        %d%%" % clampi(avg_cond, 0, 100)
-	_line_stealth.text = "Số lần bị lộ:            %d lần   |   Truy nã đỉnh điểm: %d Sao" % [spotted_cnt, max_stars]
-	_line_tools.text = "Két sắt / Khóa đã phá:   %d Két sắt   |   %d Ổ khóa" % [safes_cnt, locks_cnt]
+	_line_loot.text = "$%d  (%d món)" % [loot_val, items_cnt]
+	_line_cond.text = "%d%%" % clampi(avg_cond, 0, 100)
+	_line_stealth.text = "%d lần lộ  |  Đỉnh điểm %d Sao" % [spotted_cnt, max_stars]
+	_line_tools.text = "%d Két sắt  |  %d Ổ khóa" % [safes_cnt, locks_cnt]
 	var perk_bonus: int = int(current_summary.get("perk_bonus", 0))
 	if perk_bonus > 0:
-		_line_bonus.text = "Thưởng Ẩn Thân & Đặc Quyền: +$%d  (Gồm +$%d Đặc Quyền)" % [stealth_bonus, perk_bonus]
+		_line_bonus.text = "+$%d  (Gồm +$%d Đặc Quyền)" % [stealth_bonus, perk_bonus]
 	else:
-		_line_bonus.text = "Thưởng Ẩn Thân:          +$%d" % stealth_bonus
-	_line_quota.text = "Tiến độ Quota Nhóm:      $%d / $%d" % [q_cur, maxi(q_max, 1)]
+		_line_bonus.text = "+$%d" % stealth_bonus
+
+	var c_bonus: int = int(current_summary.get("contract_bonus", current_summary.get("bounty_bonus", 0)))
+	var stake_ref: int = int(current_summary.get("contract_stake_refunded", 0))
+	var stake_lost: int = int(current_summary.get("contract_stake_forfeited", 0))
+	if _row_contract != null and _line_contract != null:
+		if c_bonus > 0 and stake_ref > 0:
+			_row_contract.visible = true
+			if _key_contract != null:
+				_key_contract.text = "Hợp đồng Đêm (Cược Trùm):"
+			_line_contract.text = "+$%d  (Hoàn cọc $%d)" % [c_bonus, stake_ref]
+			_line_contract.add_theme_color_override("font_color", Color(0.34, 0.98, 0.64))
+		elif c_bonus > 0:
+			_row_contract.visible = true
+			if _key_contract != null:
+				_key_contract.text = "Thưởng Hợp đồng Đêm:"
+			_line_contract.text = "+$%d" % c_bonus
+			_line_contract.add_theme_color_override("font_color", Color(0.34, 0.98, 0.64))
+		elif stake_lost > 0:
+			_row_contract.visible = true
+			if _key_contract != null:
+				_key_contract.text = "Hợp đồng Đêm (Cược Trùm):"
+			_line_contract.text = "THẤT BẠI (Mất cọc -$%d)" % stake_lost
+			_line_contract.add_theme_color_override("font_color", Color(1.0, 0.36, 0.36))
+		else:
+			_row_contract.visible = false
+	_line_quota.text = "$%d / $%d" % [q_cur, maxi(q_max, 1)]
 
 	AutoloadBridge.play_sfx_ui(get_tree(), "summary_stamp", -1.5)
 	if _crest_canvas != null:
@@ -236,7 +296,7 @@ func close_summary() -> void:
 func _on_crest_draw() -> void:
 	var c: Vector2 = _crest_canvas.size * 0.5
 	if c.x <= 5.0:
-		c = Vector2(48.0, 42.0)
+		c = Vector2(48.0, 43.0)
 	var rating: String = str(current_summary.get("star_rating", "B")).to_upper()
 	var wiped: bool = bool(current_summary.get("was_team_wipe", rating == "F"))
 	var star_col: Color = Color(1.0, 0.28, 0.28) if wiped else (Color(0.32, 1.0, 0.62) if rating == "S" else Color(1.0, 0.84, 0.28))

@@ -19,6 +19,7 @@ const LAYER_ZONE_TRIGGER: int = 1 << 7
 @export var is_in_hideout: bool = false
 
 var _tracked_cargo_items: Array[WorldItem3D] = []
+var _van_cargo_spawn_seq: int = 0
 
 @onready var cargo_area: Area3D = get_node_or_null("CargoArea") as Area3D
 @onready var retreat_button_body: StaticBody3D = get_node_or_null("EarlyRetreatButton") as StaticBody3D
@@ -38,14 +39,35 @@ func _ready() -> void:
 	_connect_session_signals()
 
 
-func get_interaction_prompt(_player: Node = null) -> String:
+func get_interaction_prompt(player: Node = null) -> String:
+	var extra_f: String = ""
+	if player != null and player.has_method("get_duffle_count") and int(player.call("get_duffle_count")) > 0:
+		extra_f = "  |  [F] Xả Túi Duffle (%d món)" % int(player.call("get_duffle_count"))
+	elif _has_nearby_loaded_car_trunk(6.5):
+		extra_f = "  |  [F] Chuyển đồ cốp xe hơi sang Xe Tải"
 	if is_in_hideout:
-		return "Xe Tải Đội (Chất sẵn vũ khí / Medkit vào thùng sau trước khi đi trộm)"
-	return "[E] Bấm Nút Đặc Biệt: Rút lui sớm về Căn cứ ngay lập tức!"
+		return "Xe Tải Đội (Chất sẵn vũ khí / Medkit vào thùng sau trước khi đi trộm)" + extra_f
+	return "[E] Bấm Nút Đặc Biệt: Rút lui sớm về Căn cứ ngay lập tức!" + extra_f
 
 
 func interact(player: Node = null) -> bool:
 	return press_early_retreat(player)
+
+
+func use_utility(player: Node = null) -> bool:
+	var did_any: bool = false
+	var peer_id: int = int(player.get("peer_id")) if (player != null and "peer_id" in player) else 1
+	if player != null and player.has_method("get_duffle_count") and int(player.call("get_duffle_count")) > 0:
+		if player.has_method("dump_duffle_items"):
+			var dumped: Array = player.call("dump_duffle_items", self) as Array
+			if not dumped.is_empty():
+				did_any = true
+	var unloaded_cnt: int = unload_nearby_car_trunks(6.5, peer_id)
+	if unloaded_cnt > 0:
+		did_any = true
+		if player != null and player.has_method("notify_message"):
+			player.call("notify_message", "Đã chuyển %d món đồ từ cốp xe hơi sang thùng Xe Tải Đội!" % unloaded_cnt)
+	return did_any
 
 
 func press_early_retreat_button(player: Node = null) -> bool:
@@ -71,6 +93,9 @@ func press_early_retreat(player: Node = null) -> bool:
 	if ModelLoaderHelper.is_online_multiplayer(self) and not ModelLoaderHelper.is_host_authority(self):
 		_rpc_request_early_retreat.rpc_id(1, peer_id)
 		return true
+
+	# Auto-transfer any nearby (<= 6.5m) StealableCar3D trunk loot into the getaway van before retreating!
+	unload_nearby_car_trunks(6.5, peer_id)
 
 	ModelLoaderHelper.play_sfx_3d(self, "ui_click", global_position, 0.0, 0.04, true)
 	ModelLoaderHelper.play_sfx_3d(self, "car_engine", global_position, -1.5, 0.05, true)
@@ -161,7 +186,7 @@ func export_cargo_manifest(mark_brought_before_heist: bool = false) -> Array[Dic
 	return manifest
 
 
-func spawn_cargo_from_manifest(manifest: Array) -> Array[WorldItem3D]:
+func spawn_cargo_from_manifest(manifest: Array, sync_to_clients: bool = false) -> Array[WorldItem3D]:
 	var spawned: Array[WorldItem3D] = []
 	var item_scene: PackedScene = load("res://entities/items/world_item_3d.tscn") as PackedScene
 	if item_scene == null:
@@ -176,16 +201,38 @@ func spawn_cargo_from_manifest(manifest: Array) -> Array[WorldItem3D]:
 		var wi: WorldItem3D = item_scene.instantiate() as WorldItem3D
 		if wi == null:
 			continue
-		wi.name = "VanCargoItem_%d" % idx
+		_van_cargo_spawn_seq += 1
+		wi.name = "VanCargoItem_%d" % _van_cargo_spawn_seq
 		parent_target.add_child(wi)
 		var col: int = idx % 3
 		var row: int = idx / 3
-		wi.global_position = base_pos + Vector3(float(col - 1) * 0.45, 0.1 + float(row) * 0.25, float(row % 2) * 0.45 - 0.2)
+		var wpos: Vector3 = base_pos + Vector3(float(col - 1) * 0.45, 0.1 + float(row) * 0.25, float(row % 2) * 0.45 - 0.2)
+		wi.global_position = wpos
 		wi.configure_from_slot_dict(entry as Dictionary)
 		register_cargo_item(wi)
 		spawned.append(wi)
+		if sync_to_clients and ModelLoaderHelper.is_online_multiplayer(self) and ModelLoaderHelper.is_host_authority(self) and is_inside_tree():
+			_rpc_client_spawn_van_cargo_item.rpc(wi.name, entry as Dictionary, wpos)
 		idx += 1
 	return spawned
+
+
+@rpc("authority", "call_remote", "reliable")
+func _rpc_client_spawn_van_cargo_item(node_name: String, entry_dict: Dictionary, world_pos: Vector3) -> void:
+	var parent_target: Node = get_parent() if get_parent() != null else self
+	if parent_target == null or parent_target.get_node_or_null(node_name) != null:
+		return
+	var item_scene: PackedScene = load("res://entities/items/world_item_3d.tscn") as PackedScene
+	if item_scene == null:
+		return
+	var wi: WorldItem3D = item_scene.instantiate() as WorldItem3D
+	if wi == null:
+		return
+	wi.name = node_name
+	parent_target.add_child(wi)
+	wi.global_position = world_pos
+	wi.configure_from_slot_dict(entry_dict)
+	register_cargo_item(wi)
 
 
 func _is_point_inside_cargo(world_pos: Vector3) -> bool:
@@ -202,8 +249,81 @@ func _is_point_inside_cargo(world_pos: Vector3) -> bool:
 func _on_cargo_body_entered(body: Node3D) -> void:
 	if body is WorldItem3D:
 		var wi: WorldItem3D = body as WorldItem3D
+		if ModelLoaderHelper.is_host_authority(self) and ModelLoaderHelper.is_duffle_bag_item(wi.item_id):
+			if wi.has_method("has_duffle_payload") and bool(wi.call("has_duffle_payload")):
+				unpack_duffle_world_item_into_cargo(wi)
 		if not _tracked_cargo_items.has(wi):
 			_tracked_cargo_items.append(wi)
+
+
+func unpack_duffle_world_item_into_cargo(bag_wi: WorldItem3D) -> Array[WorldItem3D]:
+	var spawned: Array[WorldItem3D] = []
+	if bag_wi == null or not is_instance_valid(bag_wi):
+		return spawned
+	if not bag_wi.has_method("has_duffle_payload") or not bool(bag_wi.call("has_duffle_payload")):
+		return spawned
+	var payload: Array = bag_wi.call("get_duffle_payload") as Array
+	if payload.is_empty():
+		return spawned
+	# Unpack all packed stolen items into van cargo while keeping the empty shop bag intact inside the van!
+	bag_wi.call("set_duffle_payload", [])
+	bag_wi.brought_before_heist = true
+	bag_wi.is_stolen_loot = false
+	spawned = spawn_cargo_from_manifest(payload, true)
+	ModelLoaderHelper.play_sfx_3d(self, "duffle_zip", global_position, 0.0, 0.05, true)
+	return spawned
+
+
+func _has_nearby_loaded_car_trunk(max_dist: float = 6.5) -> bool:
+	if not is_inside_tree() or get_tree() == null:
+		return false
+	for c_node: Node in get_tree().get_nodes_in_group("stealable_car"):
+		if c_node is Node3D and is_instance_valid(c_node) and (c_node as Node3D).is_inside_tree():
+			if global_position.distance_to((c_node as Node3D).global_position) <= max_dist:
+				if c_node.has_method("get_trunk_loot_count") and int(c_node.call("get_trunk_loot_count")) > 0:
+					return true
+	return false
+
+
+func unload_car_trunk(car: Node, peer_id: int = 1) -> Array[WorldItem3D]:
+	var spawned: Array[WorldItem3D] = []
+	if car == null or not is_instance_valid(car) or not car.has_method("clear_trunk_loot"):
+		return spawned
+	if car is Node3D and is_inside_tree() and (car as Node3D).is_inside_tree():
+		if global_position.distance_to((car as Node3D).global_position) > 6.55:
+			return spawned
+	if ModelLoaderHelper.is_online_multiplayer(self) and not ModelLoaderHelper.is_host_authority(self):
+		_rpc_request_unload_car_trunk.rpc_id(1, car.get_path(), peer_id)
+		return spawned
+	var taken: Array = car.call("clear_trunk_loot", peer_id) as Array
+	if taken.is_empty():
+		return spawned
+	spawned = spawn_cargo_from_manifest(taken, true)
+	ModelLoaderHelper.play_sfx_3d(self, "item_pickup", global_position, 0.0, 0.05, true)
+	return spawned
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _rpc_request_unload_car_trunk(car_path: NodePath, requester_peer_id: int) -> void:
+	if not ModelLoaderHelper.is_host_authority(self):
+		return
+	var car_node: Node = get_node_or_null(car_path)
+	if car_node != null:
+		var sender: int = multiplayer.get_remote_sender_id() if multiplayer != null else requester_peer_id
+		unload_car_trunk(car_node, sender if sender > 0 else requester_peer_id)
+
+
+func unload_nearby_car_trunks(max_dist: float = 6.5, peer_id: int = 1) -> int:
+	if not is_inside_tree() or get_tree() == null:
+		return 0
+	var total_unloaded: int = 0
+	for c_node: Node in get_tree().get_nodes_in_group("stealable_car"):
+		if c_node is Node3D and is_instance_valid(c_node) and (c_node as Node3D).is_inside_tree():
+			if global_position.distance_to((c_node as Node3D).global_position) <= max_dist:
+				if c_node.has_method("get_trunk_loot_count") and int(c_node.call("get_trunk_loot_count")) > 0:
+					var sp: Array[WorldItem3D] = unload_car_trunk(c_node, peer_id)
+					total_unloaded += sp.size()
+	return total_unloaded
 
 
 func _on_cargo_body_exited(body: Node3D) -> void:

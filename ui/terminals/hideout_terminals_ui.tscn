@@ -70,19 +70,25 @@ theme_override_constants/separation = 10
 custom_minimum_size = Vector2(0, 40)
 layout_mode = 2
 size_flags_horizontal = 3
-text = "1. CỬA HÀNG VŨ KHÍ & TRANG BỊ"
+text = "1. CỬA HÀNG TRANG BỊ"
 
 [node name="BtnTabSkills" type="Button" parent="RootControl/CenterContainer/WindowCard/MainVBox/TabButtonsRow"]
 custom_minimum_size = Vector2(0, 40)
 layout_mode = 2
 size_flags_horizontal = 3
-text = "2. BẢNG 8 NHÁNH SKILL CÁ NHÂN"
+text = "2. BẢNG 8 NHÁNH SKILL"
 
 [node name="BtnTabMaps" type="Button" parent="RootControl/CenterContainer/WindowCard/MainVBox/TabButtonsRow"]
 custom_minimum_size = Vector2(0, 40)
 layout_mode = 2
 size_flags_horizontal = 3
-text = "3. BẢN ĐỒ PHI VỤ & HỒ SƠ MẬT"
+text = "3. BẢN ĐỒ PHI VỤ"
+
+[node name="BtnTabContracts" type="Button" parent="RootControl/CenterContainer/WindowCard/MainVBox/TabButtonsRow"]
+custom_minimum_size = Vector2(0, 40)
+layout_mode = 2
+size_flags_horizontal = 3
+text = "4. HỢP ĐỒNG ĐÊM"
 
 [node name="ContentStack" type="Control" parent="RootControl/CenterContainer/WindowCard/MainVBox"]
 layout_mode = 2
@@ -178,6 +184,33 @@ size_flags_vertical = 3
 layout_mode = 2
 size_flags_horizontal = 3
 theme_override_constants/separation = 10
+
+[node name="ContractsView" type="VBoxContainer" parent="RootControl/CenterContainer/WindowCard/MainVBox/ContentStack"]
+visible = false
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+theme_override_constants/separation = 8
+
+[node name="ContractsNote" type="Label" parent="RootControl/CenterContainer/WindowCard/MainVBox/ContentStack/ContractsView"]
+layout_mode = 2
+theme_override_colors/font_color = Color(0.95, 0.84, 0.42, 1)
+theme_override_font_sizes/font_size = 13
+text = "Chọn 1 Hợp Đồng Đêm trước khi khởi hành. Hợp đồng Cược Trùm trừ $90 tiền cọc ngay khi nhận — hoàn cọc + thưởng lớn nếu đạt chuẩn!"
+
+[node name="ContractsScroll" type="ScrollContainer" parent="RootControl/CenterContainer/WindowCard/MainVBox/ContentStack/ContractsView"]
+layout_mode = 2
+size_flags_vertical = 3
+
+[node name="ContractsList" type="GridContainer" parent="RootControl/CenterContainer/WindowCard/MainVBox/ContentStack/ContractsView/ContractsScroll"]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_constants/h_separation = 10
+theme_override_constants/v_separation = 10
+columns = 2
 
 [node name="FeedbackLabel" type="Label" parent="RootControl/CenterContainer/WindowCard/MainVBox"]
 layout_mode = 2

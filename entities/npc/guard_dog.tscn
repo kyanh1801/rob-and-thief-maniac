@@ -1,0 +1,120 @@
+[gd_scene load_steps=10 format=3]
+
+[ext_resource type="Script" path="res://entities/npc/guard_dog_3d.gd" id="1_dog"]
+[ext_resource type="Script" path="res://entities/npc/npc_hitbox_3d.gd" id="2_hitbox"]
+
+[sub_resource type="CapsuleShape3D" id="CapsuleShape3D_dog_phys"]
+radius = 0.23
+height = 0.76
+
+[sub_resource type="SphereShape3D" id="SphereShape3D_dog_head"]
+radius = 0.19
+
+[sub_resource type="BoxShape3D" id="BoxShape3D_dog_body"]
+size = Vector3(0.36, 0.42, 0.76)
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_susp_bg"]
+transparency = 1
+shading_mode = 0
+albedo_color = Color(0.08, 0.08, 0.1, 0.9)
+billboard_mode = 1
+
+[sub_resource type="QuadMesh" id="QuadMesh_susp_bg"]
+size = Vector2(0.52, 0.07)
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_susp_fill"]
+shading_mode = 0
+albedo_color = Color(1, 0.88, 0.18, 1)
+billboard_mode = 1
+
+[sub_resource type="QuadMesh" id="QuadMesh_susp_fill"]
+size = Vector2(0.48, 0.045)
+
+[node name="GuardDog" type="CharacterBody3D"]
+collision_layer = 0
+collision_mask = 3
+script = ExtResource("1_dog")
+npc_display_name_vi = "Chó Nghiệp Vụ Biệt Thự"
+model_glb_path = "res://assets/models/characters/guard_dog.glb"
+
+[node name="BodyCollider" type="CollisionShape3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.38, 0)
+shape = SubResource("CapsuleShape3D_dog_phys")
+
+[node name="NavigationAgent3D" type="NavigationAgent3D" parent="."]
+path_desired_distance = 0.5
+target_desired_distance = 0.55
+radius = 0.3
+height = 0.9
+
+[node name="HeadHitbox" type="Area3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.62, -0.38)
+collision_layer = 8
+collision_mask = 0
+script = ExtResource("2_hitbox")
+is_head = true
+npc_brain_path = NodePath("..")
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="HeadHitbox"]
+shape = SubResource("SphereShape3D_dog_head")
+
+[node name="BodyHitbox" type="Area3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.44, 0.02)
+collision_layer = 8
+collision_mask = 0
+script = ExtResource("2_hitbox")
+is_head = false
+npc_brain_path = NodePath("..")
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="BodyHitbox"]
+shape = SubResource("BoxShape3D_dog_body")
+
+[node name="VisualRoot" type="Node3D" parent="."]
+
+[node name="SuspicionBillboard" type="Node3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.18, 0)
+visible = false
+
+[node name="SuspicionQMark" type="Label3D" parent="SuspicionBillboard"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.16, 0)
+billboard = 1
+modulate = Color(1, 0.88, 0.18, 0.96)
+text = "?"
+font_size = 32
+outline_size = 8
+
+[node name="SuspicionBarBg" type="MeshInstance3D" parent="SuspicionBillboard"]
+material_override = SubResource("StandardMaterial3D_susp_bg")
+mesh = SubResource("QuadMesh_susp_bg")
+
+[node name="SuspicionBarFillPivot" type="Node3D" parent="SuspicionBillboard"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0.01)
+
+[node name="SuspicionBarFill" type="MeshInstance3D" parent="SuspicionBillboard/SuspicionBarFillPivot"]
+material_override = SubResource("StandardMaterial3D_susp_fill")
+mesh = SubResource("QuadMesh_susp_fill")
+
+[node name="SleepZzzLabel" type="Label3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.78, -0.24)
+visible = false
+billboard = 1
+modulate = Color(0.68, 0.92, 0.76, 0.88)
+text = "Z"
+font_size = 24
+outline_size = 5
+
+[node name="SleepZSmall1" type="Label3D" parent="SleepZzzLabel"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.13, 0.15, 0)
+billboard = 1
+modulate = Color(0.68, 0.92, 0.76, 0.74)
+text = "z"
+font_size = 18
+outline_size = 4
+
+[node name="SleepZSmall2" type="Label3D" parent="SleepZzzLabel"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.24, 0.28, 0)
+billboard = 1
+modulate = Color(0.68, 0.92, 0.76, 0.58)
+text = "z"
+font_size = 13
+outline_size = 3

@@ -13,6 +13,7 @@ const HotwireScript: GDScript = preload("res://ui/minigames/hotwire_minigame_ui.
 const PosSwiperScript: GDScript = preload("res://ui/minigames/pos_card_swiper_ui.gd")
 const RepairBenchScript: GDScript = preload("res://ui/minigames/repair_bench_minigame_ui.gd")
 const GlassCutScript: GDScript = preload("res://ui/minigames/glass_cut_minigame_ui.gd")
+const CyberDecoderScript: GDScript = preload("res://ui/minigames/cyber_decoder_minigame_ui.gd")
 
 var is_open: bool = false
 var active_minigame_id: String = ""
@@ -23,6 +24,7 @@ var hotwire_ui: PanelContainer = null
 var pos_swiper_ui: PanelContainer = null
 var repair_bench_ui: PanelContainer = null
 var glass_cut_ui: PanelContainer = null
+var cyber_decoder_ui: PanelContainer = null
 
 var _dimmer: ColorRect = null
 var _center: CenterContainer = null
@@ -94,6 +96,13 @@ func _build_children() -> void:
 	glass_cut_ui.connect("glass_cut_canceled", _on_any_canceled)
 	_center.add_child(glass_cut_ui)
 
+	cyber_decoder_ui = CyberDecoderScript.new()
+	cyber_decoder_ui.name = "CyberDecoderMinigameUI"
+	cyber_decoder_ui.visible = false
+	cyber_decoder_ui.connect("cyber_decode_completed", _on_cyber_decode_completed)
+	cyber_decoder_ui.connect("cyber_decode_canceled", _on_any_canceled)
+	_center.add_child(cyber_decoder_ui)
+
 
 func is_minigame_active() -> bool:
 	return is_open and visible
@@ -113,6 +122,8 @@ func get_active_minigame_control() -> Control:
 			return repair_bench_ui
 		"glass_cut":
 			return glass_cut_ui
+		"cyber_decoder":
+			return cyber_decoder_ui
 	return null
 
 
@@ -132,7 +143,7 @@ func _unhandled_input(event: InputEvent) -> void:
 
 
 func _activate_modal(id: String, on_complete: Callable, on_cancel: Callable) -> void:
-	for c: Control in [lockpick_ui, safe_crack_ui, hotwire_ui, pos_swiper_ui, repair_bench_ui, glass_cut_ui]:
+	for c: Control in [lockpick_ui, safe_crack_ui, hotwire_ui, pos_swiper_ui, repair_bench_ui, glass_cut_ui, cyber_decoder_ui]:
 		if c != null:
 			c.visible = false
 	active_minigame_id = id
@@ -148,7 +159,7 @@ func _activate_modal(id: String, on_complete: Callable, on_cancel: Callable) -> 
 
 func close_all_minigames(succeeded: bool = false) -> void:
 	var prev_id: String = active_minigame_id
-	for c: Control in [lockpick_ui, safe_crack_ui, hotwire_ui, pos_swiper_ui, repair_bench_ui, glass_cut_ui]:
+	for c: Control in [lockpick_ui, safe_crack_ui, hotwire_ui, pos_swiper_ui, repair_bench_ui, glass_cut_ui, cyber_decoder_ui]:
 		if c != null:
 			c.visible = false
 	is_open = false
@@ -329,6 +340,35 @@ func start_glass_cut_minigame(
 	return open_glass_cut_minigame(target_glass, peer_id, on_complete, on_cancel)
 
 
+func open_cyber_decoder_minigame(
+	target_station: Object = null,
+	peer_id: int = 1,
+	on_complete: Callable = Callable(),
+	on_cancel: Callable = Callable()
+) -> Control:
+	_activate_modal("cyber_decoder", on_complete, on_cancel)
+	cyber_decoder_ui.call("open_session", target_station, peer_id)
+	return cyber_decoder_ui
+
+
+func open_decoder_minigame(
+	target_station: Object = null,
+	peer_id: int = 1,
+	on_complete: Callable = Callable(),
+	on_cancel: Callable = Callable()
+) -> Control:
+	return open_cyber_decoder_minigame(target_station, peer_id, on_complete, on_cancel)
+
+
+func start_cyber_decoder_minigame(
+	target_station: Object = null,
+	peer_id: int = 1,
+	on_complete: Callable = Callable(),
+	on_cancel: Callable = Callable()
+) -> Control:
+	return open_cyber_decoder_minigame(target_station, peer_id, on_complete, on_cancel)
+
+
 # --- Internal Completion Handlers ---
 
 func _on_lockpick_completed(target_door: Object, peer_id: int) -> void:
@@ -434,3 +474,21 @@ func _on_glass_cut_completed(target_glass: Object, peer_id: int) -> void:
 			target_glass.call("try_cut_glass", peer_id)
 		elif target_glass.has_method("cut_silently"):
 			target_glass.call("cut_silently", peer_id)
+
+
+func _on_cyber_decode_completed(target_station: Object, peer_id: int) -> void:
+	var cb: Callable = _pending_on_complete
+	_pending_on_complete = Callable()
+	_pending_on_cancel = Callable()
+	close_all_minigames(true)
+	if cb.is_valid():
+		if cb.get_argument_count() >= 1:
+			cb.call(peer_id)
+		else:
+			cb.call()
+		return
+	if target_station != null and is_instance_valid(target_station):
+		if target_station.has_method("complete_decode_from_minigame"):
+			target_station.call("complete_decode_from_minigame", peer_id)
+		elif target_station.has_method("decode_all_eligible_items"):
+			target_station.call("decode_all_eligible_items", peer_id)

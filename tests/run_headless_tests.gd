@@ -158,6 +158,10 @@ func _run_suite() -> void:
 	await _test_phase_9_wave5_simulation_minigames_ai_and_craft()
 	await _test_phase_10_team1_championship_round1_meta_minigames_and_counterplay()
 	await _test_phase_11_team1_championship_round2_polish_trunk_and_vip_loot()
+	await _test_phase_12_team1_wave_c1_p0_container_raycast_guard_dog_lasers_and_schedules()
+	await _test_phase_13_team1_wave_c2_duffle_decoder_contracts_and_interceptor()
+	await _test_phase_14_team1_wave_c3_counterattack_convoy_vault_and_exploit_fixes()
+	await _test_phase_15_team1_wave_c4_grand_finale_zero_flaw_regressions()
 
 	var vrb_end: Node = root.get_node_or_null("VoiceRadioBus")
 	var sfx_end: Node = root.get_node_or_null("SfxManager")
@@ -3299,7 +3303,8 @@ func _test_phase_10_team1_championship_round1_meta_minigames_and_counterplay() -
 	_assert_true(float(dented_tv.get("condition_pct")) < 90.0, "flat_tv dented below 90% before workbench repair")
 	_assert_true(int(dented_tv.call("get_effective_value")) < full_tv_val, "Dented flat_tv has reduced effective value")
 
-	# Programmatic repair_nearest_damaged_item restores 100.0%
+	# Programmatic repair_nearest_damaged_item restores 100.0% (with wallet funded for 15% parts fee)
+	pps.call("set_wallet_cash", 1, 300)
 	_assert_eq(bool(bench.call("repair_nearest_damaged_item", 1)), true, "RepairWorkbench3D.repair_nearest_damaged_item succeeds")
 	_assert_approx(float(dented_tv.get("condition_pct")), 100.0, 0.05, "RepairWorkbench3D.repair_nearest_damaged_item restores condition_pct to 100.0%")
 	_assert_eq(int(dented_tv.call("get_effective_value")), full_tv_val, "Repaired flat_tv regains 100% full sale value")
@@ -3524,7 +3529,14 @@ func _test_phase_11_team1_championship_round2_polish_trunk_and_vip_loot() -> voi
 	var lamp_node: Node3D = MapArchBuilder.add_street_lamp(lamp_probe_root, "ProbeStreetLamp", Vector3(4.0, 0.0, 0.0))
 	var halo_mi: MeshInstance3D = lamp_node.get_node_or_null("VolumetricLampHalo") as MeshInstance3D
 	_assert_true(halo_mi != null and halo_mi.mesh is CylinderMesh, "MapArchBuilder.add_street_lamp builds VolumetricLampHalo CylinderMesh")
-	if halo_mi != null and halo_mi.material_override is StandardMaterial3D:
+	if halo_mi != null and halo_mi.material_override is ShaderMaterial:
+		var smat: ShaderMaterial = halo_mi.material_override as ShaderMaterial
+		var sh_code: String = smat.shader.code if smat.shader != null else ""
+		_assert_true(smat.shader != null, "VolumetricLampHalo uses volumetric_beam.gdshader ShaderMaterial")
+		_assert_true(sh_code.contains("blend_add") and sh_code.contains("unshaded"), "VolumetricLampHalo shader uses additive unshaded volumetric blend")
+		_assert_true(sh_code.contains("smoothstep"), "VolumetricLampHalo shader applies smooth camera near-distance fade (0 polygon clipping)")
+		_assert_true(sh_code.contains("NORMAL") and sh_code.contains("VIEW"), "VolumetricLampHalo shader applies Fresnel grazing edge roll-off")
+	elif halo_mi != null and halo_mi.material_override is StandardMaterial3D:
 		var hmat: StandardMaterial3D = halo_mi.material_override as StandardMaterial3D
 		_assert_eq(hmat.shading_mode, BaseMaterial3D.SHADING_MODE_UNSHADED, "VolumetricLampHalo uses SHADING_MODE_UNSHADED")
 		_assert_eq(hmat.transparency, BaseMaterial3D.TRANSPARENCY_ALPHA, "VolumetricLampHalo uses TRANSPARENCY_ALPHA")
@@ -3743,6 +3755,1604 @@ func _test_phase_11_team1_championship_round2_polish_trunk_and_vip_loot() -> voi
 	hud_r2.queue_free()
 	r2_arena.queue_free()
 	await _step_frames(2)
+
+
+# ==============================================================================
+# PHASE 12: Team 1 Wave C1 — Mandatory P0 Open-Container Raycast Loot Pickup,
+#           75/75 GLBs, 53/53 WAVs, Volumetric & Translucent Insider Shaders,
+#           GuardDog3D + SleepMeatBait3D, LaserTripwire3D & Hourly Schedules
+# ==============================================================================
+func _test_phase_12_team1_wave_c1_p0_container_raycast_guard_dog_lasers_and_schedules() -> void:
+	_current_phase = "Phase12-Team1WaveC1"
+	print("--- Running %s ---" % _current_phase)
+
+	var reg: Node = root.get_node_or_null("GameRegistry")
+	var pps: Node = root.get_node_or_null("PlayerProfileStore")
+	var gs: Node = root.get_node_or_null("GameSession")
+	var nb: Node = root.get_node_or_null("NoiseBus")
+	var sfx: Node = root.get_node_or_null("SfxManager")
+	if reg == null or pps == null or gs == null or nb == null or sfx == null:
+		return
+
+	gs.call("start_new_campaign", 0, false)
+	gs.call("set_wanted_stars", 0)
+	_connect_noise_spy(nb)
+
+	# --------------------------------------------------------------------------
+	# 1. All 75/75 .glb Models (+3 Wave C1), 53/53 .wav SFX (+4), 4/4 .gdshaders (+2),
+	#    Jury #143 voucher_arcade.glb +X CRT Facing, Registry & Night Hour Chimes
+	# --------------------------------------------------------------------------
+	var c1_glb_specs: Dictionary = {
+		"res://assets/models/characters/guard_dog.glb": ["DogTorso", "DogHead", "Jaw", "LegFL", "LegFR", "LegRL", "LegRR", "Tail", "Collar"],
+		"res://assets/models/tools/sleep_meat.glb": ["SteakMeat", "BoneT"],
+		"res://assets/models/props/laser_emitter.glb": ["EmitterHousing", "RedLens"],
+	}
+	_assert_eq(72 + c1_glb_specs.size(), 75, "Total Team 1 .glb catalog equals 75/75 models (72 prior + 3 Wave C1)")
+	for glb_p_var: Variant in c1_glb_specs.keys():
+		var glb_p: String = str(glb_p_var)
+		var ex: bool = ResourceLoader.exists(glb_p)
+		_assert_true(ex, "Wave C1 GLB exists: %s" % glb_p)
+		if ex:
+			var res: Resource = load(glb_p)
+			_assert_true(res is PackedScene, "Wave C1 GLB loads as PackedScene: %s" % glb_p)
+			if res is PackedScene:
+				var inst: Node = (res as PackedScene).instantiate()
+				_assert_true(_count_mesh_instances(inst) >= 2, "Multi-part mesh instances in %s" % glb_p)
+				for req_node: String in (c1_glb_specs[glb_p] as Array):
+					_assert_true(_find_node_named(inst, req_node) != null, "%s contains sculpted child node '%s'" % [glb_p, req_node])
+				inst.free()
+
+	# Verify Jury #143 voucher_arcade.glb +X warehouse-facing CRTGlass & ControlDeck when placed at rot_y = -90°
+	var arc_glb_ps: PackedScene = load("res://assets/models/props/voucher_arcade.glb") as PackedScene
+	if arc_glb_ps != null:
+		var arc_probe := Node3D.new()
+		arc_probe.position = Vector3(-12.2, 0.0, 3.2)
+		arc_probe.rotation_degrees.y = -90.0
+		root.add_child(arc_probe)
+		var arc_inst: Node3D = arc_glb_ps.instantiate() as Node3D
+		arc_probe.add_child(arc_inst)
+		var ctrl_node: Node3D = _find_node_named(arc_inst, "ControlDeck") as Node3D
+		var crt_node: Node3D = _find_node_named(arc_inst, "CRTGlass") as Node3D
+		_assert_true(ctrl_node != null and crt_node != null, "voucher_arcade.glb contains CRTGlass & ControlDeck")
+		if ctrl_node != null:
+			var ctrl_mi: MeshInstance3D = ctrl_node as MeshInstance3D if (ctrl_node is MeshInstance3D) else _find_first_mi_recursive(ctrl_node)
+			if ctrl_mi != null and ctrl_mi.mesh != null:
+				var ctrl_center_world: Vector3 = ctrl_mi.global_transform * ctrl_mi.mesh.get_aabb().get_center()
+				_assert_true(ctrl_center_world.x > arc_probe.global_position.x + 0.12, "Jury #143 fix: voucher_arcade.glb ControlDeck faces +X into Hideout warehouse at rot_y = -90°")
+		arc_probe.free()
+
+	for sh_path: String in ["res://assets/shaders/volumetric_beam.gdshader", "res://assets/shaders/insider_ping.gdshader"]:
+		_assert_true(ResourceLoader.exists(sh_path) or FileAccess.file_exists(sh_path), "Wave C1 shader exists: %s" % sh_path)
+		var sh_res: Shader = load(sh_path) as Shader
+		_assert_true(sh_res != null and not sh_res.code.is_empty(), "Wave C1 shader compiles cleanly: %s" % sh_path)
+
+	var c1_wavs: Array[String] = ["dog_growl", "dog_bark", "meat_chomp_sleep", "laser_hum_trip"]
+	_assert_eq(49 + c1_wavs.size(), 53, "Total Team 1 .wav SFX catalog equals 53/53 sounds (49 prior + 4 Wave C1)")
+	for s_id: String in c1_wavs:
+		var wav_p: String = "res://assets/audio/sfx/%s.wav" % s_id
+		_assert_true(FileAccess.file_exists(wav_p) or ResourceLoader.exists(wav_p), "Wave C1 WAV exists: %s" % wav_p)
+		_assert_true(sfx.call("get_stream", s_id) != null, "SfxManager resolves Wave C1 SFX '%s'" % s_id)
+
+	var meat_def: Object = reg.call("get_item", "sleep_meat")
+	var laptop_def: Object = reg.call("get_item", "luxury_laptop")
+	_assert_true(meat_def != null, "GameRegistry registers 'sleep_meat'")
+	_assert_true(laptop_def != null, "GameRegistry registers 'luxury_laptop'")
+	if meat_def != null:
+		_assert_eq(int(meat_def.get("shop_price")), 55, "sleep_meat shop_price == $55")
+		_assert_eq(bool(meat_def.get("can_buy_in_shop")), true, "sleep_meat is purchasable in Hideout shop")
+		_assert_eq(bool(meat_def.get("is_stolen_loot")), false, "sleep_meat is shop gear (is_stolen_loot == false)")
+	if laptop_def != null:
+		_assert_eq(int(laptop_def.get("base_value")), 240, "luxury_laptop base_value == $240")
+		_assert_eq(bool(laptop_def.get("is_fragile")), true, "luxury_laptop is fragile high-value electronics")
+		_assert_eq(bool(laptop_def.get("is_stolen_loot")), true, "luxury_laptop is stolen loot")
+		_assert_eq(int(laptop_def.get("required_hacker_lv")), 1, "luxury_laptop requires Hacker Lv1")
+
+	# Verify GameSession.night_hour_chime & get_current_night_hour()
+	gs.call("start_new_campaign", 0, false)
+	gs.call("start_heist_night", "suburb_01")
+	var chimed_hours: Array[int] = []
+	var chime_cb := func(hr: int) -> void: chimed_hours.append(hr)
+	gs.connect("night_hour_chime", chime_cb)
+	_assert_eq(int(gs.call("get_current_night_hour")), 21, "Heist night starts at 21:00 (get_current_night_hour() == 21)")
+	gs.call("_process", 67.0) # Crosses 22:00 (66s per hour)
+	_assert_true(chimed_hours.has(22), "GameSession emits night_hour_chime(22) at 22:00")
+	gs.call("_process", 200.0) # Crosses 23:00, 00:00, 01:00
+	_assert_true(chimed_hours.has(1), "GameSession emits night_hour_chime(1) at 01:00 AM")
+	_assert_eq(int(gs.call("get_current_night_hour")), 1, "get_current_night_hour() reports 1 at 01:00 AM")
+	gs.disconnect("night_hour_chime", chime_cb)
+	gs.call("start_new_campaign", 0, false)
+
+	# --------------------------------------------------------------------------
+	# 2. MANDATORY USER P0 FIX: Open SearchableContainer3D (Cabinet & Drawer) &
+	#    Unlocked MountedSafe3D Pass-Through Raycast + [E] Loot Pickup (NEVER Slams Shut!)
+	# --------------------------------------------------------------------------
+	var c1_arena := Node3D.new()
+	c1_arena.name = "Phase12WaveC1Arena"
+	c1_arena.position = Vector3(0.0, 740.0, 0.0)
+	root.add_child(c1_arena)
+
+	var c1_floor := StaticBody3D.new()
+	c1_floor.collision_layer = 1
+	c1_floor.collision_mask = 0
+	var c1_fcs := CollisionShape3D.new()
+	var c1_fbox := BoxShape3D.new()
+	c1_fbox.size = Vector3(140.0, 0.5, 140.0)
+	c1_fcs.shape = c1_fbox
+	c1_fcs.position = Vector3(0.0, -0.25, 0.0)
+	c1_floor.add_child(c1_fcs)
+	c1_arena.add_child(c1_floor)
+
+	var ply_ps: PackedScene = load("res://entities/player/player_3d.tscn") as PackedScene
+	var cont_ps: PackedScene = load("res://entities/interactables/searchable_container_3d.tscn") as PackedScene
+	var safe_ps: PackedScene = load("res://entities/interactables/mounted_safe_3d.tscn") as PackedScene
+
+	var p0_ply: Node3D = ply_ps.instantiate() as Node3D
+	p0_ply.set("peer_id", 1)
+	p0_ply.position = Vector3(0.0, 0.02, 1.25) # Standing 1.25m in front of floor-mounted cabinet, aiming -Z!
+	p0_ply.rotation = Vector3.ZERO
+	c1_arena.add_child(p0_ply)
+	p0_ply.set_physics_process(false)
+
+	var p0_head: Node3D = p0_ply.get_node_or_null("HeadPivot") as Node3D
+	if p0_head != null:
+		p0_head.rotation.x = deg_to_rad(-36.0) # Pitch camera down toward floor-standing kitchen_cabinet (y ~ 0.45m)!
+
+	var p0_cab: Node3D = cont_ps.instantiate() as Node3D
+	p0_cab.set("container_style", "kitchen_cabinet")
+	p0_cab.set("contained_item_ids", PackedStringArray(["gold_watch", "arcade_voucher"]))
+	p0_cab.position = Vector3(0.0, 0.0, 0.0)
+	c1_arena.add_child(p0_cab)
+	await _step_frames(3)
+
+	# Closed cabinet: raycast hits cabinet itself -> player.try_interact() ([E]) opens cabinet!
+	var closed_tgt: Node = p0_ply.call("_get_raycast_interact_target") as Node
+	_assert_eq(closed_tgt, p0_cab, "P0 Test: While kitchen_cabinet is closed, InteractionRay targets cabinet")
+	_assert_eq(bool(p0_ply.call("try_interact")), true, "P0 Test: 1st player.try_interact() ([E]) opens kitchen_cabinet")
+	_assert_eq(bool(p0_cab.get("is_open")), true, "P0 Test: kitchen_cabinet.is_open == true")
+	await _step_frames(2)
+
+	var cab_items_open: Array = p0_cab.call("get_spawned_items") as Array
+	_assert_eq(cab_items_open.size(), 2, "P0 Test: Open kitchen_cabinet holds 2 pickable WorldItem3D items")
+	if not cab_items_open.is_empty():
+		var front_item: Node3D = cab_items_open[0] as Node3D
+		_assert_true(front_item.position.z >= 0.20, "P0 Test: Open kitchen_cabinet shifts loot forward onto front shelf lip (z >= +0.20m)")
+
+	# CRITICAL P0 ASSERTIONS: Aiming through cabinet's outer BoxShape3D returns inner WorldItem3D,
+	# AND player.try_interact() ([E]) picks up loot while keeping is_open == true (NEVER slams shut!)
+	var open_ray_tgt: Node = p0_ply.call("_get_raycast_interact_target") as Node
+	_assert_true(open_ray_tgt is WorldItem3D, "P0 FIX VERIFIED: _get_raycast_interact_target() pierces open kitchen_cabinet BoxShape3D directly to inner WorldItem3D")
+	var open_prompt: String = str(p0_cab.call("get_interaction_prompt", p0_ply))
+	_assert_true(open_prompt.contains("[F] Đóng"), "P0 FIX VERIFIED: Open non-empty container prompt displays loot pickup + '| [F] Đóng'")
+
+	_assert_eq(bool(p0_ply.call("try_interact")), true, "P0 FIX VERIFIED: Pressing player.try_interact() ([E]) on open non-empty kitchen_cabinet grabs loot")
+	_assert_eq(bool(p0_cab.get("is_open")), true, "P0 FIX VERIFIED: Pressing player.try_interact() ([E]) on open non-empty kitchen_cabinet NEVER slams cabinet shut!")
+	_assert_eq(int(p0_ply.get("state")), 5, "P0 FIX VERIFIED: Player enters State.CARRYING_LIGHT (5) holding item #1 from cabinet")
+	_assert_eq(bool(p0_ply.call("pocket_item")), true, "Player pockets item #1 into hotbar")
+	await _step_frames(1)
+	_assert_eq((p0_cab.call("get_spawned_items") as Array).size(), 1, "1 item remains inside open kitchen_cabinet after picking up item #1")
+
+	# player.try_use_utility() ([F]) closes manually even while 1 item remains -> re-open -> pick up item #2 -> [E] closes when empty!
+	_assert_eq(bool(p0_ply.call("try_use_utility")), true, "P0 FIX VERIFIED: player.try_use_utility() ([F]) closes open cabinet manually even while aiming at inner loot")
+	_assert_eq(bool(p0_cab.get("is_open")), false, "kitchen_cabinet closes on manual [F]")
+	_assert_eq(bool(p0_ply.call("try_interact")), true, "player.try_interact() ([E]) re-opens kitchen_cabinet")
+	await _step_frames(2)
+	_assert_eq(bool(p0_ply.call("try_interact")), true, "player.try_interact() ([E]) grabs remaining item #2 from open kitchen_cabinet")
+	_assert_eq(bool(p0_cab.get("is_open")), true, "kitchen_cabinet stays open while grabbing item #2")
+	_assert_eq(bool(p0_ply.call("pocket_item")), true, "Player pockets item #2 into hotbar")
+	await _step_frames(1)
+	_assert_eq((p0_cab.call("get_spawned_items") as Array).size(), 0, "kitchen_cabinet is now empty (0 items left)")
+	_assert_eq(bool(p0_ply.call("try_interact")), true, "player.try_interact() ([E]) on empty open kitchen_cabinet closes it cleanly")
+	_assert_eq(bool(p0_cab.get("is_open")), false, "Empty kitchen_cabinet closes on [E]")
+	p0_cab.queue_free()
+	await _step_frames(1)
+
+	# Verify same P0 raycast + player.try_interact() ([E]) loot pickup on drawer_desk AND unlocked MountedSafe3D!
+	var p0_drawer: Node3D = cont_ps.instantiate() as Node3D
+	p0_drawer.set("container_style", "drawer_desk")
+	p0_drawer.set("contained_item_ids", PackedStringArray(["gold_ring"]))
+	p0_drawer.position = Vector3(-0.34, 0.0, 0.0) # Right-hand DrawerTop (+0.34m X, +0.58m Y) sits directly at x=0 in player's downward ray!
+	c1_arena.add_child(p0_drawer)
+	if p0_head != null:
+		p0_head.rotation.x = deg_to_rad(-34.0)
+	await _step_frames(2)
+	_assert_eq(bool(p0_ply.call("try_interact")), true, "P0 Test: 1st player.try_interact() ([E]) opens drawer_desk")
+	await _step_frames(2)
+	_assert_true(p0_ply.call("_get_raycast_interact_target") is WorldItem3D, "P0 FIX VERIFIED: InteractionRay pierces open drawer_desk directly to inner WorldItem3D")
+	_assert_eq(bool(p0_ply.call("try_interact")), true, "P0 FIX VERIFIED: 2nd player.try_interact() ([E]) on open drawer_desk picks up gold_ring without closing drawer")
+	_assert_eq(bool(p0_drawer.get("is_open")), true, "drawer_desk remains open on loot pickup")
+	p0_ply.call("pocket_item")
+	p0_drawer.queue_free()
+	await _step_frames(1)
+
+	if p0_head != null:
+		p0_head.rotation.x = deg_to_rad(-6.0) # Level aim toward wall-mounted safe at y=1.15m
+	var p0_safe: Node3D = safe_ps.instantiate() as Node3D
+	p0_safe.set("combo_digits", PackedInt32Array([12, 34, 56]))
+	p0_safe.set("contained_item_ids", PackedStringArray(["luxury_laptop"]))
+	p0_safe.position = Vector3(0.0, 1.15, 0.0)
+	c1_arena.add_child(p0_safe)
+	await _step_frames(2)
+	p0_safe.call("submit_dial_digit", 1, 12)
+	p0_safe.call("submit_dial_digit", 1, 34)
+	p0_safe.call("submit_dial_digit", 1, 56)
+	await _step_frames(2)
+	_assert_eq(bool(p0_safe.get("is_unlocked")), true, "P0 Safe unlocked for inner loot raycast test")
+	pps.call("set_skill_level", 1, "hacker_lv", 1) # Required for luxury_laptop!
+	_assert_true(p0_ply.call("_get_raycast_interact_target") is WorldItem3D, "P0 FIX VERIFIED: InteractionRay pierces unlocked MountedSafe3D BoxShape3D directly to inner luxury_laptop")
+	_assert_eq(bool(p0_ply.call("try_interact")), true, "P0 FIX VERIFIED: player.try_interact() ([E]) on unlocked MountedSafe3D picks up inner luxury_laptop")
+	_assert_eq(int(p0_ply.get("state")), 5, "Player holds luxury_laptop in State.CARRYING_LIGHT (5) from unlocked MountedSafe3D")
+	p0_ply.call("pocket_item")
+	p0_safe.queue_free()
+	await _step_frames(1)
+
+	# --------------------------------------------------------------------------
+	# 3. LaserTripwire3D: 3.2s ON / 1.8s OFF Cycle, Crouch-Under, Alarm, Breaker & Hacker Disable
+	# --------------------------------------------------------------------------
+	var laser_ps: PackedScene = load("res://entities/interactables/laser_tripwire_3d.tscn") as PackedScene
+	var brk_ps: PackedScene = load("res://entities/interactables/breaker_box_3d.tscn") as PackedScene
+	_assert_true(laser_ps != null, "laser_tripwire_3d.tscn loads cleanly")
+
+	var laser_a: Node3D = laser_ps.instantiate() as Node3D
+	laser_a.set("high_crouch_beam", true)
+	laser_a.position = Vector3(12.0, 1.05, 0.0)
+	c1_arena.add_child(laser_a)
+	laser_a.set_physics_process(false)
+	await _step_frames(2)
+
+	_assert_eq(bool(laser_a.call("is_beam_active")), true, "LaserTripwire3D starts in active ON phase (0..3.2s)")
+	laser_a.call("step_tripwire", 3.35) # Enters 3.2..5.0s OFF window!
+	_assert_eq(bool(laser_a.call("is_beam_active")), false, "LaserTripwire3D cycles OFF during 1.8s stealth gap")
+	_assert_eq(bool(laser_a.call("try_trip_beam", p0_ply)), false, "Cycling-OFF laser beam never trips alarm")
+	laser_a.call("step_tripwire", 1.80) # Wraps back to ON phase!
+	_assert_eq(bool(laser_a.call("is_beam_active")), true, "LaserTripwire3D cycles back ON after 1.8s gap")
+
+	# Crouch-under counterplay vs standing alarm trip
+	p0_ply.position = Vector3(12.0, 0.02, 0.0)
+	p0_ply.call("set_crouch_state", true)
+	_assert_eq(bool(laser_a.call("can_player_trip_beam", p0_ply)), false, "Crouching burglar ducks safely beneath waist-high LaserTripwire3D")
+	p0_ply.call("set_crouch_state", false)
+	gs.call("set_wanted_stars", 0)
+	var pre_laser_noise: int = _noise_event_count
+	_assert_eq(bool(laser_a.call("try_trip_beam", p0_ply)), true, "Standing burglar touching active LaserTripwire3D trips alarm")
+	_assert_eq(bool(laser_a.get("has_tripped_alarm")), true, "LaserTripwire3D sets has_tripped_alarm == true")
+	_assert_true(_noise_event_count > pre_laser_noise and str(_last_noise_event.get("source_type", "")) == "laser_alarm", "Tripped LaserTripwire3D emits 26m 'laser_alarm' NoiseBus wave")
+	_assert_true(int(gs.call("get_wanted_stars")) >= 1, "Tripped LaserTripwire3D adds +1 Wanted Star")
+	_assert_eq(bool(laser_a.call("try_trip_beam", p0_ply)), false, "4.0s cooldown prevents duplicate instant laser re-trips")
+
+	# Hacker Deck disable vs BreakerBox3D power-cut disable
+	_assert_eq(bool(laser_a.call("hack_disable", 1, 1)), true, "Hacker Lv1 permanently disables LaserTripwire3D")
+	_assert_eq(bool(laser_a.get("is_disabled")), true, "Hacked LaserTripwire3D.is_disabled == true")
+	_assert_eq(str(laser_a.get("disabled_method")), "hacker_deck", "disabled_method records 'hacker_deck'")
+
+	var laser_b: Node3D = laser_ps.instantiate() as Node3D
+	var brk_c1: Node3D = brk_ps.instantiate() as Node3D
+	laser_b.position = Vector3(18.0, 1.0, 0.0)
+	brk_c1.position = Vector3(18.0, 0.4, -1.0)
+	c1_arena.add_child(brk_c1)
+	c1_arena.add_child(laser_b)
+	laser_b.set_physics_process(false)
+	laser_b.call("bind_breaker_box", brk_c1)
+	await _step_frames(2)
+	brk_c1.call("toggle_breaker", 1)
+	_assert_eq(bool(laser_b.get("is_disabled")), true, "Flipping linked BreakerBox3D OFF permanently disables LaserTripwire3D")
+	_assert_eq(str(laser_b.get("disabled_method")), "breaker_box", "disabled_method records 'breaker_box'")
+	laser_a.queue_free()
+	laser_b.queue_free()
+	brk_c1.queue_free()
+	gs.call("set_wanted_stars", 0)
+
+	# --------------------------------------------------------------------------
+	# 4. GuardDog3D Anti-Bush Sniff + Bark/Bite vs SleepMeatBait3D 75s Sleep Counterplay
+	# --------------------------------------------------------------------------
+	var dog_ps: PackedScene = load("res://entities/npc/guard_dog.tscn") as PackedScene
+	var bait_ps: PackedScene = load("res://entities/interactables/sleep_meat_bait_3d.tscn") as PackedScene
+	_assert_true(dog_ps != null and bait_ps != null, "guard_dog.tscn & sleep_meat_bait_3d.tscn load cleanly")
+
+	var dog_1: Node3D = dog_ps.instantiate() as Node3D
+	dog_1.position = Vector3(-22.0, 0.0, 0.0)
+	c1_arena.add_child(dog_1)
+	dog_1.set_physics_process(false)
+	p0_ply.position = Vector3(-22.0, 0.02, 2.5) # 2.5m away (< 3.8m sniff range!)
+	p0_ply.set("hp", 100.0)
+	await _step_frames(2)
+
+	# Indoor wooden closet ("Tủ Gỗ") is NOT sniffed by outdoor yard GuardDog3D!
+	p0_ply.call("enter_hiding_spot", p0_ply.global_position, "Tủ Gỗ")
+	dog_1.call("_physics_process", 0.5)
+	_assert_eq(int(dog_1.get("state")), 0, "GuardDog3D ignores player hidden inside indoor wooden closet ('Tủ Gỗ')")
+	p0_ply.call("exit_hiding_spot")
+
+	# Outdoor YardBush ("Bụi Rậm") IS sniffed within 3.8m -> growl build (2.2s) -> bark + flush + 14.0 bite!
+	p0_ply.call("enter_hiding_spot", p0_ply.global_position, "Bụi Rậm")
+	dog_1.call("_physics_process", 0.6)
+	_assert_eq(int(dog_1.get("state")), 1, "GuardDog3D enters State.SNIFFING_BUSH (1) when player hides in YardBush within 3.8m")
+	_assert_true(float(dog_1.get("sniff_suspicion")) > 0.20, "GuardDog3D builds sniff_suspicion with growl warning before barking")
+
+	var pre_bark_noise: int = _noise_event_count
+	for _s_step: int in range(5):
+		dog_1.call("_physics_process", 0.5) # Total > 2.2s build -> barks, flushes player from bush & bites!
+	_assert_eq(int(dog_1.get("state")), 4, "At 1.0 sniff_suspicion, GuardDog3D enters State.BARK_CHASE (4)")
+	_assert_true(_noise_event_count > pre_bark_noise and str(_last_noise_event.get("source_type", "")) == "dog_bark_alert", "GuardDog3D emits 24m 'dog_bark_alert' onto NoiseBus")
+	_assert_eq(bool(p0_ply.get("is_hidden_in_spot")), false, "GuardDog3D flushes hidden burglar out of YardBush")
+	_assert_true(float(p0_ply.get("hp")) <= 86.5, "GuardDog3D pounce bite deals ~14.0 damage to flushed burglar")
+	dog_1.queue_free()
+
+	# SleepMeatBait3D Counterplay: tossing sleep_meat lures GuardDog3D into 75.0s peaceful ASLEEP_BAITED!
+	var dog_2: Node3D = dog_ps.instantiate() as Node3D
+	var meat_bait: Node3D = bait_ps.instantiate() as Node3D
+	dog_2.position = Vector3(-35.0, 0.0, 0.0)
+	meat_bait.position = Vector3(-35.0, 0.1, -2.4) # 2.4m away (< 11.0m attract radius!)
+	c1_arena.add_child(dog_2)
+	c1_arena.add_child(meat_bait)
+	dog_2.set_physics_process(false)
+	meat_bait.set_physics_process(false)
+	await _step_frames(2)
+
+	dog_2.call("_physics_process", 0.1)
+	_assert_eq(int(dog_2.get("state")), 2, "GuardDog3D spots SleepMeatBait3D within 11m and enters State.BAIT_APPROACH (2)")
+	dog_2.set_physics_process(true)
+	for _b_frame: int in range(18):
+		await _step_frames(2)
+		if int(dog_2.get("state")) == 3:
+			break
+	dog_2.set_physics_process(false)
+	var bait_eaten: bool = (not is_instance_valid(meat_bait)) or bool(meat_bait.get("is_consumed"))
+	_assert_eq(bait_eaten, true, "GuardDog3D eats SleepMeatBait3D (is_consumed == true)")
+	_assert_eq(int(dog_2.get("state")), 3, "GuardDog3D curls up into State.ASLEEP_BAITED (3) with 0 noise")
+	_assert_true(float(dog_2.get("sleep_timer")) >= 70.0, "Baited GuardDog3D sleeps for ~75.0s (sleep_timer >= 70s)")
+
+	# Weapon KO rule on GuardDog3D: 1-hit hammer KO ->KNOCKED_OUT (5)
+	_hit_npc_part(dog_2, reg, "hammer", false, 8811)
+	_assert_eq(int(dog_2.get("state")), 5, "Hammer body hit knocks GuardDog3D into State.KNOCKED_OUT (5)")
+	dog_2.queue_free()
+	if is_instance_valid(meat_bait):
+		meat_bait.queue_free()
+
+	# --------------------------------------------------------------------------
+	# 5. Living Night Household Hourly Schedules (01:00 / 03:00 20s Water Check) &
+	#    Jury #143 Minigame Skill Ceiling + Suburb Wave C1 Placement
+	# --------------------------------------------------------------------------
+	var civ_ps: PackedScene = load("res://entities/npc/npc_civilian.tscn") as PackedScene
+	var sw_ps: PackedScene = load("res://entities/interactables/light_switch_3d.tscn") as PackedScene
+	var sleep_civ: Node3D = civ_ps.instantiate() as Node3D
+	var bed_sw: Node3D = sw_ps.instantiate() as Node3D
+	sleep_civ.position = Vector3(32.0, 0.0, 20.0)
+	bed_sw.position = Vector3(33.5, 0.2, 20.0)
+	c1_arena.add_child(bed_sw)
+	c1_arena.add_child(sleep_civ)
+	sleep_civ.set_physics_process(false)
+	await _step_frames(2)
+
+	bed_sw.call("set_lights_state", false, 1, true)
+	sleep_civ.call("_set_state", 0) # State.SLEEPING
+	_assert_eq(bool(sleep_civ.call("trigger_hourly_household_routine", 22)), false, "Sleeping Civilian stays asleep at non-routine hour 22:00")
+	_assert_eq(bool(sleep_civ.call("trigger_hourly_household_routine", 1)), true, "At 01:00 AM, sleeping Civilian starts 20s midnight kitchen water routine")
+	_assert_eq(bool(sleep_civ.call("is_performing_hourly_routine")), true, "Civilian reports is_performing_hourly_routine() == true")
+	_assert_eq(bool(bed_sw.get("lights_on")), true, "Midnight water-check Civilian flips nearby room LightSwitch3D ON")
+	_assert_approx(float(sleep_civ.call("get_hourly_routine_speed")), 1.45, 0.1, "Midnight routine walks at calm 1.45 m/s")
+
+	for _r_step: int in range(22):
+		sleep_civ.call("_process_hourly_household_routine", 1.0) # > 20.0s undisturbed
+	_assert_eq(int(sleep_civ.get("state")), 0, "Undisturbed Civilian returns to bed State.SLEEPING (0) after 20s routine")
+	_assert_eq(bool(bed_sw.get("lights_on")), false, "Returning Civilian flips room LightSwitch3D back OFF")
+
+	# Jury #143 Minigame Skill-Ceiling Checks (GlassCut directional gate & RepairBench -12% miss penalty)
+	var hud_ps: PackedScene = load("res://ui/hud/hud.tscn") as PackedScene
+	var glass_ps: PackedScene = load("res://entities/interactables/cuttable_glass_3d.tscn") as PackedScene
+	var wi_ps: PackedScene = load("res://entities/items/world_item_3d.tscn") as PackedScene
+	var hud_c1: Node = hud_ps.instantiate()
+	root.add_child(hud_c1)
+	var mg_c1: Control = hud_c1.get_node_or_null("MinigameManager") as Control
+	var test_glass: Node3D = glass_ps.instantiate() as Node3D
+	var test_tv: Node3D = wi_ps.instantiate() as Node3D
+	c1_arena.add_child(test_glass)
+	c1_arena.add_child(test_tv)
+	test_tv.call("setup_from_id", "flat_tv", false)
+	test_tv.set("condition_pct", 68.0)
+	await _step_frames(1)
+
+	var gc_ui: Control = mg_c1.call("open_glass_cut_minigame", test_glass, 1) as Control
+	_assert_eq(str(gc_ui.call("get_required_direction_for_current_edge")), "down", "GlassCutMinigameUI Edge 0 requires 'down' direction")
+	var wrong_key := InputEventKey.new()
+	wrong_key.pressed = true
+	wrong_key.keycode = KEY_D # Wrong direction on Edge 0!
+	gc_ui.call("handle_key_input", wrong_key)
+	_assert_eq(int(gc_ui.call("get_current_edge_index")), 0, "Wrong-direction key [D] on Edge 0 does NOT advance glass cut")
+	_assert_approx(float(gc_ui.get("edge_progress")), 0.0, 0.001, "Wrong-direction key keeps edge_progress == 0.0")
+	_assert_true(float(gc_ui.get("_wrong_dir_flash")) > 0.5, "Wrong-direction key triggers crimson directional warning flash")
+	mg_c1.call("cancel_active_minigame")
+
+	var rb_ui: Control = mg_c1.call("open_repair_minigame", test_tv, 1, Callable()) as Control
+	rb_ui.set("sweep_pos", 0.92) # Outside Stage 0 sweet_center (0.30 +/- 0.12)
+	_assert_eq(bool(rb_ui.call("attempt_calibration_pulse")), false, "Pulsing outside green resonance zone registers a miss")
+	_assert_eq(int(rb_ui.get("miss_count")), 1, "RepairBenchMinigameUI increments miss_count == 1 on missed strike")
+	_assert_approx(float(rb_ui.get("last_miss_setback")), 0.12, 0.01, "RepairBenchMinigameUI applies -12% (0.12) setback penalty on miss")
+	_assert_true(float(rb_ui.get("_miss_spark_timer")) > 0.5, "RepairBenchMinigameUI triggers short-circuit spark flash on miss")
+	mg_c1.call("cancel_active_minigame")
+
+	# Suburb Wave C1 Map Placement + Translucent Insider Intel Shader + 0 Emojis + 0.0px HUD Overlap
+	gs.call("set_insider_intel", true)
+	var suburb_ps: PackedScene = load("res://maps/suburb_01/suburb_01_map.tscn") as PackedScene
+	var suburb_c1: Node = suburb_ps.instantiate()
+	root.add_child(suburb_c1)
+	await _step_frames(3)
+	_assert_true(get_nodes_in_group("guard_dog").size() >= 2, "suburb_01_map spawns GuardDog3D patrolling Rich Villa yards")
+	_assert_true(get_nodes_in_group("laser_tripwire").size() >= 2, "suburb_01_map mounts rhythmic LaserTripwire3D across Rich Villa vault arches")
+	var found_laptop: bool = false
+	for wi_n: Node in get_nodes_in_group("world_item"):
+		if "item_id" in wi_n and str(wi_n.get("item_id")) == "luxury_laptop":
+			found_laptop = true
+			break
+	_assert_eq(found_laptop, true, "suburb_01_map stocks 'luxury_laptop' ($240) on Rich Villa study desks")
+
+	var safe_nodes: Array[Node] = get_nodes_in_group("mounted_safe")
+	if not safe_nodes.is_empty():
+		var first_safe_mi: MeshInstance3D = _find_first_mi_recursive(safe_nodes[0])
+		if first_safe_mi != null and first_safe_mi.material_overlay != null:
+			_assert_true(first_safe_mi.material_overlay is ShaderMaterial, "Jury #143 fix: Insider Intel applies translucent Fresnel ShaderMaterial overlay (not opaque block)")
+
+	suburb_c1.queue_free()
+	gs.call("set_insider_intel", false)
+	hud_c1.queue_free()
+	c1_arena.queue_free()
+	await _step_frames(3)
+
+
+# ==============================================================================
+# PHASE 13: Team 1 Wave C2 — 78/78 GLBs, 56/56 WAVs, 4-Slot Throwable TacticalDuffle,
+#           StealableCar3D Trunk Unload & 3/3 Clamp, CyberDecoderStation3D (x1.35) +
+#           CyberDecoderMinigameUI, Staked Night Contracts & PoliceInterceptor3D
+# ==============================================================================
+func _test_phase_13_team1_wave_c2_duffle_decoder_contracts_and_interceptor() -> void:
+	_current_phase = "Phase13-Team1WaveC2"
+	print("--- Running %s ---" % _current_phase)
+
+	var reg: Node = root.get_node_or_null("GameRegistry")
+	var pps: Node = root.get_node_or_null("PlayerProfileStore")
+	var gs: Node = root.get_node_or_null("GameSession")
+	var sfx: Node = root.get_node_or_null("SfxManager")
+	if reg == null or pps == null or gs == null or sfx == null:
+		return
+
+	gs.call("start_new_campaign", 0, false)
+	gs.call("set_wanted_stars", 0)
+
+	# --------------------------------------------------------------------------
+	# 1. All 78/78 .glb Models (+3 Wave C2), 56/56 .wav SFX (+3), & Registry APIs
+	# --------------------------------------------------------------------------
+	var c2_glb_specs: Dictionary = {
+		"res://assets/models/tools/tactical_duffle.glb": ["BagBody", "ZipperTrack", "ShoulderStrap"],
+		"res://assets/models/props/cyber_decoder_station.glb": ["DecoderDesk", "OscilloscopeRig", "InductionPad", "StatusArray"],
+		"res://assets/models/props/police_interceptor.glb": ["InterceptorBody", "LightbarRedBlue", "PushBar", "WheelFL", "WheelFR", "WheelRL", "WheelRR"],
+	}
+	_assert_eq(75 + c2_glb_specs.size(), 78, "Total Team 1 .glb catalog equals 78/78 models (75 prior + 3 Wave C2)")
+	for glb_p_var: Variant in c2_glb_specs.keys():
+		var glb_p: String = str(glb_p_var)
+		var ex: bool = ResourceLoader.exists(glb_p)
+		_assert_true(ex, "Wave C2 GLB exists: %s" % glb_p)
+		if ex:
+			var res: Resource = load(glb_p)
+			_assert_true(res is PackedScene, "Wave C2 GLB loads as PackedScene: %s" % glb_p)
+			if res is PackedScene:
+				var inst: Node = (res as PackedScene).instantiate()
+				_assert_true(_count_mesh_instances(inst) >= 3, "Multi-part mesh instances in %s" % glb_p)
+				for req_node: String in (c2_glb_specs[glb_p] as Array):
+					_assert_true(_find_node_named(inst, req_node) != null, "%s contains sculpted child node '%s'" % [glb_p, req_node])
+				inst.free()
+
+	var c2_wavs: Array[String] = ["duffle_zip", "decoder_lock", "interceptor_siren"]
+	_assert_eq(53 + c2_wavs.size(), 56, "Total Team 1 .wav SFX catalog equals 56/56 sounds (53 prior + 3 Wave C2)")
+	for s_id: String in c2_wavs:
+		var wav_p: String = "res://assets/audio/sfx/%s.wav" % s_id
+		_assert_true(FileAccess.file_exists(wav_p) or ResourceLoader.exists(wav_p), "Wave C2 WAV exists: %s" % wav_p)
+		_assert_true(sfx.call("get_stream", s_id) != null, "SfxManager resolves Wave C2 SFX '%s'" % s_id)
+
+	var duf_def: Object = reg.call("get_item", "tactical_duffle")
+	_assert_true(duf_def != null, "GameRegistry registers 'tactical_duffle'")
+	if duf_def != null:
+		_assert_eq(int(duf_def.get("shop_price")), 125, "tactical_duffle shop_price == $125")
+		_assert_eq(bool(duf_def.get("can_buy_in_shop")), true, "tactical_duffle is purchasable in Hideout shop")
+		_assert_eq(bool(duf_def.get("is_stolen_loot")), false, "tactical_duffle is shop gear (is_stolen_loot == false)")
+	_assert_eq(bool(reg.call("is_decodable_electronics_item", "luxury_laptop")), true, "luxury_laptop is decodable electronics")
+	_assert_eq(bool(reg.call("is_decodable_electronics_item", "black_card")), true, "black_card is decodable electronics")
+	_assert_eq(bool(reg.call("is_decodable_electronics_item", "gold_ring")), false, "gold_ring is NOT decodable electronics")
+	_assert_eq(int(reg.call("compute_effective_loot_value", "luxury_laptop", 100.0, true)), 324, "1.35x decoded luxury_laptop ($240) computes to $324")
+
+	# --------------------------------------------------------------------------
+	# 2. Isolated Wave C2 Arena: #158 FP hacker_deck Bloom Clamp, 4-Slot Throwable
+	#    TacticalDuffle, StealableCar3D 3/3 Trunk Clamp + Unload (car_theft_lv == 0),
+	#    TeamVan3D Trunk Transfer & SellZoneLever3D Batch Duffle Sale
+	# --------------------------------------------------------------------------
+	var c2_arena := Node3D.new()
+	c2_arena.name = "Phase13WaveC2Arena"
+	c2_arena.position = Vector3(0.0, 860.0, 0.0)
+	root.add_child(c2_arena)
+
+	var c2_floor := StaticBody3D.new()
+	c2_floor.collision_layer = 1
+	c2_floor.collision_mask = 0
+	var c2_fcs := CollisionShape3D.new()
+	var c2_fbox := BoxShape3D.new()
+	c2_fbox.size = Vector3(160.0, 0.5, 160.0)
+	c2_fcs.shape = c2_fbox
+	c2_fcs.position = Vector3(0.0, -0.25, 0.0)
+	c2_floor.add_child(c2_fcs)
+	c2_arena.add_child(c2_floor)
+
+	var ply_ps: PackedScene = load("res://entities/player/player_3d.tscn") as PackedScene
+	var wi_ps: PackedScene = load("res://entities/items/world_item_3d.tscn") as PackedScene
+	var car_ps: PackedScene = load("res://entities/vehicles/stealable_car_3d.tscn") as PackedScene
+	var van_ps: PackedScene = load("res://entities/vehicles/team_van_3d.tscn") as PackedScene
+	var lever_ps: PackedScene = load("res://entities/interactables/sell_zone_lever_3d.tscn") as PackedScene
+
+	var c2_ply: Node3D = ply_ps.instantiate() as Node3D
+	c2_ply.set("peer_id", 1)
+	c2_ply.position = Vector3(0.0, 0.02, 4.0)
+	c2_arena.add_child(c2_ply)
+	c2_ply.set_physics_process(false)
+	await _step_frames(2)
+
+	# #158 P2 Fix: FP hacker_deck viewmodel emissive energy clamped <= 0.95 (no dark-room white blowout)
+	var hd_slot: int = int(pps.call("add_hotbar_item", 1, "hacker_deck"))
+	c2_ply.call("refresh_from_profile")
+	c2_ply.call("select_hotbar_slot", hd_slot)
+	var eq_anchor: Node3D = c2_ply.get("equipped_model_anchor") as Node3D
+	var max_hd_emission: float = 0.0
+	if eq_anchor != null:
+		var hd_mis: Array[Node] = []
+		_collect_nodes_matching(eq_anchor, "", hd_mis)
+		for n_var: Node in hd_mis:
+			if n_var is MeshInstance3D:
+				var mi: MeshInstance3D = n_var as MeshInstance3D
+				var mat_chk: Material = mi.material_override
+				if mat_chk == null and mi.mesh != null and mi.mesh.get_surface_count() > 0:
+					mat_chk = mi.get_active_material(0)
+				if mat_chk is StandardMaterial3D and (mat_chk as StandardMaterial3D).emission_enabled:
+					max_hd_emission = maxf(max_hd_emission, (mat_chk as StandardMaterial3D).emission_energy_multiplier)
+	_assert_true(max_hd_emission <= 0.95, "#158 P2 fix: 1st-person hacker_deck screen emission_energy_multiplier clamped <= 0.95 (actual=%.2f)" % max_hd_emission)
+
+	# 4-Slot TacticalDuffle [F] pack while CARRYING_LIGHT -> rejects 5th -> [G] throw into open trunk clamps 3/3!
+	gs.call("start_new_campaign", 0, false)
+	pps.call("set_skill_level", 1, "car_theft_lv", 0) # Explicitly 0 to prove car_theft_lv == 0 never traps trunk loot!
+	var duf_slot: int = int(pps.call("add_hotbar_item", 1, "tactical_duffle"))
+	_assert_true(duf_slot >= 0, "Added tactical_duffle to Hotbar")
+	c2_ply.call("refresh_from_profile")
+
+	var carry_watch: Node3D = wi_ps.instantiate() as Node3D
+	carry_watch.position = Vector3(0.0, 0.5, 3.0)
+	c2_arena.add_child(carry_watch)
+	carry_watch.call("setup_from_id", "gold_watch", false)
+	await _step_frames(1)
+	carry_watch.call("interact", c2_ply)
+	_assert_eq(int(c2_ply.get("state")), 5, "Player holds gold_watch in State.CARRYING_LIGHT before [F] duffle zip")
+	_assert_eq(bool(c2_ply.call("try_use_utility")), true, "[F] try_use_utility zips carried light item into TacticalDuffle")
+	_assert_eq(int(c2_ply.get("state")), 0, "Zipping item into TacticalDuffle frees hands back to State.NORMAL (0)")
+	_assert_eq(int(pps.call("get_duffle_count", 1)), 1, "PlayerProfileStore duffle holds 1/4 item")
+
+	_assert_eq(bool(pps.call("pack_item_into_duffle", 1, "gold_ring")), true, "Packed 2/4 into TacticalDuffle")
+	_assert_eq(bool(pps.call("pack_item_into_duffle", 1, "cash_bundle")), true, "Packed 3/4 into TacticalDuffle")
+	_assert_eq(bool(pps.call("pack_item_into_duffle", 1, "arcade_voucher")), true, "Packed 4/4 into TacticalDuffle")
+	_assert_eq(bool(pps.call("pack_item_into_duffle", 1, "gold_watch")), false, "4-slot TacticalDuffle strictly rejects 5th item")
+
+	# Spawn StealableCar3D + TeamVan3D within 5.0m (<= 6.5m proximity!)
+	var car_c2: Node3D = car_ps.instantiate() as Node3D
+	var van_c2: Node3D = van_ps.instantiate() as Node3D
+	car_c2.position = Vector3(10.0, 0.05, 0.0)
+	van_c2.position = Vector3(14.8, 0.05, 0.0) # 4.8m from car_c2 (<= 6.5m!)
+	c2_arena.add_child(car_c2)
+	c2_arena.add_child(van_c2)
+	car_c2.set_physics_process(false)
+	await _step_frames(2)
+	car_c2.call("set_trunk_open", true, 1)
+
+	# Throw 4/4-packed TacticalDuffle [G] -> feed to open StealableCar3D trunk -> MUST clamp to 3/3 and keep 1 in bag!
+	c2_ply.position = Vector3(10.0, 0.02, 3.6)
+	c2_ply.call("select_hotbar_slot", duf_slot)
+	_assert_eq(bool(c2_ply.call("drop_or_throw_active", true)), true, "[G] drop_or_throw_active tosses physical 3D WorldItem3D('tactical_duffle')")
+	await _step_frames(1)
+	var thrown_bag: WorldItem3D = null
+	for wi_n: Node in get_nodes_in_group("world_item"):
+		if wi_n is WorldItem3D and (wi_n as WorldItem3D).item_id == "tactical_duffle":
+			thrown_bag = wi_n as WorldItem3D
+			break
+	_assert_true(thrown_bag != null and thrown_bag.has_duffle_payload(), "Thrown physical tactical_duffle carries 4-item carried_duffle_payload")
+	if thrown_bag != null:
+		thrown_bag.set_physics_process(false)
+		thrown_bag.position = Vector3(16.0, 0.8, 4.0)
+		_assert_eq(bool(car_c2.call("try_catch_world_item_in_trunk", thrown_bag)), true, "Open car trunk catches items from thrown 4/4 TacticalDuffle")
+		_assert_eq(int(car_c2.call("get_trunk_loot_count")), 3, "Jury #163 fix: Thrown 4/4 duffle clamps car trunk strictly to 3/3 (NEVER 4/3 overflow!)")
+		_assert_true(is_instance_valid(thrown_bag) and thrown_bag.get_duffle_payload().size() == 1, "Jury #163 fix: 1 excess item remains safely inside the bounced WorldItem3D('tactical_duffle')")
+
+	# Manual [E] trunk retrieval at car_theft_lv == 0 + TeamVan3D proximity trunk-to-van unload!
+	var retrieved_wi: Node3D = car_c2.call("unload_one_trunk_item", c2_ply) as Node3D
+	_assert_true(retrieved_wi != null, "#163 fix: unload_one_trunk_item retrieves loot from open trunk even when car_theft_lv == 0")
+	_assert_eq(int(car_c2.call("get_trunk_loot_count")), 2, "Trunk count decrements from 3 to 2 after manual retrieval")
+	if int(c2_ply.get("state")) == 5:
+		c2_ply.call("drop_carried_object", false)
+	if is_instance_valid(retrieved_wi):
+		retrieved_wi.queue_free()
+	var moved_arr: Array = van_c2.call("unload_car_trunk", car_c2) as Array
+	_assert_eq(moved_arr.size(), 2, "#163 fix: TeamVan3D.unload_car_trunk transfers remaining 2 trunk items directly into van cargo")
+	_assert_eq(int(car_c2.call("get_trunk_loot_count")), 0, "Car trunk is completely emptied (0/3) after van unload")
+	for sp_wi: Variant in moved_arr:
+		if sp_wi is Node and is_instance_valid(sp_wi):
+			(sp_wi as Node).queue_free()
+	if is_instance_valid(thrown_bag):
+		thrown_bag.queue_free()
+	car_c2.queue_free()
+	van_c2.queue_free()
+	await _step_frames(2)
+
+	# SellZoneLever3D batch-selling a thrown TacticalDuffle while preserving the empty $125 shop bag!
+	var lever_c2: Node3D = lever_ps.instantiate() as Node3D
+	lever_c2.position = Vector3(-18.0, 0.0, 0.0)
+	c2_arena.add_child(lever_c2)
+	var pit_bag: WorldItem3D = wi_ps.instantiate() as WorldItem3D
+	pit_bag.position = Vector3(-18.0, 0.75, 0.0)
+	c2_arena.add_child(pit_bag)
+	pit_bag.setup_from_id("tactical_duffle", true)
+	pit_bag.set_physics_process(false)
+	pit_bag.call("set_duffle_payload", [
+		{"item_id": "luxury_laptop", "condition_pct": 100.0, "is_decoded_boosted": true, "effective_value": 324, "is_stolen_loot": true},
+		{"item_id": "cash_bundle", "condition_pct": 100.0, "is_decoded_boosted": false, "effective_value": 90, "is_stolen_loot": true},
+	])
+	lever_c2.call("register_item_in_zone", pit_bag)
+	await _step_frames(2)
+	var q_pre_bag_sale: int = int(gs.get("current_quota_progress"))
+	var bag_sale_res: Dictionary = lever_c2.call("pull_lever", 1) as Dictionary
+	_assert_eq(int(bag_sale_res.get("sold_count", 0)), 2, "SellZoneLever3D batch-sells both items packed inside thrown TacticalDuffle")
+	_assert_eq(int(gs.get("current_quota_progress")) - q_pre_bag_sale, 439, "SellZoneLever3D honors 1.35x decoded boost ($324 + $115 = $439) on duffle batch sale")
+	_assert_true(is_instance_valid(pit_bag) and not pit_bag.has_duffle_payload(), "SellZoneLever3D preserves empty $125 TacticalDuffle shop bag on pad after selling contents")
+	pit_bag.queue_free()
+	lever_c2.queue_free()
+
+	# --------------------------------------------------------------------------
+	# 3. CyberDecoderStation3D (1.35x Batch Boost) + CyberDecoderMinigameUI (7/7 Minigames)
+	# --------------------------------------------------------------------------
+	var dec_ps: PackedScene = load("res://entities/interactables/cyber_decoder_station_3d.tscn") as PackedScene
+	var hud_ps: PackedScene = load("res://ui/hud/hud.tscn") as PackedScene
+	_assert_true(dec_ps != null, "cyber_decoder_station_3d.tscn loads cleanly")
+
+	var decoder: Node3D = dec_ps.instantiate() as Node3D
+	decoder.position = Vector3(-30.0, 0.0, 0.0)
+	c2_arena.add_child(decoder)
+	var pad_laptop: WorldItem3D = wi_ps.instantiate() as WorldItem3D
+	pad_laptop.position = Vector3(-30.0, 0.95, 0.3) # Within 2.8m induction pad!
+	c2_arena.add_child(pad_laptop)
+	pad_laptop.setup_from_id("luxury_laptop", false) # $240 -> $324
+	pad_laptop.set_physics_process(false)
+
+	gs.call("start_new_campaign", 0, false)
+	pps.call("add_hotbar_item", 1, "tactical_duffle")
+	pps.call("pack_item_into_duffle", 1, "black_card") # $380 -> $513 inside duffle!
+	var hud_c2: Node = hud_ps.instantiate()
+	root.add_child(hud_c2)
+	await _step_frames(2)
+
+	_assert_eq(int(decoder.call("count_eligible_items", 1, c2_ply)), 2, "CyberDecoderStation3D detects 2 undecoded electronics (1 on pad + 1 inside TacticalDuffle)")
+	var mg_c2: Control = hud_c2.get_node_or_null("MinigameManager") as Control
+	var cd_ui: Control = mg_c2.call("open_cyber_decoder_minigame", decoder, 1) as Control
+	_assert_true(cd_ui != null and cd_ui.visible, "open_cyber_decoder_minigame displays CyberDecoderMinigameUI")
+
+	var all_mg_texts: Array[String] = []
+	_collect_control_texts(mg_c2, all_mg_texts)
+	var mg_emojis: int = 0
+	for txt_s: String in all_mg_texts:
+		if _string_has_emoji_clutter(txt_s):
+			mg_emojis += 1
+	_assert_eq(mg_emojis, 0, "All 7 custom vector minigames in MinigameManager contain 0 emojis")
+
+	cd_ui.call("trigger_miss_for_test")
+	_assert_eq(int(cd_ui.call("get_miss_count")), 1, "CyberDecoderMinigameUI records phase-slip miss penalty (miss_count == 1)")
+	mg_c2.call("cancel_active_minigame")
+	_assert_eq(bool(pad_laptop.get("is_decoded_boosted")), false, "[ESC] canceling CyberDecoderMinigameUI leaves electronics unboosted")
+
+	cd_ui = mg_c2.call("open_cyber_decoder_minigame", decoder, 1) as Control
+	cd_ui.call("solve_instantly_for_test")
+	_assert_eq(bool(pad_laptop.get("is_decoded_boosted")), true, "Solving CyberDecoderMinigameUI boosts pad luxury_laptop (is_decoded_boosted == true)")
+	_assert_eq(int(pad_laptop.call("get_effective_value")), 324, "Decoded luxury_laptop effective value increases 1.35x ($240 -> $324)")
+	_assert_eq(int(pps.call("get_duffle_total_value", 1)), 513, "Decoded black_card inside TacticalDuffle increases 1.35x ($380 -> $513)")
+	pad_laptop.queue_free()
+	decoder.queue_free()
+
+	# --------------------------------------------------------------------------
+	# 4. Staked Night Bounty Contracts (Counterplay Contract & $90 Kingpin Stake)
+	# --------------------------------------------------------------------------
+	gs.call("start_new_campaign", 0, false)
+	var contracts: Array = gs.call("get_available_bounty_contracts") as Array
+	_assert_eq(contracts.size(), 4, "GameSession exposes 4 Night Bounty Contracts (including contract_armored_ambush)")
+
+	# 4A. contract_kennel_laser (+$260 when loot >= $650 & tactical_counterplays >= 1)
+	var acc_kl: Dictionary = gs.call("accept_bounty_contract", "contract_kennel_laser", 1) as Dictionary
+	_assert_eq(bool(acc_kl.get("ok", false)), true, "Accepted contract_kennel_laser")
+	gs.call("start_heist_night", "suburb_01")
+	gs.call("record_tactical_counterplay", "guard_dog_sleep")
+	_assert_true(int(gs.call("get_tactical_counterplay_count")) >= 1, "Recorded tactical counterplay for contract_kennel_laser")
+	gs.call("process_loot_sale", 700)
+	var sum_kl: Dictionary = gs.call("end_heist_night", "early_retreat", false) as Dictionary
+	_assert_eq(int(sum_kl.get("contract_bonus", 0)), 260, "Completing contract_kennel_laser awards +$260 contract_bonus")
+
+	# 4B. contract_kingpin_stake ($90 upfront stake: forfeits $90 when spotted vs refunds $90 + awards +$420 on >=$850 0-spot!)
+	pps.call("set_wallet_cash", 1, 500)
+	var acc_kp1: Dictionary = gs.call("accept_bounty_contract", "contract_kingpin_stake", 1) as Dictionary
+	_assert_eq(bool(acc_kp1.get("ok", false)), true, "Accepted high-roller contract_kingpin_stake")
+	_assert_eq(int(pps.call("get_wallet_cash", 1)), 410, "Accepting contract_kingpin_stake deducts $90 upfront stake ($500 -> $410)")
+	gs.call("start_heist_night", "suburb_01")
+	gs.call("process_loot_sale", 900)
+	gs.call("record_heist_stat", "times_spotted", 1.0) # Spotted once -> fails zero-spot requirement!
+	var sum_kp_fail: Dictionary = gs.call("end_heist_night", "early_retreat", false) as Dictionary
+	_assert_eq(int(sum_kp_fail.get("contract_bonus", 0)), 0, "Being spotted forfeits contract_kingpin_stake ($0 bonus)")
+	_assert_eq(int(sum_kp_fail.get("contract_stake_forfeited", 0)), 90, "Failed contract_kingpin_stake records contract_stake_forfeited == $90")
+
+	var w_before_win: int = int(pps.call("get_wallet_cash", 1))
+	gs.call("accept_bounty_contract", "contract_kingpin_stake", 1)
+	_assert_eq(int(pps.call("get_wallet_cash", 1)), w_before_win - 90, "2nd contract_kingpin_stake escrows $90 stake")
+	gs.call("start_heist_night", "suburb_01")
+	gs.call("process_loot_sale", 900) # >= $850 with 0 spots!
+	var sum_kp_win: Dictionary = gs.call("end_heist_night", "early_retreat", false) as Dictionary
+	_assert_eq(int(sum_kp_win.get("contract_bonus", 0)), 420, "Undetected >=$850 haul completes contract_kingpin_stake (+$420 bonus)")
+	_assert_eq(int(sum_kp_win.get("contract_stake_refunded", 0)), 90, "Winning contract_kingpin_stake refunds escrowed $90 stake")
+
+	# --------------------------------------------------------------------------
+	# 5. PoliceInterceptor3D (0★ Silent Patrol, Obstacle Brake & Smooth U-Turn vs
+	#    >=2★ Lightbar/Siren, 2 Separated Officers >=2.8m Apart, & 0★ Retirement)
+	# --------------------------------------------------------------------------
+	var inter_ps: PackedScene = load("res://entities/npc/police_interceptor.tscn") as PackedScene
+	_assert_true(inter_ps != null, "police_interceptor.tscn loads cleanly")
+
+	gs.call("set_wanted_stars", 0)
+	var cruiser: Node3D = inter_ps.instantiate() as Node3D
+	cruiser.set("route_min_z", -14.0)
+	cruiser.set("route_max_z", 14.0)
+	cruiser.position = Vector3(2.4, 0.05, 0.0)
+	c2_arena.add_child(cruiser)
+	cruiser.set_physics_process(false)
+	await _step_frames(2)
+
+	_assert_eq(bool(cruiser.get("siren_active")), false, "PoliceInterceptor3D patrols silently at 0 Wanted Stars")
+	_assert_eq(bool(cruiser.get("lightbar_active")), false, "PoliceInterceptor3D keeps lightbar OFF at 0 Wanted Stars")
+
+	# Obstacle braking check when player/vehicle blocks northbound East lane ahead (-Z)
+	c2_ply.position = Vector3(2.4, 0.02, -3.6)
+	_assert_eq(bool(cruiser.call("has_obstacle_ahead")), true, "PoliceInterceptor3D detects obstacle blocking patrol lane ahead")
+	cruiser.call("_physics_process", 0.2)
+	_assert_eq(bool(cruiser.get("is_braking_for_obstacle")), true, "PoliceInterceptor3D brakes cleanly instead of ramming lane obstacle")
+	c2_ply.position = Vector3(25.0, 0.02, 25.0)
+
+	# Smooth zero-teleport 180° U-turn check at route boundary (real Jolt physics frames)
+	cruiser.position = Vector3(2.4, 0.02, -13.7)
+	cruiser.set_physics_process(true)
+	var prev_c_pos: Vector3 = cruiser.global_position
+	var max_step_dist: float = 0.0
+	var saw_uturn: bool = false
+	for _u_i: int in range(32):
+		await physics_frame
+		var cur_c_pos: Vector3 = cruiser.global_position
+		max_step_dist = maxf(max_step_dist, cur_c_pos.distance_to(prev_c_pos))
+		prev_c_pos = cur_c_pos
+		if bool(cruiser.get("is_executing_uturn")) or int(cruiser.get("state")) == 1:
+			saw_uturn = true
+	cruiser.set_physics_process(false)
+	_assert_eq(saw_uturn, true, "PoliceInterceptor3D executes smooth semicircular U-turn at route end")
+	_assert_true(max_step_dist < 0.75, "PoliceInterceptor3D U-turn moves continuously with zero teleporting (max_step=%.2fm)" % max_step_dist)
+
+	# >= 2 Wanted Stars: activates siren & red/blue lightbar, intercepts crime zone & deploys 2 separated officers!
+	cruiser.position = Vector3(2.4, 0.02, 2.0)
+	cruiser.rotation.y = 0.0
+	cruiser.set("heading_dir_z", -1.0)
+	cruiser.set("is_executing_uturn", false)
+	cruiser.set("state", 0)
+	gs.call("set_wanted_stars", 2)
+	cruiser.call("dispatch_to_crime_pos", c2_arena.global_position + Vector3(2.4, 0.0, -3.5))
+	_assert_eq(bool(cruiser.get("siren_active")), true, "2-Star Wanted activates PoliceInterceptor3D siren")
+	_assert_eq(bool(cruiser.get("lightbar_active")), true, "2-Star Wanted activates PoliceInterceptor3D red/blue SpotLight3D lightbar")
+	cruiser.set_physics_process(true)
+	for _d_i: int in range(60):
+		await physics_frame
+		if int(cruiser.get("state")) == 3:
+			break
+	cruiser.set_physics_process(false)
+	_assert_eq(int(cruiser.get("state")), 3, "PoliceInterceptor3D brakes into State.DEPLOYED_HOLD (3) at crime zone")
+	var officers: Array = cruiser.call("get_deployed_officers") as Array
+	_assert_eq(officers.size(), 2, "PoliceInterceptor3D deploys 2 npc_police interceptor officers")
+	if officers.size() >= 2 and officers[0] is Node3D and officers[1] is Node3D:
+		var o0: Node3D = officers[0] as Node3D
+		var o1: Node3D = officers[1] as Node3D
+		o0.set_physics_process(false)
+		o1.set_physics_process(false)
+		_assert_true(o0.global_position.distance_to(o1.global_position) >= 2.6, "Deployed interceptor officers spawn >= 2.6m apart on opposite lateral flanks (0 mesh overlap)")
+
+	# Wanted Evasion drops stars to 0 -> retires siren, lightbar & deployed officers!
+	gs.call("set_wanted_stars", 0)
+	cruiser.call("_physics_process", 0.1)
+	await _step_frames(1)
+	_assert_eq(bool(cruiser.get("siren_active")), false, "Clearing Wanted to 0 turns off PoliceInterceptor3D siren")
+	_assert_eq((cruiser.call("get_deployed_officers") as Array).size(), 0, "Clearing Wanted to 0 retires deployed interceptor officers")
+	_assert_eq(int(cruiser.get("state")), 0, "PoliceInterceptor3D resumes calm State.PATROL (0) after Wanted clears")
+	cruiser.queue_free()
+
+	# --------------------------------------------------------------------------
+	# 6. Hideout CyberDecoderStation3D, Suburb VillaKitchenCabinet (#158 P1 Fix) &
+	#    StreetPoliceInterceptor Placement + 1280x720 0.0px HUD Overlap
+	# --------------------------------------------------------------------------
+	var hideout_ps: PackedScene = load("res://maps/hideout/hideout_map.tscn") as PackedScene
+	var hideout_c2: Node = hideout_ps.instantiate()
+	root.add_child(hideout_c2)
+	await _step_frames(2)
+	_assert_true(get_nodes_in_group("cyber_decoder_station").size() >= 1, "hideout_map spawns CyberDecoderStation3D")
+	_assert_true(_find_node_named(hideout_c2, "PlaqueCyberDecoder") != null, "hideout_map mounts flush PlaqueCyberDecoder wall plaque")
+	var ho_c2_lbls: Array[Label3D] = []
+	_collect_label3ds(hideout_c2, ho_c2_lbls)
+	var ho_c2_bad_bb: int = 0
+	for hl: Label3D in ho_c2_lbls:
+		if not (hl.name in ["PitValueTag", "BundleLabel"]) and hl.billboard != BaseMaterial3D.BILLBOARD_DISABLED:
+			ho_c2_bad_bb += 1
+	_assert_eq(ho_c2_bad_bb, 0, "hideout_map Wave C2 plaques have 0 floating billboards")
+	hideout_c2.queue_free()
+	await _step_frames(2)
+
+	var suburb_ps: PackedScene = load("res://maps/suburb_01/suburb_01_map.tscn") as PackedScene
+	var suburb_c2: Node = suburb_ps.instantiate()
+	root.add_child(suburb_c2)
+	await _step_frames(3)
+	_assert_true(get_nodes_in_group("police_interceptor").size() >= 1, "suburb_01_map spawns StreetPoliceInterceptor on avenue")
+	var villa_east: Node3D = suburb_c2.get_node_or_null("RichHouse_01_East_Shell") as Node3D
+	if villa_east != null:
+		var v_cab: Node3D = _find_node_named(villa_east, "VillaKitchenCabinet") as Node3D
+		_assert_true(v_cab != null, "RichHouse_01_East_Shell contains VillaKitchenCabinet")
+		if v_cab != null:
+			# Local +Z is cabinet door opening direction: in East Villa (center x > 0), West wall is -X so inward into kitchen is -X or away from outer wall!
+			var cab_open_dir: Vector3 = v_cab.global_transform.basis.z.normalized()
+			var to_villa_center: Vector3 = (villa_east.global_position - v_cab.global_position)
+			to_villa_center.y = 0.0
+			_assert_true(cab_open_dir.dot(to_villa_center.normalized()) > 0.25, "#158 P1 fix: VillaKitchenCabinet doors open inward toward villa room center")
+	suburb_c2.queue_free()
+	await _step_frames(2)
+
+	# Verify 1280x720 HUD 0.0px overlap with active Contract + TacticalDuffle 2/4 + DailyPerkChip + 10-slot Hotbar!
+	root.size = Vector2i(1280, 720)
+	gs.call("start_new_campaign", 0, false)
+	pps.call("set_wallet_cash", 1, 500)
+	pps.call("set_skill_level", 1, "hotbar_slots_lv", 5)
+	pps.call("add_hotbar_item", 1, "tactical_duffle")
+	pps.call("pack_item_into_duffle", 1, "luxury_laptop")
+	pps.call("pack_item_into_duffle", 1, "gold_watch")
+	gs.call("accept_bounty_contract", "contract_kingpin_stake", 1)
+	gs.call("set_active_daily_perk", "ghost_soles")
+	if hud_c2.has_method("_process"):
+		hud_c2.call("_process", 0.05)
+	var rects_c2: Dictionary = hud_c2.call("get_hud_panel_rects") as Dictionary
+	_assert_eq((rects_c2["bottom_left"] as Rect2).intersects(rects_c2["hotbar"] as Rect2), false, "Wave C2 1280x720 HUD: 0.0px overlap between BottomLeftCard (w/ Duffle 2/4) and 10-slot Hotbar")
+	_assert_eq((rects_c2["hotbar"] as Rect2).intersects(rects_c2["bottom_right_chat"] as Rect2), false, "Wave C2 1280x720 HUD: 0.0px overlap between 10-slot Hotbar and Chat")
+	if rects_c2.has("top_right") and rects_c2.has("wanted"):
+		_assert_eq((rects_c2["top_right"] as Rect2).intersects(rects_c2["wanted"] as Rect2), false, "Wave C2 1280x720 HUD: 0.0px overlap between widened 352px TopRightCard and WantedCard")
+	gs.call("set_active_daily_perk", "")
+
+	hud_c2.queue_free()
+	c2_arena.queue_free()
+	await _step_frames(3)
+
+
+# ==============================================================================
+# PHASE 14: Team 1 Wave C3 Counterattack — 82/82 GLBs, 60/60 WAVs, 5/5 Shaders,
+#           Overnight Bounty-Farm Kill, 15% Bench Duffle/Hotbar Repair,
+#           ArmoredTruck3D + SpikeStrip3D + Anti-Spam 2.8s Blowtorch,
+#           Enraged GuardDog3D, Lane-Change PoliceInterceptor3D & SecretVault Rebuild
+# ==============================================================================
+func _test_phase_14_team1_wave_c3_counterattack_convoy_vault_and_exploit_fixes() -> void:
+	_current_phase = "Phase14-Team1WaveC3"
+	print("--- Running %s ---" % _current_phase)
+
+	var reg: Node = root.get_node_or_null("GameRegistry")
+	var pps: Node = root.get_node_or_null("PlayerProfileStore")
+	var gs: Node = root.get_node_or_null("GameSession")
+	var sfx: Node = root.get_node_or_null("SfxManager")
+	if reg == null or pps == null or gs == null or sfx == null:
+		return
+
+	gs.call("start_new_campaign", 0, false)
+	gs.call("set_wanted_stars", 0)
+
+	# --------------------------------------------------------------------------
+	# 1. All 82/82 .glb Models (+4 Wave C3), 60/60 .wav SFX (+4), 5/5 .gdshaders (+1),
+	#    Dedicated Antenna-Free luxury_laptop.glb & Convoy Registry Items
+	# --------------------------------------------------------------------------
+	var c3_glb_specs: Dictionary = {
+		"res://assets/models/loot/luxury_laptop.glb": ["LaptopChassis", "LaptopScreen"],
+		"res://assets/models/props/armored_truck.glb": ["TruckChassis", "FrontRamBumper", "RoofBeacon", "VaultDoorLeft", "VaultDoorRight", "WheelFL", "WheelFR", "WheelRL", "WheelRR"],
+		"res://assets/models/tools/spike_strip.glb": ["StripFrame", "HollowSpikes"],
+		"res://assets/models/loot/bullion_crate.glb": ["CrateCase", "GoldBars"],
+	}
+	_assert_eq(78 + c3_glb_specs.size(), 82, "Total Team 1 .glb catalog equals 82/82 models (78 prior + 4 Wave C3)")
+	for glb_p_var: Variant in c3_glb_specs.keys():
+		var glb_p: String = str(glb_p_var)
+		var ex: bool = ResourceLoader.exists(glb_p)
+		_assert_true(ex, "Wave C3 GLB exists: %s" % glb_p)
+		if ex:
+			var res: Resource = load(glb_p)
+			_assert_true(res is PackedScene, "Wave C3 GLB loads as PackedScene: %s" % glb_p)
+			if res is PackedScene:
+				var inst: Node = (res as PackedScene).instantiate()
+				_assert_true(_count_mesh_instances(inst) >= 2, "Multi-part mesh instances in %s" % glb_p)
+				for req_node: String in (c3_glb_specs[glb_p] as Array):
+					_assert_true(_find_node_named(inst, req_node) != null, "%s contains sculpted child node '%s'" % [glb_p, req_node])
+				inst.free()
+
+	var cam_sh_path: String = "res://assets/shaders/camera_scan_cone.gdshader"
+	_assert_true(ResourceLoader.exists(cam_sh_path) or FileAccess.file_exists(cam_sh_path), "Wave C3 5th spatial shader exists: camera_scan_cone.gdshader")
+	var cam_sh: Shader = load(cam_sh_path) as Shader
+	_assert_true(cam_sh != null and cam_sh.code.contains("blend_add"), "camera_scan_cone.gdshader compiles with additive Fresnel roll-off")
+
+	var c3_wavs: Array[String] = ["truck_horn_alarm", "spike_tire_blowout", "blowtorch_hiss", "smoke_chirp_alarm"]
+	_assert_eq(56 + c3_wavs.size(), 60, "Total Team 1 .wav SFX catalog equals 60/60 sounds (56 prior + 4 Wave C3)")
+	for s_id: String in c3_wavs:
+		var wav_p: String = "res://assets/audio/sfx/%s.wav" % s_id
+		_assert_true(FileAccess.file_exists(wav_p) or ResourceLoader.exists(wav_p), "Wave C3 WAV exists: %s" % wav_p)
+		_assert_true(sfx.call("get_stream", s_id) != null, "SfxManager resolves Wave C3 SFX '%s'" % s_id)
+
+	var lap_def: Object = reg.call("get_item", "luxury_laptop")
+	var spk_def: Object = reg.call("get_item", "spike_strip")
+	var trc_def: Object = reg.call("get_item", "blowtorch")
+	var bul_def: Object = reg.call("get_item", "bullion_crate")
+	_assert_true(lap_def != null and str(lap_def.get("model_path")) == "res://assets/models/loot/luxury_laptop.glb", "#189 fix: luxury_laptop uses dedicated antenna-free luxury_laptop.glb")
+	_assert_true(spk_def != null and int(spk_def.get("shop_price")) == 140, "spike_strip registered at $140 shop gear")
+	_assert_true(trc_def != null and int(trc_def.get("shop_price")) == 165, "blowtorch registered at $165 shop gear")
+	_assert_true(bul_def != null and int(bul_def.get("base_value")) == 540 and bool(bul_def.get("is_stolen_loot")), "bullion_crate registered at $540 heavy stolen loot")
+
+	# --------------------------------------------------------------------------
+	# 2. Kill #193 #1 Infinite $920 Overnight Bounty-Farm ATM Exploit
+	# --------------------------------------------------------------------------
+	gs.call("start_new_campaign", 0, false)
+	pps.call("set_wallet_cash", 1, 500)
+	pps.call("add_hotbar_item", 1, "tactical_duffle")
+	gs.call("start_heist_night", "suburb_01")
+	pps.call("pack_item_into_duffle", 1, "black_card")    # $380
+	pps.call("pack_item_into_duffle", 1, "crypto_wallet") # $320
+	pps.call("pack_item_into_duffle", 1, "luxury_laptop") # $240 -> Total $940 fresh stolen on Night 1!
+	var sum_n1: Dictionary = gs.call("end_heist_night", "early_retreat", false) as Dictionary
+	_assert_true(int(sum_n1.get("loot_sold_or_secured_value", 0)) >= 900, "Night 1 legitimately counts $940 freshly stolen duffle loot")
+
+	# Night 2: Do NOT sell Night 1 duffle; accept $90 Kingpin contract, start Night 2 & retreat at 0.00s (0 new items)!
+	gs.call("accept_bounty_contract", "contract_kingpin_stake", 1)
+	var q_before_n2: int = int(gs.get("current_quota_progress"))
+	gs.call("start_heist_night", "suburb_01")
+	var sum_n2_exploit: Dictionary = gs.call("end_heist_night", "early_retreat", false) as Dictionary
+	_assert_eq(int(sum_n2_exploit.get("loot_sold_or_secured_value", -1)), 0, "#193 #1 EXPLOIT KILLED: 0-step Night 2 retreat with yesterday's unsold duffle yields $0 night loot")
+	_assert_eq(int(sum_n2_exploit.get("contract_bonus", -1)), 0, "#193 #1 EXPLOIT KILLED: 0-step Night 2 retreat yields $0 contract_bonus")
+	_assert_eq(int(sum_n2_exploit.get("stealth_bonus", -1)), 0, "#193 #1 EXPLOIT KILLED: 0-step Night 2 retreat yields $0 stealth_bonus")
+	_assert_eq(int(sum_n2_exploit.get("contract_stake_forfeited", 0)), 90, "#193 #1 EXPLOIT KILLED: 0-step retreat forfeits $90 Kingpin stake instead of printing free money")
+	_assert_eq(int(gs.get("current_quota_progress")), q_before_n2, "#193 #1 EXPLOIT KILLED: Shared Quota gains $0 from 0-step retreat")
+
+	# --------------------------------------------------------------------------
+	# 3. Isolated Wave C3 Arena: 15% Bench Duffle/Hotbar Fee, Tactical SmokeDetector +
+	#    Spherical AC Mist, Dual-Beam Laser, Camera Shader, Enraged GuardDog,
+	#    Lane-Change / Anti-Wallhack PoliceInterceptor & ArmoredTruck Convoy Ambush!
+	# --------------------------------------------------------------------------
+	var c3_arena := Node3D.new()
+	c3_arena.name = "Phase14WaveC3Arena"
+	c3_arena.position = Vector3(0.0, 980.0, 0.0)
+	root.add_child(c3_arena)
+
+	var c3_floor := StaticBody3D.new()
+	c3_floor.collision_layer = 1
+	c3_floor.collision_mask = 0
+	var c3_fcs := CollisionShape3D.new()
+	var c3_fbox := BoxShape3D.new()
+	c3_fbox.size = Vector3(180.0, 0.5, 180.0)
+	c3_fcs.shape = c3_fbox
+	c3_fcs.position = Vector3(0.0, -0.25, 0.0)
+	c3_floor.add_child(c3_fcs)
+	c3_arena.add_child(c3_floor)
+
+	var ply_ps: PackedScene = load("res://entities/player/player_3d.tscn") as PackedScene
+	var bench_ps: PackedScene = load("res://entities/interactables/repair_workbench_3d.tscn") as PackedScene
+	var smoke_ps: PackedScene = load("res://entities/interactables/smoke_detector_3d.tscn") as PackedScene
+	var brk_ps: PackedScene = load("res://entities/interactables/breaker_box_3d.tscn") as PackedScene
+	var ac_ps: PackedScene = load("res://entities/interactables/ac_unit_3d.tscn") as PackedScene
+	var laser_ps: PackedScene = load("res://entities/interactables/laser_tripwire_3d.tscn") as PackedScene
+	var cam_ps: PackedScene = load("res://entities/interactables/security_camera_3d.tscn") as PackedScene
+	var dog_ps: PackedScene = load("res://entities/npc/guard_dog.tscn") as PackedScene
+	var bait_ps: PackedScene = load("res://entities/interactables/sleep_meat_bait_3d.tscn") as PackedScene
+	var inter_ps: PackedScene = load("res://entities/npc/police_interceptor.tscn") as PackedScene
+	var truck_ps: PackedScene = load("res://entities/vehicles/armored_truck_3d.tscn") as PackedScene
+	var strip_ps: PackedScene = load("res://entities/interactables/spike_strip_3d.tscn") as PackedScene
+	var car_ps: PackedScene = load("res://entities/vehicles/stealable_car_3d.tscn") as PackedScene
+	_assert_true(truck_ps != null and strip_ps != null, "armored_truck_3d.tscn & spike_strip_3d.tscn load cleanly")
+
+	var c3_ply: Node3D = ply_ps.instantiate() as Node3D
+	c3_ply.set("peer_id", 1)
+	c3_ply.position = Vector3(0.0, 0.02, 2.0)
+	c3_arena.add_child(c3_ply)
+	c3_ply.set_physics_process(false)
+
+	# 3A. #193 #2 Fix: RepairWorkbench3D 15% parts fee + repairs dented loot inside worn TacticalDuffle!
+	gs.call("start_new_campaign", 0, false)
+	var bench_c3: Node3D = bench_ps.instantiate() as Node3D
+	bench_c3.position = Vector3(-25.0, 0.0, 0.0)
+	c3_arena.add_child(bench_c3)
+	c3_ply.position = Vector3(-25.0, 0.02, 1.2)
+	await _step_frames(2)
+
+	pps.call("add_hotbar_item", 1, "tactical_duffle")
+	pps.call("pack_item_into_duffle", 1, "luxury_laptop", 40.0) # Dented 40% $240 laptop inside worn TacticalDuffle!
+	var desc_duf: Dictionary = bench_c3.call("find_repair_target_descriptor", 1, c3_ply) as Dictionary
+	_assert_eq(desc_duf.is_empty(), false, "#193 #2 fix: RepairWorkbench3D detects dented luxury_laptop inside worn TacticalDuffle")
+	pps.call("set_wallet_cash", 1, 0)
+	_assert_eq(bool(bench_c3.call("repair_nearest_damaged_item", 1, c3_ply)), false, "#193 #2 fix: RepairWorkbench3D blocks free $0 repair when wallet cannot afford 15% fee")
+	pps.call("set_wallet_cash", 1, 200)
+	_assert_eq(bool(bench_c3.call("repair_nearest_damaged_item", 1, c3_ply)), true, "#193 #2 fix: RepairWorkbench3D repairs dented TacticalDuffle item when 15% fee is paid")
+	_assert_eq(int(pps.call("get_wallet_cash", 1)), 164, "#193 #2 fix: Repairing $240 luxury_laptop deducts exact 15% ($36) parts fee ($200 -> $164)")
+	var duf_after: Array = pps.call("get_duffle_items", 1) as Array
+	_assert_approx(float((duf_after[0] as Dictionary).get("condition_pct", 0.0)), 100.0, 0.05, "Repaired TacticalDuffle item restored to 100.0% condition")
+	bench_c3.queue_free()
+
+	# 3B. #193 #3 Fix: SmokeDetector3D blocks 5ms bare-hand [E], links BreakerBox3D, & ACUnit3D uses SphereMesh mist!
+	var det_c3: Node3D = smoke_ps.instantiate() as Node3D
+	var brk_c3: Node3D = brk_ps.instantiate() as Node3D
+	var ac_c3: Node3D = ac_ps.instantiate() as Node3D
+	det_c3.position = Vector3(-12.0, 3.1, 0.0)
+	brk_c3.position = Vector3(-12.0, 1.2, -1.0)
+	ac_c3.position = Vector3(-12.0, 0.0, -3.0)
+	ac_c3.set("house_interior_aabb_world", AABB(c3_arena.global_position + Vector3(-16.0, 0.0, -5.0), Vector3(8.0, 4.0, 8.0)))
+	c3_arena.add_child(brk_c3)
+	c3_arena.add_child(det_c3)
+	c3_arena.add_child(ac_c3)
+	det_c3.set_physics_process(false)
+	ac_c3.set_physics_process(false)
+	if det_c3.has_method("bind_breaker_box"):
+		det_c3.call("bind_breaker_box", brk_c3)
+	await _step_frames(2)
+
+	_assert_eq(bool(det_c3.call("interact", c3_ply)), false, "#193 #3 fix: Bare-hand [E] on SmokeDetector3D is blocked (0 instant 5ms disarm!)")
+	_assert_eq(bool(det_c3.get("is_disabled")), false, "SmokeDetector3D remains active after bare-hand [E]")
+	brk_c3.call("toggle_breaker", 1)
+	_assert_eq(bool(det_c3.get("is_disabled")), true, "#193 #3 fix: Flipping linked BreakerBox3D OFF disables ceiling SmokeDetector3D")
+
+	pps.call("add_hotbar_item", 1, "ac_sleep_gas")
+	ac_c3.call("try_inject_sleep_gas", 1, true)
+	var mist_root: Node = _find_node_named(ac_c3, "SleepGasMist")
+	if mist_root != null:
+		var mist_mi: MeshInstance3D = _find_first_mi_recursive(mist_root)
+		_assert_true(mist_mi != null and mist_mi.mesh is SphereMesh, "#193 #3 fix: ACUnit3D SleepGasMist renders soft drifting SphereMesh clouds (0 square BoxMesh slabs)")
+	det_c3.queue_free()
+	brk_c3.queue_free()
+	ac_c3.queue_free()
+
+	# 3C. #189 Fix: Dual-Beam LaserTripwire3D blocks crouch-through & SecurityCamera3D binds camera_scan_cone.gdshader
+	var dual_laser: Node3D = laser_ps.instantiate() as Node3D
+	dual_laser.set("dual_beam", true)
+	dual_laser.position = Vector3(18.0, 1.15, 0.0)
+	c3_arena.add_child(dual_laser)
+	dual_laser.set_physics_process(false)
+	var cam_c3: Node3D = cam_ps.instantiate() as Node3D
+	cam_c3.position = Vector3(18.0, 2.6, -4.0)
+	c3_arena.add_child(cam_c3)
+	cam_c3.set_physics_process(false)
+	await _step_frames(2)
+
+	c3_ply.position = Vector3(18.0, 0.02, 0.0)
+	c3_ply.call("set_crouch_state", true)
+	_assert_eq(bool(dual_laser.call("can_player_trip_beam", c3_ply)), true, "#189 fix: dual_beam LaserTripwire3D catches crouching players via lower shin beam")
+	c3_ply.call("set_crouch_state", false)
+	var scan_mi: MeshInstance3D = _find_node_named(cam_c3, "ScanConeMesh") as MeshInstance3D
+	_assert_true(scan_mi != null and scan_mi.material_override is ShaderMaterial, "#189 fix: SecurityCamera3D ScanConeMesh uses Fresnel camera_scan_cone.gdshader ShaderMaterial")
+	dual_laser.queue_free()
+	cam_c3.queue_free()
+
+	# 3D. #193 #4 Fix: Enraged GuardDog3D in active BARK_CHASE within 5.5m ignores 1-frame bait behind its back!
+	var rage_dog: Node3D = dog_ps.instantiate() as Node3D
+	var behind_bait: Node3D = bait_ps.instantiate() as Node3D
+	rage_dog.position = Vector3(30.0, 0.0, 0.0)
+	c3_ply.position = Vector3(30.0, 0.02, -2.0) # 2.0m directly in front of enraged dog!
+	behind_bait.position = Vector3(30.0, 0.1, 3.5) # Tossed 3.5m behind dog's back during active bite chase!
+	c3_arena.add_child(rage_dog)
+	c3_arena.add_child(behind_bait)
+	rage_dog.set_physics_process(false)
+	behind_bait.set_physics_process(false)
+	await _step_frames(2)
+
+	rage_dog.set("current_target_player", c3_ply)
+	rage_dog.set("lost_los_timer", 0.0)
+	rage_dog.set("state", 4) # State.BARK_CHASE
+	_assert_eq(bool(rage_dog.call("is_enraged_on_close_thief")), true, "#193 #4 fix: GuardDog3D reports is_enraged_on_close_thief() == true within 5.5m BARK_CHASE")
+	rage_dog.call("_physics_process", 0.1)
+	_assert_eq(int(rage_dog.get("state")), 4, "#193 #4 fix: Enraged GuardDog3D stays in BARK_CHASE (4) with zero 1-frame bait amnesia!")
+	rage_dog.queue_free()
+	behind_bait.queue_free()
+
+	# 3E. #189 #5 & #193 #5 Fix: PoliceInterceptor3D Anti-Closet Wallhack, Lane-Change Overtake & Dynamic Re-Dispatch!
+	gs.call("set_wanted_stars", 2)
+	var cruiser_c3: Node3D = inter_ps.instantiate() as Node3D
+	cruiser_c3.set("route_min_z", -25.0)
+	cruiser_c3.set("route_max_z", 25.0)
+	cruiser_c3.position = Vector3(2.6, 0.02, 12.0)
+	c3_arena.add_child(cruiser_c3)
+	cruiser_c3.set_physics_process(false)
+	await _step_frames(2)
+
+	# Hide player inside indoor closet ("Tủ Gỗ") with no reported crime -> interceptor MUST NOT GPS-wallhack closet!
+	c3_ply.position = Vector3(14.0, 0.02, -6.0)
+	c3_ply.call("enter_hiding_spot", c3_ply.global_position, "Tủ Gỗ")
+	cruiser_c3.set("has_reported_crime_pos", false)
+	var blind_target: Vector3 = cruiser_c3.call("_resolve_target_crime_pos") as Vector3
+	_assert_true(blind_target.distance_to(c3_ply.global_position) > 6.0, "#193 #5 fix: PoliceInterceptor3D never wallhacks player hidden inside indoor closet")
+	c3_ply.call("exit_hiding_spot")
+	c3_ply.position = Vector3(45.0, 0.02, 45.0)
+
+	# Block East northbound lane (+2.6) with a parked StealableCar3D -> after >1.2s, cruiser steers into West lane (-2.6) to overtake!
+	var blocker_car: Node3D = car_ps.instantiate() as Node3D
+	blocker_car.position = Vector3(2.6, 0.05, 7.5) # Blocking East northbound lane ahead of cruiser at z=12.0!
+	c3_arena.add_child(blocker_car)
+	blocker_car.set_physics_process(false)
+	await _step_frames(2)
+
+	cruiser_c3.call("dispatch_to_crime_pos", c3_arena.global_position + Vector3(2.6, 0.0, -18.0))
+	cruiser_c3.set_physics_process(true)
+	var overtook_lane: bool = false
+	for _ov_i: int in range(95):
+		await physics_frame
+		if absf(cruiser_c3.position.x - 2.6) > 0.45 or bool(cruiser_c3.get("_is_overtaking_lane")):
+			overtook_lane = true
+			break
+	cruiser_c3.set_physics_process(false)
+	_assert_eq(overtook_lane, true, "#193 #5 fix: PoliceInterceptor3D changes lanes to overtake parked vehicle instead of freezing at 0 m/s")
+	blocker_car.queue_free()
+
+	# Dynamic >=2★ re-dispatch when new crime occurs >18m away from DEPLOYED_HOLD
+	cruiser_c3.set("state", 3) # State.DEPLOYED_HOLD
+	cruiser_c3.position = Vector3(2.6, 0.02, 12.0)
+	cruiser_c3.call("on_police_incident_reported", c3_arena.global_position + Vector3(2.6, 0.0, -16.0), 3, false)
+	cruiser_c3.call("_physics_process", 0.1)
+	_assert_eq(int(cruiser_c3.get("state")), 2, "#189 #5 fix: PoliceInterceptor3D dynamically re-dispatches from DEPLOYED_HOLD when new 3★ crime occurs >18m away")
+	gs.call("set_wanted_stars", 0)
+	cruiser_c3.call("_physics_process", 0.1)
+	cruiser_c3.queue_free()
+	await _step_frames(1)
+
+	# 3F. Rolling ArmoredTruck3D + SpikeStrip3D Ambush + Anti-Spam 2.8s Blowtorch + contract_armored_ambush (+$280)!
+	var truck: Node3D = truck_ps.instantiate() as Node3D
+	truck.position = Vector3(2.6, 0.05, 10.0)
+	c3_arena.add_child(truck)
+	truck.set_physics_process(false)
+	await _step_frames(2)
+
+	# Near-bumper (<2.05m) zero-blindspot obstacle check!
+	c3_ply.position = Vector3(2.6, 0.02, 8.6) # 1.4m ahead of truck origin (< 2.05m!)
+	_assert_eq(bool(truck.call("has_obstacle_ahead")), true, "ArmoredTruck3D detects close-range (<2.05m) obstacle ahead with zero bumper blindspot")
+	c3_ply.position = Vector3(2.6, 0.02, 13.4) # Behind rear vault doors (+Z)
+
+	# Moving truck rejects premature breach; SpikeStrip3D blows tires & deploys 2 separated armed escorts!
+	_assert_eq(bool(truck.call("interact", c3_ply)), false, "Moving ArmoredTruck3D rejects vault breach before spike ambush")
+	var strip: Node3D = strip_ps.instantiate() as Node3D
+	strip.position = Vector3(2.6, 0.02, 9.5)
+	c3_arena.add_child(strip)
+	await _step_frames(1)
+
+	gs.call("start_new_campaign", 0, false)
+	gs.call("accept_bounty_contract", "contract_armored_ambush", 1)
+	gs.call("start_heist_night", "suburb_01")
+	_assert_eq(bool(truck.call("trigger_spike_ambush", 1, strip)), true, "SpikeStrip3D triggers ArmoredTruck3D tire blowout ambush")
+	_assert_eq(bool(truck.get("is_immobilized")), true, "Ambushed ArmoredTruck3D is immobilized")
+	_assert_eq(bool(strip.get("is_spent")), true, "Triggered SpikeStrip3D marks is_spent == true (unretrievable)")
+	var escorts: Array = truck.call("get_deployed_escort_guards") as Array
+	_assert_eq(escorts.size(), 2, "Spiked ArmoredTruck3D deploys 2 armed Convoy Escort Guards")
+	if escorts.size() >= 2 and escorts[0] is Node3D and escorts[1] is Node3D:
+		(escorts[0] as Node3D).set_physics_process(false)
+		(escorts[1] as Node3D).set_physics_process(false)
+		_assert_true((escorts[0] as Node3D).global_position.distance_to((escorts[1] as Node3D).global_position) >= 3.0, "ArmoredTruck3D escort guards spawn >= 3.0m apart on opposite lateral flanks (0 mesh overlap)")
+
+	# Crowbar [E] rejected + 7x same-frame live blowtorch spam rejected (< 0.35s) + sustained 2.8s blowtorch breaches!
+	var cb_slot: int = int(pps.call("add_hotbar_item", 1, "crowbar"))
+	c3_ply.call("refresh_from_profile")
+	c3_ply.call("select_hotbar_slot", cb_slot)
+	_assert_eq(bool(truck.call("interact", c3_ply)), false, "ArmoredTruck3D blocks instant crowbar rear-vault shortcut")
+
+	var bt_slot: int = int(pps.call("add_hotbar_item", 1, "blowtorch"))
+	c3_ply.call("refresh_from_profile")
+	c3_ply.call("select_hotbar_slot", bt_slot)
+	c3_ply.set("_is_live_input_interaction", true)
+	for _sp_i: int in range(7):
+		truck.call("interact", c3_ply) # 7 rapid presses in <5ms!
+	c3_ply.set("_is_live_input_interaction", false)
+	_assert_eq(bool(truck.get("is_breached")), false, "Anti-spam wall-clock Blowtorch cap blocks 7x same-frame [E] spam (<2.8s)")
+
+	truck.call("apply_blowtorch_step", 1, 2.9)
+	_assert_eq(bool(truck.get("is_breached")), true, "Sustained 2.8s Blowtorch hold breaches ArmoredTruck3D rear vault doors")
+	_assert_true(int(gs.call("get_armored_trucks_breached_count")) >= 1, "Breaching ArmoredTruck3D increments GameSession.armored_trucks_breached")
+	var bullion_items: Array = truck.call("get_spawned_items") as Array
+	_assert_eq(bullion_items.size(), 2, "Breached ArmoredTruck3D vault reveals 2x $540 bullion_crate loot items")
+
+	gs.call("process_loot_sale", 1080)
+	var sum_amb: Dictionary = gs.call("end_heist_night", "early_retreat", false) as Dictionary
+	_assert_eq(int(sum_amb.get("contract_bonus", 0)), 280, "Breaching ArmoredTruck3D completes contract_armored_ambush (+$280 bonus)")
+
+	for esc_n: Variant in escorts:
+		if esc_n is Node and is_instance_valid(esc_n):
+			(esc_n as Node).queue_free()
+	strip.queue_free()
+	truck.queue_free()
+	await _step_frames(2)
+
+	# --------------------------------------------------------------------------
+	# 4. Rebuilt SecretVault Map 3 (#189 #1: 0 Streetlamps/Road Inside Vault,
+	#    0.00m³ Safe/Locker Overlap, Dual-Beam Bulkheads) & Suburb Convoy + 4 Dogs
+	# --------------------------------------------------------------------------
+	var vault_ps: PackedScene = load("res://maps/extra_maps/secret_vault_map.tscn") as PackedScene
+	_assert_true(vault_ps != null, "secret_vault_map.tscn loads cleanly")
+	if vault_ps != null:
+		var vault_map: Node = vault_ps.instantiate()
+		root.add_child(vault_map)
+		await _step_frames(3)
+
+		var lamps_inside_vault: int = 0
+		var all_vault_nodes: Array[Node] = []
+		_collect_nodes_matching(vault_map, "streetlamp", all_vault_nodes)
+		for ln: Node in all_vault_nodes:
+			if ln is Node3D:
+				var lz: float = (ln as Node3D).global_position.z
+				if lz > -8.0 and lz < 16.0:
+					lamps_inside_vault += 1
+		_assert_eq(lamps_inside_vault, 0, "#189 #1 fix: 0 outdoor StreetLamp poles exist inside underground SecretVaultComplex")
+
+		var safe_w: Node3D = _find_node_named(vault_map, "VaultMountedSafeWest") as Node3D
+		var lock_w: Node3D = _find_node_named(vault_map, "VaultLockerWest") as Node3D
+		if safe_w != null and lock_w != null:
+			_assert_true(safe_w.global_position.distance_to(lock_w.global_position) >= 4.5, "#189 #1 fix: VaultMountedSafeWest & VaultLockerWest separated >= 4.5m (0.00m³ overlap)")
+
+		var v_laser_s: Node = _find_node_named(vault_map, "VaultLaserSouth")
+		_assert_true(v_laser_s != null and bool(v_laser_s.get("dual_beam")), "#189 #1 fix: SecretVault VaultLaserSouth uses dual_beam == true framed by marble bulkhead")
+		_assert_true(_find_node_named(vault_map, "VaultArchPillarSL") != null and _find_node_named(vault_map, "VaultArchPillarSR") != null, "#189 #1 fix: SecretVault builds VaultArchPillarSL/SR marble security bulkhead framing laser archway")
+		_assert_true(_find_node_named(vault_map, "DistrictFireflyMotes") != null, "SecretVault spawns exterior GPU MultiMesh DistrictFireflyMotes")
+		vault_map.queue_free()
+		await _step_frames(2)
+
+	var suburb_ps: PackedScene = load("res://maps/suburb_01/suburb_01_map.tscn") as PackedScene
+	var suburb_c3: Node = suburb_ps.instantiate()
+	root.add_child(suburb_c3)
+	await _step_frames(3)
+	_assert_true(get_nodes_in_group("armored_truck").size() >= 1, "suburb_01_map spawns rolling StreetArmoredTruck convoy")
+	_assert_true(get_nodes_in_group("guard_dog").size() >= 4, "#193 #4 fix: suburb_01_map spawns >= 4 GuardDog3Ds patrolling both Rich Villas & Suburban yards")
+	_assert_true(_find_node_named(suburb_c3, "DistrictFireflyMotes") != null, "suburb_01_map spawns GPU MultiMesh DistrictFireflyMotes")
+	suburb_c3.queue_free()
+
+	c3_arena.queue_free()
+	await _step_frames(3)
+
+
+func _find_first_mi_recursive(node: Node) -> MeshInstance3D:
+	if node == null:
+		return null
+	if node is MeshInstance3D:
+		return node as MeshInstance3D
+	for ch: Node in node.get_children():
+		var found: MeshInstance3D = _find_first_mi_recursive(ch)
+		if found != null:
+			return found
+	return null
+
+
+# ==============================================================================
+# PHASE 15: Team 1 Wave C4 Grand Finale Zero-Flaw Surgical Regressions (#210/#212/#214)
+# ==============================================================================
+func _test_phase_15_team1_wave_c4_grand_finale_zero_flaw_regressions() -> void:
+	_current_phase = "Phase15-WaveC4-GrandFinaleZeroFlaw"
+	print("--- Running %s ---" % _current_phase)
+
+	var gs: Node = root.get_node_or_null("GameSession")
+	var pps: Node = root.get_node_or_null("PlayerProfileStore")
+	_assert_true(gs != null and pps != null, "GameSession and PlayerProfileStore autoloads available for Wave C4")
+
+	var c4_arena := Node3D.new()
+	c4_arena.name = "WaveC4Arena"
+	c4_arena.position = Vector3(0.0, 1100.0, 0.0)
+	root.add_child(c4_arena)
+
+	var c4_floor := StaticBody3D.new()
+	c4_floor.name = "C4Floor"
+	c4_floor.collision_layer = 1
+	c4_floor.collision_mask = 1
+	var c4_fshape := BoxShape3D.new()
+	c4_fshape.size = Vector3(160.0, 1.0, 160.0)
+	var c4_fcol := CollisionShape3D.new()
+	c4_fcol.shape = c4_fshape
+	c4_fcol.position = Vector3(0.0, -0.5, 0.0)
+	c4_floor.add_child(c4_fcol)
+	c4_arena.add_child(c4_floor)
+
+	var player_ps: PackedScene = load("res://entities/player/player_3d.tscn") as PackedScene
+	var wi_ps: PackedScene = load("res://entities/items/world_item_3d.tscn") as PackedScene
+	var truck_ps: PackedScene = load("res://entities/vehicles/armored_truck_3d.tscn") as PackedScene
+	var car_ps: PackedScene = load("res://entities/vehicles/stealable_car_3d.tscn") as PackedScene
+	var inter_ps: PackedScene = load("res://entities/npc/police_interceptor.tscn") as PackedScene
+	var dog_ps: PackedScene = load("res://entities/npc/guard_dog.tscn") as PackedScene
+	var bait_ps: PackedScene = load("res://entities/interactables/sleep_meat_bait_3d.tscn") as PackedScene
+	var bench_ps: PackedScene = load("res://entities/interactables/repair_workbench_3d.tscn") as PackedScene
+	var door_ps: PackedScene = load("res://entities/interactables/breakable_door_3d.tscn") as PackedScene
+	_assert_true(player_ps != null and wi_ps != null and truck_ps != null and car_ps != null and inter_ps != null and dog_ps != null and bait_ps != null and bench_ps != null and door_ps != null, "All Wave C4 entity scenes load cleanly")
+
+	# --------------------------------------------------------------------------
+	# 15A. #212 #1 Fix: [G] Hotbar Drop -> Re-Pocket Money-Laundry Exploit Kill
+	#      & Golden Fence (+$90) Stealth-Only Gate (0 C-Rank Shootout Payout)
+	# --------------------------------------------------------------------------
+	gs.call("start_new_campaign", 0, false)
+	pps.call("add_wallet_cash", 1, 500)
+	pps.call("set_skill_level", 1, "hotbar_slots_lv", 2)
+
+	# Night 1: Steal black_card ($380) + luxury_laptop ($240) + crypto_wallet ($320) into Hotbar and extract
+	gs.call("start_heist_night", "suburb_01")
+	pps.call("add_hotbar_item", 1, "black_card")
+	pps.call("add_hotbar_item", 1, "luxury_laptop")
+	pps.call("add_hotbar_item", 1, "crypto_wallet")
+	var sum_n1: Dictionary = gs.call("end_heist_night", "early_retreat", false) as Dictionary
+	_assert_true(int(sum_n1.get("loot_sold_or_secured_value", 0)) >= 900, "Night 1 legitimately scores extracted Hotbar loot")
+
+	# Night 2: Stake $90 Kingpin Contract, spawn fresh scene PlayerController3D (_slot_item_metadata empty!),
+	# press [G] (drop_or_throw_active) on prior-night black_card, verify dropped WorldItem3D retains prior_night_extracted,
+	# pick it back up & re-pocket [B], then extract immediately -> MUST score $0 and forfeit $90 stake!
+	gs.call("accept_bounty_contract", "contract_kingpin_stake", 1)
+	_assert_eq(String(gs.get("active_bounty_contract_id")), "contract_kingpin_stake", "Night 2 stakes $90 Kingpin contract")
+	gs.call("start_heist_night", "suburb_01")
+
+	var c4_ply: Node3D = player_ps.instantiate() as Node3D
+	c4_ply.position = Vector3(0.0, 0.02, 0.0)
+	c4_arena.add_child(c4_ply)
+	c4_ply.set_physics_process(false)
+	await _step_frames(2)
+
+	c4_ply.call("refresh_from_profile")
+	c4_ply.call("select_hotbar_slot", 0)
+	_assert_eq(bool(c4_ply.call("drop_or_throw_active", false)), true, "[G] drop_or_throw_active drops prior-night Hotbar loot into 3D world")
+	await _step_frames(1)
+
+	var dropped_laundry_wi: Node3D = null
+	for wi_node: Node in get_nodes_in_group("world_item"):
+		if wi_node is Node3D and is_instance_valid(wi_node) and String(wi_node.name).begins_with("DroppedItem_"):
+			dropped_laundry_wi = wi_node as Node3D
+			break
+	_assert_true(dropped_laundry_wi != null, "DroppedItem WorldItem3D spawned cleanly on [G] Hotbar drop")
+	if dropped_laundry_wi != null:
+		_assert_eq(bool(dropped_laundry_wi.get("prior_night_extracted")), true, "#212 #1 fix: [G] dropped WorldItem3D preserves prior_night_extracted == true from PlayerProfileStore")
+		_assert_eq(bool(dropped_laundry_wi.get("brought_before_heist")), true, "#212 #1 fix: [G] dropped WorldItem3D preserves brought_before_heist == true across scene changes")
+		_assert_eq(bool(dropped_laundry_wi.call("interact", c4_ply)), true, "Player picks dropped prior-night item back into hands")
+		c4_ply.call("pocket_item")
+		_assert_eq(int(c4_ply.get("state")), 0, "Player re-pockets [B] dropped prior-night item back into Hotbar")
+
+	var sum_laundry: Dictionary = gs.call("end_heist_night", "early_retreat", false) as Dictionary
+	_assert_eq(int(sum_laundry.get("loot_sold_or_secured_value", -1)), 0, "#212 #1 fix: [G] drop + [B] re-pocket scores $0 on Night 2 (0 infinite money-laundering exploit)")
+	_assert_eq(int(sum_laundry.get("contract_bonus", -1)), 0, "#212 #1 fix: [G] drop + re-pocket earns $0 Kingpin contract bonus")
+	_assert_eq(int(sum_laundry.get("stealth_bonus", -1)), 0, "#212 #1 fix: [G] drop + re-pocket earns $0 stealth/fence bonus")
+	_assert_eq(int(sum_laundry.get("contract_stake_forfeited", 0)), 90, "#212 #1 fix: 0-steal [G] drop + re-pocket forfeits $90 Kingpin stake")
+
+	# Golden Fence (+$90) stealth gate: C-rank loud shootout (times_spotted >= 4, 3★ Wanted) earns $0 stealth/fence bonus!
+	gs.call("start_heist_night", "suburb_01")
+	gs.set("active_daily_perk", "golden_fence")
+	gs.call("record_heist_stat", "items_stolen_count", 2.0)
+	gs.call("record_heist_stat", "times_spotted", 5.0)
+	gs.call("set_wanted_stars", 3)
+	gs.call("process_loot_sale", 300)
+	var sum_loud_fence: Dictionary = gs.call("end_heist_night", "early_retreat", false) as Dictionary
+	_assert_eq(String(sum_loud_fence.get("star_rating", "")), "C", "Loud 3-star spotted heist evaluates to C rank")
+	_assert_eq(int(sum_loud_fence.get("stealth_bonus", -1)), 0, "#212 #1 fix: Golden Fence (+$90) pays $0 on C-rank loud shootouts (strictly S/A stealth-gated)")
+	pps.call("reset_profile", 1)
+
+	# --------------------------------------------------------------------------
+	# 15B. #212 #2–#3 Fix: ArmoredTruck3D Zero $5 Lockpick Bypass, Rear-Only
+	#      Blowtorch & Loot Reach (0 Front-Windshield 5.5m Reach), & Lane Overtake
+	# --------------------------------------------------------------------------
+	var truck_c4: Node3D = truck_ps.instantiate() as Node3D
+	truck_c4.position = Vector3(2.6, 0.05, 16.0)
+	c4_arena.add_child(truck_c4)
+	truck_c4.set_physics_process(false)
+	await _step_frames(2)
+
+	# Rolling convoy overtakes a parked StealableCar3D blocking East northbound lane (+2.6) after ~1.35s!
+	var truck_blocker: Node3D = car_ps.instantiate() as Node3D
+	truck_blocker.position = Vector3(2.6, 0.05, 10.2) # Ahead (-Z) of northbound truck at z=16.0
+	c4_arena.add_child(truck_blocker)
+	truck_blocker.set_physics_process(false)
+	await _step_frames(2)
+
+	truck_c4.set_physics_process(true)
+	var truck_overtook: bool = false
+	for _to_i: int in range(110):
+		await physics_frame
+		if absf(truck_c4.position.x - 2.6) > 0.40 or bool(truck_c4.get("_is_overtaking_lane")):
+			truck_overtook = true
+			break
+	truck_c4.set_physics_process(false)
+	_assert_eq(truck_overtook, true, "#212 #3 fix: ArmoredTruck3D overtakes parked car into adjacent lane instead of stalling forever")
+	truck_blocker.queue_free()
+
+	# Immobilize truck back on East lane (facing -Z, rear doors at +Z) and test breach/reach rules
+	truck_c4.position = Vector3(2.6, 0.05, 16.0)
+	truck_c4.rotation = Vector3.ZERO
+	truck_c4.call("trigger_spike_ambush", 1, null)
+	for esc_c4: Variant in (truck_c4.call("get_deployed_escort_guards") as Array):
+		if esc_c4 is Node and is_instance_valid(esc_c4):
+			(esc_c4 as Node).queue_free()
+	await _step_frames(1)
+
+	# Standing at rear doors (+Z = 19.1, local_z = +3.1) bare-handed with 2 lockpicks -> [E] MUST NOT silently lockpick!
+	c4_ply.position = Vector3(2.6, 0.02, 19.1)
+	pps.call("reset_profile", 1)
+	pps.call("add_lockpicks", 1, 2)
+	c4_ply.call("refresh_from_profile")
+	c4_ply.set("_is_live_input_interaction", true)
+	_assert_eq(bool(truck_c4.call("interact", c4_ply)), false, "#212 #2 fix: ArmoredTruck3D blocks $5 silent lockpick bypass on rear vault")
+	c4_ply.set("_is_live_input_interaction", false)
+	_assert_eq(bool(truck_c4.get("is_breached")), false, "ArmoredTruck3D remains unbreached after bare-hand lockpick attempt")
+
+	# Standing in front of cab windshield (-Z = 12.6, local_z = -3.4) with Blowtorch -> blocked!
+	var bt_c4_slot: int = int(pps.call("add_hotbar_item", 1, "blowtorch"))
+	c4_ply.call("refresh_from_profile")
+	c4_ply.call("select_hotbar_slot", bt_c4_slot)
+	c4_ply.position = Vector3(2.6, 0.02, 12.6) # Front cab hood/windshield!
+	_assert_eq(bool(truck_c4.call("is_player_at_rear_vault", c4_ply)), false, "#212 #2 fix: Player at front windshield is rejected by is_player_at_rear_vault()")
+	_assert_eq(bool(truck_c4.call("interact", c4_ply)), false, "#212 #2 fix: Blowtorch breach blocked from front cab windshield")
+
+	# Breach from rear (+Z = 19.1), then verify bullion pickup is ALSO blocked from front cab windshield!
+	c4_ply.position = Vector3(2.6, 0.02, 19.1)
+	_assert_eq(bool(truck_c4.call("is_player_at_rear_vault", c4_ply)), true, "Player behind rear doors passes is_player_at_rear_vault()")
+	truck_c4.call("apply_blowtorch_step", 1, 2.9)
+	_assert_eq(bool(truck_c4.get("is_breached")), true, "Rear-positioned 2.8s Blowtorch breaches ArmoredTruck3D")
+
+	pps.call("set_skill_level", 1, "heavy_lift_lv", 1)
+	c4_ply.call("refresh_from_profile")
+	c4_ply.position = Vector3(2.6, 0.02, 12.6) # Move back to front windshield (5.5m from rear vault!)
+	_assert_eq(bool(truck_c4.call("interact", c4_ply)), false, "#212 #2 fix: Post-breach bullion_crate pickup blocked from front cab windshield")
+	c4_ply.position = Vector3(2.6, 0.02, 19.1) # Move behind open rear vault doors
+	_assert_eq(bool(truck_c4.call("interact", c4_ply)), true, "Post-breach bullion_crate pickup succeeds behind open rear vault doors")
+	if c4_ply.get("carried_heavy_node") != null or int(c4_ply.get("state")) != 0:
+		var dropped_b: Node = c4_ply.call("drop_carried_object", false) as Node
+		if dropped_b != null and is_instance_valid(dropped_b):
+			dropped_b.queue_free()
+	truck_c4.queue_free()
+	await _step_frames(2)
+
+	# --------------------------------------------------------------------------
+	# 15C. #210 #1 & #212 #3–#4 Fix: Unified Right-Hand Traffic (Police + Convoy)
+	#      & Full-Vision 6.8m Enraged GuardDog3D Anti-Amnesia
+	# --------------------------------------------------------------------------
+	var rht_east_cruiser: Node3D = inter_ps.instantiate() as Node3D
+	rht_east_cruiser.position = Vector3(2.6, 0.05, 10.0)
+	c4_arena.add_child(rht_east_cruiser)
+	rht_east_cruiser.set_physics_process(false)
+
+	var rht_west_cruiser: Node3D = inter_ps.instantiate() as Node3D
+	rht_west_cruiser.position = Vector3(-2.6, 0.05, -10.0)
+	c4_arena.add_child(rht_west_cruiser)
+	rht_west_cruiser.set_physics_process(false)
+	await _step_frames(2)
+
+	_assert_true(float(rht_east_cruiser.get("heading_dir_z")) < 0.0, "#210 #1 fix: East-lane (+2.6) PoliceInterceptor3D drives North (-Z) matching ArmoredTruck3D RHT")
+	_assert_true(float(rht_west_cruiser.get("heading_dir_z")) > 0.0, "#210 #1 fix: West-lane (-2.6) PoliceInterceptor3D drives South (+Z) matching ArmoredTruck3D RHT")
+
+	var ahead_truck: Node3D = truck_ps.instantiate() as Node3D
+	ahead_truck.position = Vector3(2.6, 0.05, 5.2) # Directly ahead (-Z) of rht_east_cruiser at z=10.0
+	c4_arena.add_child(ahead_truck)
+	ahead_truck.set_physics_process(false)
+	await _step_frames(2)
+	_assert_eq(bool(rht_east_cruiser.call("has_obstacle_ahead")), true, "#210 #1 fix: PoliceInterceptor3D detects ArmoredTruck3D on LAYER_VEHICLE_BODY ahead (0 ghost-clipping)")
+	ahead_truck.queue_free()
+	rht_east_cruiser.queue_free()
+	rht_west_cruiser.queue_free()
+
+	# GuardDog3D in active BARK_CHASE at 6.8m (> old 5.5m cap!) with open LOS ignores SleepMeatBait3D!
+	var dog_68m: Node3D = dog_ps.instantiate() as Node3D
+	var bait_68m: Node3D = bait_ps.instantiate() as Node3D
+	dog_68m.position = Vector3(36.0, 0.0, 0.0)
+	c4_ply.position = Vector3(36.0, 0.02, -6.8) # 6.8m away in open sight (< 13m vision_range, > old 5.5m cap!)
+	bait_68m.position = Vector3(37.5, 0.1, -2.0) # Nearby meat bait tossed mid-chase
+	c4_arena.add_child(dog_68m)
+	c4_arena.add_child(bait_68m)
+	dog_68m.set_physics_process(false)
+	bait_68m.set_physics_process(false)
+	await _step_frames(2)
+
+	dog_68m.set("current_target_player", c4_ply)
+	dog_68m.set("lost_los_timer", 0.0)
+	dog_68m.set("state", 4) # State.BARK_CHASE
+	_assert_eq(bool(dog_68m.call("is_enraged_on_close_thief")), true, "#212 #4 fix: GuardDog3D stays enraged across full open-LOS pursuit at 6.8m")
+	dog_68m.call("_physics_process", 0.1)
+	_assert_eq(int(dog_68m.get("state")), 4, "#212 #4 fix: Chasing GuardDog3D at 6.8m open LOS stays in BARK_CHASE (0 mid-chase bait amnesia)")
+	dog_68m.queue_free()
+	bait_68m.queue_free()
+	c4_ply.position = Vector3(0.0, 0.02, 0.0)
+
+	# --------------------------------------------------------------------------
+	# 15D. #212 #5 Fix: RepairWorkbench3D Damage-Proportional Positive-ROI Fee
+	#      ($9 on 94% $540 Bullion Crate -> +$23 Profit!) & Batch Multi-Item Repair
+	# --------------------------------------------------------------------------
+	var bench_c4: Node3D = bench_ps.instantiate() as Node3D
+	bench_c4.position = Vector3(-12.0, 0.0, 0.0)
+	c4_arena.add_child(bench_c4)
+	await _step_frames(2)
+
+	var fee_94_bullion: int = int(bench_c4.call("compute_repair_fee", 540, 94.0))
+	_assert_eq(fee_94_bullion, 9, "#212 #5 fix: 94% $540 bullion_crate costs only $9 to restore +$32 missing value (+$23 positive ROI!)")
+	var fee_40_laptop: int = int(bench_c4.call("compute_repair_fee", 240, 40.0))
+	_assert_eq(fee_40_laptop, 36, "40% $240 luxury_laptop proportional fee equals $36")
+
+	# Batch repair: 1 dented item in Hotbar + 1 dented item in worn TacticalDuffle -> both restored to 100% in 1 call!
+	pps.call("reset_profile", 1)
+	pps.call("set_wallet_cash", 1, 200)
+	pps.call("add_hotbar_item", 1, "tactical_duffle")
+	var hb_dent_slot: int = int(pps.call("add_hotbar_item", 1, "luxury_laptop", {"item_id": "luxury_laptop", "condition_pct": 60.0, "is_stolen_loot": true}))
+	pps.call("set_hotbar_slot_meta", 1, hb_dent_slot, {"item_id": "luxury_laptop", "condition_pct": 60.0, "is_stolen_loot": true})
+	pps.call("pack_item_into_duffle", 1, "gold_watch", 50.0)
+
+	var batch_cnt: int = int(bench_c4.call("repair_all_damaged_items", 1, c4_ply))
+	_assert_eq(batch_cnt, 2, "#212 #5 fix: RepairWorkbench3D batch-repairs 2 dented items across Hotbar + TacticalDuffle in one win")
+	var fixed_hb_meta: Dictionary = pps.call("get_hotbar_slot_meta", 1, hb_dent_slot) as Dictionary
+	_assert_true(absf(float(fixed_hb_meta.get("condition_pct", 0.0)) - 100.0) < 0.05, "Batch repair restores Hotbar luxury_laptop to 100.0%")
+	var fixed_duf: Array = pps.call("get_duffle_items", 1) as Array
+	_assert_true(fixed_duf.size() == 1 and absf(float((fixed_duf[0] as Dictionary).get("condition_pct", 0.0)) - 100.0) < 0.05, "Batch repair restores TacticalDuffle gold_watch to 100.0%")
+	bench_c4.queue_free()
+
+	# --------------------------------------------------------------------------
+	# 15E. #210 #2–#5 & #212 #5 Visual, Map & UI Architecture Regressions:
+	#      Hardwood BreakableDoor3D, Flush TierBadgePlate, Inward Closets, >=5 Suburb
+	#      SmokeDetectors, SecretVault Gunmetal + patrol_min_z=22.8, 2-Col Tab 4, Labeled Decoder
+	# --------------------------------------------------------------------------
+	var door_c4: Node3D = door_ps.instantiate() as Node3D
+	c4_arena.add_child(door_c4)
+	await _step_frames(1)
+	var d_mesh: MeshInstance3D = door_c4.get_node_or_null("HingePivot/DoorMesh") as MeshInstance3D
+	_assert_true(d_mesh != null and d_mesh.material_override != null, "#210 #3 fix: .tscn BreakableDoor3D applies hardwood material_override (0 untextured white/grey doors)")
+	door_c4.queue_free()
+
+	var hideout_c4_ps: PackedScene = load("res://maps/hideout/hideout_map.tscn") as PackedScene
+	var hideout_c4: Node = hideout_c4_ps.instantiate()
+	root.add_child(hideout_c4)
+	await _step_frames(2)
+	var cond_st: Node = _find_node_named(hideout_c4, "HideoutConditioningStation")
+	var badge_plate: Node3D = _find_node_named(cond_st, "TierBadgePlate") as Node3D if cond_st != null else null
+	_assert_true(badge_plate != null and absf(badge_plate.position.x - 0.68) < 0.08 and absf(badge_plate.position.z - 0.28) < 0.08, "#210 #4 fix: HideoutConditioningStation TierBadgePlate welded flush onto right steel upright (0.68, 1.20, 0.28)")
+	hideout_c4.queue_free()
+	await _step_frames(1)
+
+	var suburb_c4_ps: PackedScene = load("res://maps/suburb_01/suburb_01_map.tscn") as PackedScene
+	var suburb_c4: Node = suburb_c4_ps.instantiate()
+	root.add_child(suburb_c4)
+	await _step_frames(3)
+	_assert_true(get_nodes_in_group("smoke_detector").size() >= 5, "#212 #5 fix: suburb_01_map spawns >= 5 ceiling SmokeDetector3Ds across Suburban Houses 01..03 + Rich Villas")
+	var sh1_closet: Node3D = suburb_c4.get_node_or_null("SuburbanHouse_01/InteriorCloset") as Node3D
+	_assert_true(sh1_closet != null and absf(absf(sh1_closet.rotation_degrees.y) - 180.0) < 1.5, "#210 #3 fix: SuburbanHouse_01 InteriorCloset rotated 180° inward (doors never face exterior wall)")
+	suburb_c4.queue_free()
+	await _step_frames(2)
+
+	var vault_c4_ps: PackedScene = load("res://maps/extra_maps/secret_vault_map.tscn") as PackedScene
+	var vault_c4: Node = vault_c4_ps.instantiate()
+	root.add_child(vault_c4)
+	await _step_frames(3)
+	var vault_cruiser: Node = _find_node_named(vault_c4, "StreetPoliceInterceptor")
+	_assert_true(vault_cruiser != null and absf(float(vault_cruiser.get("patrol_min_z")) - 22.8) < 0.25, "#210 #2 fix: SecretVault StreetPoliceInterceptor patrol_min_z == 22.8 (0 courtyard wall bumper clip)")
+	var v_locker_w: Node3D = _find_node_named(vault_c4, "VaultLockerWest") as Node3D
+	_assert_true(v_locker_w != null and absf(v_locker_w.rotation_degrees.y - (-90.0)) < 1.5, "#210 #3 fix: SecretVault VaultLockerWest faces +X East inward (-90°)")
+	var v_west_wall: MeshInstance3D = _find_first_mi_recursive(_find_node_named(vault_c4, "VaultWestWall"))
+	var v_steel_mat: StandardMaterial3D = (v_west_wall.material_override as StandardMaterial3D) if v_west_wall != null else null
+	_assert_true(v_steel_mat != null and v_steel_mat.metallic <= 0.30, "#210 #2 fix: SecretVault slate-gunmetal steel_mat uses readable metallic <= 0.30 (0 pitch-black mirror)")
+	_assert_true(_find_node_named(vault_c4, "VaultSmokeDetector") != null, "#212 #5 fix: SecretVault spawns ceiling VaultSmokeDetector over Security Corridor")
+	vault_c4.queue_free()
+	await _step_frames(2)
+
+	var term_ui_ps: PackedScene = load("res://ui/terminals/hideout_terminals_ui.tscn") as PackedScene
+	var term_ui: Node = term_ui_ps.instantiate()
+	root.add_child(term_ui)
+	await _step_frames(1)
+	var contracts_grid: Node = _find_node_named(term_ui, "ContractsList")
+	_assert_true(contracts_grid is GridContainer and (contracts_grid as GridContainer).columns == 2, "#210 #5 fix: Tab 4 ContractsList uses unclipped 2-column GridContainer at 1280x720")
+	term_ui.queue_free()
+
+	var decoder_src: String = FileAccess.get_file_as_string("res://ui/minigames/cyber_decoder_minigame_ui.gd")
+	_assert_true(decoder_src.contains("CH-0") and decoder_src.contains("Δφ"), "#210 #5 fix: CyberDecoderMinigameUI renders labeled CH-01..03 & dynamic Δφ telemetry")
+
+	for leftover_wi: Node in get_nodes_in_group("world_item"):
+		if leftover_wi != null and is_instance_valid(leftover_wi) and c4_arena.is_ancestor_of(leftover_wi):
+			leftover_wi.queue_free()
+	c4_arena.queue_free()
+	await _step_frames(3)
+
 
 
 

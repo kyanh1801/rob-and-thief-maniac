@@ -22,6 +22,8 @@ signal player_damaged_directional(final_dmg: float, current_hp: float, max_hp: f
 signal low_hp_heartbeat_pulsed(current_hp: float, max_hp: float)
 signal light_item_carried(item: Node3D)
 signal light_item_pocketed(item_id: String, slot_idx: int)
+signal duffle_item_packed(item_id: String, count_now: int)
+signal duffle_item_unpacked(item_id: String, count_now: int)
 signal hiding_state_changed(is_hidden: bool, spot_pos: Vector3, spot_label: String)
 signal sleep_gas_collapsed(peer_id: int)
 signal sleep_gas_recovered(peer_id: int)
@@ -69,6 +71,7 @@ const DAMAGE_PUNCH_DURATION: float = 0.22
 const LOW_HP_THRESHOLD: float = 35.0
 const LOW_HP_HEARTBEAT_INTERVAL: float = 0.95
 const SLEEP_GAS_COLLAPSE_DURATION: float = 4.5
+const MAX_DUFFLE_CAPACITY: int = 4
 
 @export var peer_id: int = 1
 @export var max_hp: float = 100.0
@@ -522,6 +525,10 @@ func set_crouch_state(enable_crouch: bool) -> bool:
 	if head_pivot != null:
 		head_pivot.position.y = 0.88 if is_crouching else 1.52
 	return true
+
+
+func set_crouch(enable_crouch: bool) -> bool:
+	return set_crouch_state(enable_crouch)
 
 
 func get_capsule_height() -> float:
@@ -1129,6 +1136,15 @@ func is_visibly_suspicious() -> bool:
 
 func get_equipped_item_id() -> String:
 	var pps: Node = ModelLoaderHelper.get_autoload(self, "PlayerProfileStore")
+	var prefer_local_slot: bool = (
+		ModelLoaderHelper.is_online_multiplayer(self)
+		and not ModelLoaderHelper.is_host_authority(self)
+		and is_local_player_authority()
+	)
+	if prefer_local_slot and pps != null and pps.has_method("get_hotbar_items"):
+		var raw_hb: Variant = pps.call("get_hotbar_items", peer_id)
+		if raw_hb is Array and selected_slot >= 0 and selected_slot < (raw_hb as Array).size():
+			return str((raw_hb as Array)[selected_slot])
 	if pps != null and pps.has_method("get_selected_hotbar_item_id"):
 		return str(pps.call("get_selected_hotbar_item_id", peer_id))
 	if selected_slot >= 0 and selected_slot < hotbar_items.size():
@@ -1429,6 +1445,18 @@ func try_start_light_carry(target: Node3D) -> bool:
 
 	wi.set_carried_state(true, peer_id)
 	_set_carried_light_refs(wi)
+	var pps_carry: Node = ModelLoaderHelper.get_autoload(self, "PlayerProfileStore")
+	if pps_carry != null and pps_carry.has_method("set_carried_item_meta"):
+		pps_carry.call(
+			"set_carried_item_meta",
+			peer_id,
+			wi.item_id,
+			wi.is_decoded_boosted,
+			wi.condition_pct,
+			maxi(wi.card_hidden_balance, 0),
+			wi.brought_before_heist,
+			wi.prior_night_extracted
+		)
 	_carry_sway_offset = Vector3.ZERO
 	_carry_sway_vel = Vector3(0.0, -0.28, 0.12)
 	_light_pickup_lerp_t = 1.0
@@ -1529,6 +1557,9 @@ func drop_carried_light_item(throw_forward: bool = true) -> Node3D:
 
 	var dropped: Node3D = carried_light_item
 	_set_carried_light_refs(null)
+	var pps_clr: Node = ModelLoaderHelper.get_autoload(self, "PlayerProfileStore")
+	if pps_clr != null and pps_clr.has_method("set_carried_item_meta"):
+		pps_clr.call("set_carried_item_meta", peer_id, "")
 
 	var aim_origin: Vector3 = _get_aim_origin()
 	var aim_dir: Vector3 = _get_aim_direction().normalized()
@@ -1614,6 +1645,9 @@ func on_carried_light_pocketed_locally(
 
 	if carried_light_item == item_node or state == State.CARRYING_LIGHT:
 		_set_carried_light_refs(null)
+		var pps_pclr: Node = ModelLoaderHelper.get_autoload(self, "PlayerProfileStore")
+		if pps_pclr != null and pps_pclr.has_method("set_carried_item_meta"):
+			pps_pclr.call("set_carried_item_meta", peer_id, "")
 		_set_state_internal(State.NORMAL)
 
 	if select_slot_after >= 0:
@@ -1636,9 +1670,12 @@ func add_world_item_to_hotbar_slot(item: WorldItem3D) -> int:
 		return -1
 	var pps: Node = ModelLoaderHelper.get_autoload(self, "PlayerProfileStore")
 	if pps != null and pps.has_method("add_hotbar_item"):
-		var slot_idx: int = int(pps.call("add_hotbar_item", peer_id, item.item_id))
+		var slot_dict: Dictionary = item.to_slot_dict()
+		var slot_idx: int = int(pps.call("add_hotbar_item", peer_id, item.item_id, slot_dict))
 		if slot_idx >= 0:
-			_slot_item_metadata[slot_idx] = item.to_slot_dict()
+			_slot_item_metadata[slot_idx] = slot_dict
+			if pps.has_method("set_hotbar_slot_meta"):
+				pps.call("set_hotbar_slot_meta", peer_id, slot_idx, slot_dict)
 			refresh_from_profile()
 			return slot_idx
 		notify_message("Túi Hotbar đã đầy! Hãy nâng Skill Túi Đồ hoặc cất bớt đồ lên Xe Tải.")
@@ -1656,6 +1693,165 @@ func add_ammo_reserve(ammo_type: String, amount: int) -> void:
 		pps.call("add_ammo", peer_id, ammo_type, amount)
 
 
+func has_tactical_duffle() -> bool:
+	var pps: Node = ModelLoaderHelper.get_autoload(self, "PlayerProfileStore")
+	if pps != null and pps.has_method("has_hotbar_item"):
+		if bool(pps.call("has_hotbar_item", peer_id, "tactical_duffle")):
+			return true
+		if bool(pps.call("has_hotbar_item", peer_id, "duffle_bag")):
+			return true
+	return hotbar_items.has("tactical_duffle") or hotbar_items.has("duffle_bag")
+
+
+func has_duffle_bag() -> bool:
+	return has_tactical_duffle()
+
+
+func get_duffle_items() -> Array[Dictionary]:
+	return ModelLoaderHelper.get_duffle_items(self, peer_id)
+
+
+func get_duffle_count() -> int:
+	return get_duffle_items().size()
+
+
+func get_duffle_total_value() -> int:
+	return ModelLoaderHelper.get_duffle_total_value(self, peer_id)
+
+
+func pack_carried_into_duffle() -> bool:
+	if state != State.CARRYING_LIGHT or carried_light_item == null or not is_instance_valid(carried_light_item):
+		return false
+	if not (carried_light_item is WorldItem3D):
+		return false
+	if not has_tactical_duffle():
+		notify_message("Cần mua Túi Duffle Chiến Thuật (4 Ngăn) trong Shop để nhét nhiều đồ nhẹ!")
+		return false
+
+	var wi: WorldItem3D = carried_light_item as WorldItem3D
+	if not wi.is_stolen_loot or wi.is_heavy_two_handed:
+		return false
+	if get_duffle_count() >= MAX_DUFFLE_CAPACITY:
+		notify_message("Túi Duffle đã đầy (4/4 ngăn)! Nhấn [G] ném túi hoặc xả đồ ra Xe Tải / Khu Bán Đồ.")
+		return false
+
+	var snap: Dictionary = wi.to_slot_dict()
+	if not ModelLoaderHelper.pack_item_into_duffle(self, peer_id, snap, MAX_DUFFLE_CAPACITY):
+		notify_message("Túi Duffle đã đầy (4/4 ngăn)!")
+		return false
+
+	var item_id_str: String = wi.item_id
+	var item_lbl: String = wi.display_name_vi if not wi.display_name_vi.is_empty() else item_id_str
+	if not wi.special_clue_id.is_empty():
+		ModelLoaderHelper.register_special_clue(self, wi.special_clue_id)
+
+	_set_carried_light_refs(null)
+	var pps_dclr: Node = ModelLoaderHelper.get_autoload(self, "PlayerProfileStore")
+	if pps_dclr != null and pps_dclr.has_method("set_carried_item_meta"):
+		pps_dclr.call("set_carried_item_meta", peer_id, "")
+	_set_state_internal(State.NORMAL)
+	wi.consume_and_despawn_authoritative(peer_id, false)
+
+	var cnt_now: int = get_duffle_count()
+	ModelLoaderHelper.play_sfx_3d(self, "duffle_zip", global_position, -1.0, 0.05, true)
+	if is_local_player_authority():
+		play_viewmodel_pocket_anim()
+	notify_message("Đã kéo khóa nhét %s vào Túi Duffle (%d/%d ngăn)!" % [item_lbl, cnt_now, MAX_DUFFLE_CAPACITY])
+	duffle_item_packed.emit(item_id_str, cnt_now)
+	return true
+
+
+func try_pack_carried_into_duffle() -> bool:
+	return pack_carried_into_duffle()
+
+
+func unpack_one_from_duffle() -> WorldItem3D:
+	if state != State.NORMAL or is_sleep_gassed:
+		return null
+	if get_duffle_count() <= 0:
+		notify_message("Túi Duffle đang trống (0/4 ngăn)!")
+		return null
+
+	var popped: Dictionary = ModelLoaderHelper.unpack_one_from_duffle(self, peer_id)
+	if popped.is_empty():
+		return null
+
+	var fwd: Vector3 = _get_aim_direction().normalized()
+	if fwd.length_squared() < 0.001:
+		fwd = -global_transform.basis.z if is_inside_tree() else Vector3.FORWARD
+	var spawn_pos: Vector3 = _get_aim_origin() + fwd * 0.78
+	# Gentle < 2.5 m/s toss so fragile electronics unpacked from Duffle suffer 0% impact denting!
+	var gentle_impulse: Vector3 = fwd * 1.6 + Vector3(0.0, 0.85, 0.0)
+
+	_drop_seq_counter += 1
+	var drop_name: String = "DuffleUnpacked_%d_%d" % [peer_id, _drop_seq_counter]
+	var spawned_wi: WorldItem3D = null
+
+	if ModelLoaderHelper.is_online_multiplayer(self):
+		if ModelLoaderHelper.is_host_authority(self):
+			_rpc_spawn_dropped_world_item.rpc(drop_name, popped, spawn_pos, gentle_impulse, peer_id)
+			var sc: Node = get_tree().current_scene if (is_inside_tree() and get_tree() != null and get_tree().current_scene != null) else get_parent()
+			if sc != null:
+				spawned_wi = sc.get_node_or_null(drop_name) as WorldItem3D
+		else:
+			_rpc_request_spawn_dropped_item.rpc_id(1, drop_name, popped, spawn_pos, gentle_impulse, peer_id, -1)
+	else:
+		spawned_wi = _spawn_dropped_item_local_return(drop_name, popped, spawn_pos, gentle_impulse, peer_id)
+
+	var rem_cnt: int = get_duffle_count()
+	var item_id_str: String = str(popped.get("item_id", ""))
+	var lbl: String = str(popped.get("display_name_vi", item_id_str))
+	ModelLoaderHelper.play_sfx_3d(self, "duffle_zip", global_position, -1.0, 0.05, true)
+	notify_message("Đã lấy %s ra khỏi Túi Duffle (%d/%d còn lại)!" % [lbl, rem_cnt, MAX_DUFFLE_CAPACITY])
+	duffle_item_unpacked.emit(item_id_str, rem_cnt)
+	return spawned_wi
+
+
+func unpack_duffle_item() -> WorldItem3D:
+	return unpack_one_from_duffle()
+
+
+func dump_duffle_items(target_zone: Node = null) -> Array[WorldItem3D]:
+	var out: Array[WorldItem3D] = []
+	var entries: Array[Dictionary] = ModelLoaderHelper.clear_duffle_items(self, peer_id)
+	if entries.is_empty():
+		return out
+	if target_zone != null and is_instance_valid(target_zone):
+		if target_zone.has_method("spawn_cargo_from_manifest"):
+			var van_spawned: Variant = target_zone.call("spawn_cargo_from_manifest", entries)
+			if van_spawned is Array:
+				for n: Variant in (van_spawned as Array):
+					if n is WorldItem3D:
+						out.append(n as WorldItem3D)
+			ModelLoaderHelper.play_sfx_3d(self, "duffle_zip", global_position, -0.5, 0.05, true)
+			notify_message("Đã xả toàn bộ %d món từ Túi Duffle vào Xe Tải Đội!" % out.size())
+			return out
+		if target_zone.has_method("spawn_items_into_pit"):
+			var pit_spawned: Variant = target_zone.call("spawn_items_into_pit", entries, peer_id)
+			if pit_spawned is Array:
+				for n2: Variant in (pit_spawned as Array):
+					if n2 is WorldItem3D:
+						out.append(n2 as WorldItem3D)
+			ModelLoaderHelper.play_sfx_3d(self, "duffle_zip", global_position, -0.5, 0.05, true)
+			notify_message("Đã xả toàn bộ %d món từ Túi Duffle vào Ô Bán Đồ!" % out.size())
+			return out
+
+	var base_pt: Vector3 = _get_aim_origin() + _get_aim_direction().normalized() * 0.85
+	for idx: int in range(entries.size()):
+		_drop_seq_counter += 1
+		var nm: String = "DuffleDump_%d_%d" % [peer_id, _drop_seq_counter]
+		var pt: Vector3 = base_pt + Vector3(float(idx - 1) * 0.22, 0.12 * float(idx), 0.0)
+		var wi: WorldItem3D = _spawn_dropped_item_local_return(nm, entries[idx], pt, Vector3.ZERO, peer_id)
+		if wi != null:
+			out.append(wi)
+	ModelLoaderHelper.play_sfx_3d(self, "duffle_zip", global_position, -0.5, 0.05, true)
+	return out
+
+
+func dump_duffle_bag(target_zone: Node = null) -> Array[WorldItem3D]:
+	return dump_duffle_items(target_zone)
+
+
 func drop_or_throw_active(throw_forward: bool = true) -> bool:
 	if state == State.CARRYING_HEAVY:
 		return drop_carried_object(throw_forward) != null
@@ -1665,11 +1861,33 @@ func drop_or_throw_active(throw_forward: bool = true) -> bool:
 		return false
 
 	var pps: Node = ModelLoaderHelper.get_autoload(self, "PlayerProfileStore")
-	if pps == null or not pps.has_method("get_selected_hotbar_slot") or not pps.has_method("remove_hotbar_item_at"):
+	if pps == null or not pps.has_method("remove_hotbar_item_at"):
 		return false
 
-	var slot_idx: int = int(pps.call("get_selected_hotbar_slot", peer_id))
+	# Wave C2: Read local selected_slot cleanly on controlling ENet Clients so same-tick slot switch + [G] never drops stale slot!
+	var is_remote_client_local: bool = (
+		ModelLoaderHelper.is_online_multiplayer(self)
+		and not ModelLoaderHelper.is_host_authority(self)
+		and is_local_player_authority()
+	)
+	var slot_idx: int = selected_slot
+	if not is_remote_client_local and pps.has_method("get_selected_hotbar_slot"):
+		slot_idx = int(pps.call("get_selected_hotbar_slot", peer_id))
+
+	var pre_slot_id: String = ""
+	var pre_pps_slot_meta: Dictionary = {}
+	if pps.has_method("get_hotbar_items"):
+		var hb_arr: Variant = pps.call("get_hotbar_items", peer_id)
+		if hb_arr is Array and slot_idx >= 0 and slot_idx < (hb_arr as Array).size():
+			pre_slot_id = str((hb_arr as Array)[slot_idx])
+	if pps.has_method("get_hotbar_slot_meta"):
+		var raw_sm: Variant = pps.call("get_hotbar_slot_meta", peer_id, slot_idx)
+		if raw_sm is Dictionary:
+			pre_pps_slot_meta = (raw_sm as Dictionary).duplicate(true)
+
 	var removed_id: String = str(pps.call("remove_hotbar_item_at", peer_id, slot_idx))
+	if removed_id.is_empty() and is_remote_client_local and not pre_slot_id.is_empty():
+		removed_id = pre_slot_id
 	if removed_id.is_empty():
 		return false
 
@@ -1678,7 +1896,31 @@ func drop_or_throw_active(throw_forward: bool = true) -> bool:
 		saved_meta = (_slot_item_metadata[slot_idx] as Dictionary).duplicate(true)
 		_slot_item_metadata.erase(slot_idx)
 	if saved_meta.is_empty() or str(saved_meta.get("item_id", "")) != removed_id:
-		saved_meta = {"item_id": removed_id, "brought_before_heist": false}
+		var is_shop_gear: bool = not ModelLoaderHelper.is_light_carryable_loot(self, removed_id)
+		saved_meta = {
+			"item_id": removed_id,
+			"brought_before_heist": is_shop_gear,
+			"is_stolen_loot": not is_shop_gear,
+		}
+	if not pre_pps_slot_meta.is_empty():
+		if bool(pre_pps_slot_meta.get("is_decoded_boosted", false)):
+			saved_meta["is_decoded_boosted"] = true
+		if pre_pps_slot_meta.has("condition_pct"):
+			saved_meta["condition_pct"] = float(pre_pps_slot_meta["condition_pct"])
+		if bool(pre_pps_slot_meta.get("brought_before_heist", false)):
+			saved_meta["brought_before_heist"] = true
+		if bool(pre_pps_slot_meta.get("prior_night_extracted", false)):
+			saved_meta["prior_night_extracted"] = true
+			saved_meta["brought_before_heist"] = true
+		if pre_pps_slot_meta.has("hidden_balance") and int(pre_pps_slot_meta["hidden_balance"]) > 0:
+			saved_meta["card_hidden_balance"] = int(pre_pps_slot_meta["hidden_balance"])
+
+	if ModelLoaderHelper.is_duffle_bag_item(removed_id):
+		var packed_payload: Array[Dictionary] = ModelLoaderHelper.clear_duffle_items(self, peer_id)
+		saved_meta["is_stolen_loot"] = false
+		saved_meta["brought_before_heist"] = true
+		saved_meta["carried_duffle_payload"] = packed_payload
+		ModelLoaderHelper.play_sfx_3d(self, "duffle_zip", global_position, -0.5, 0.05, false)
 
 	var fwd: Vector3 = _get_aim_direction()
 	var spawn_pos: Vector3 = _get_aim_origin() + fwd * 0.85
@@ -1691,7 +1933,7 @@ func drop_or_throw_active(throw_forward: bool = true) -> bool:
 		if ModelLoaderHelper.is_host_authority(self):
 			_rpc_spawn_dropped_world_item.rpc(drop_node_name, saved_meta, spawn_pos, impulse, peer_id)
 		else:
-			_rpc_request_spawn_dropped_item.rpc_id(1, drop_node_name, saved_meta, spawn_pos, impulse, peer_id)
+			_rpc_request_spawn_dropped_item.rpc_id(1, drop_node_name, saved_meta, spawn_pos, impulse, peer_id, slot_idx)
 	else:
 		_spawn_dropped_item_local(drop_node_name, saved_meta, spawn_pos, impulse, peer_id)
 
@@ -1705,9 +1947,28 @@ func _rpc_request_spawn_dropped_item(
 	slot_meta: Dictionary,
 	spawn_pos: Vector3,
 	impulse: Vector3,
-	by_peer_id: int
+	by_peer_id: int,
+	explicit_slot_idx: int = -1
 ) -> void:
 	if ModelLoaderHelper.is_host_authority(self):
+		var pps: Node = ModelLoaderHelper.get_autoload(self, "PlayerProfileStore")
+		var dropped_id: String = str(slot_meta.get("item_id", ""))
+		if explicit_slot_idx >= 0 and pps != null and pps.has_method("get_hotbar_items") and pps.has_method("remove_hotbar_item_at"):
+			var hb: Variant = pps.call("get_hotbar_items", by_peer_id)
+			if hb is Array and explicit_slot_idx < (hb as Array).size() and str((hb as Array)[explicit_slot_idx]) == dropped_id:
+				if pps.has_method("get_hotbar_slot_meta"):
+					var host_sm: Dictionary = pps.call("get_hotbar_slot_meta", by_peer_id, explicit_slot_idx) as Dictionary
+					if bool(host_sm.get("brought_before_heist", false)):
+						slot_meta["brought_before_heist"] = true
+					if bool(host_sm.get("prior_night_extracted", false)):
+						slot_meta["prior_night_extracted"] = true
+						slot_meta["brought_before_heist"] = true
+				pps.call("remove_hotbar_item_at", by_peer_id, explicit_slot_idx)
+		if ModelLoaderHelper.is_duffle_bag_item(dropped_id):
+			var host_duffle: Array[Dictionary] = ModelLoaderHelper.clear_duffle_items(self, by_peer_id)
+			if not slot_meta.has("carried_duffle_payload") or (slot_meta["carried_duffle_payload"] is Array and (slot_meta["carried_duffle_payload"] as Array).is_empty()):
+				if not host_duffle.is_empty():
+					slot_meta["carried_duffle_payload"] = host_duffle
 		_rpc_spawn_dropped_world_item.rpc(drop_node_name, slot_meta, spawn_pos, impulse, by_peer_id)
 
 
@@ -1729,16 +1990,27 @@ func _spawn_dropped_item_local(
 	impulse: Vector3,
 	by_peer_id: int
 ) -> void:
+	_spawn_dropped_item_local_return(drop_node_name, slot_meta, spawn_pos, impulse, by_peer_id)
+
+
+func _spawn_dropped_item_local_return(
+	drop_node_name: String,
+	slot_meta: Dictionary,
+	spawn_pos: Vector3,
+	impulse: Vector3,
+	by_peer_id: int
+) -> WorldItem3D:
 	var item_ps: PackedScene = load("res://entities/items/world_item_3d.tscn") as PackedScene
 	var target_parent: Node = get_tree().current_scene if (is_inside_tree() and get_tree() != null and get_tree().current_scene != null) else get_parent()
 	if item_ps == null or target_parent == null:
-		return
+		return null
 	var wi: WorldItem3D = item_ps.instantiate() as WorldItem3D
 	wi.name = drop_node_name
 	target_parent.add_child(wi)
 	wi.global_position = spawn_pos
 	wi.configure_from_slot_dict(slot_meta)
 	wi.arm_throw_or_drop(by_peer_id, impulse)
+	return wi
 
 
 func try_throw_decoy_lure() -> Node3D:
@@ -1819,6 +2091,204 @@ func _spawn_decoy_lure_local(
 		lure.position = spawn_pos
 	lure.arm_and_toss(by_peer_id, impulse)
 	return lure
+
+
+func try_throw_sleep_meat() -> Node3D:
+	if state != State.NORMAL or is_sleep_gassed:
+		return null
+	var pps: Node = ModelLoaderHelper.get_autoload(self, "PlayerProfileStore")
+	if pps == null or not pps.has_method("has_hotbar_item") or not bool(pps.call("has_hotbar_item", peer_id, "sleep_meat")):
+		return null
+	if not bool(pps.call("remove_hotbar_item", peer_id, "sleep_meat")):
+		return null
+
+	var aim_origin: Vector3 = _get_aim_origin()
+	var aim_dir: Vector3 = _get_aim_direction().normalized()
+	if aim_dir.length_squared() < 0.001:
+		aim_dir = -global_transform.basis.z if is_inside_tree() else Vector3.FORWARD
+	var spawn_pos: Vector3 = aim_origin + aim_dir * 0.72
+	var impulse: Vector3 = aim_dir * 7.2 + Vector3(0.0, 2.0, 0.0)
+
+	_drop_seq_counter += 1
+	var bait_name: String = "SleepMeatBait_%d_%d" % [peer_id, _drop_seq_counter]
+	var spawned_bait: Node3D = null
+
+	if ModelLoaderHelper.is_online_multiplayer(self):
+		if ModelLoaderHelper.is_host_authority(self):
+			_rpc_spawn_sleep_meat.rpc(bait_name, spawn_pos, impulse, peer_id)
+			var scene_p: Node = get_tree().current_scene if (is_inside_tree() and get_tree() != null and get_tree().current_scene != null) else get_parent()
+			if scene_p != null:
+				spawned_bait = scene_p.get_node_or_null(bait_name) as Node3D
+		else:
+			_rpc_request_spawn_sleep_meat.rpc_id(1, bait_name, spawn_pos, impulse, peer_id)
+	else:
+		spawned_bait = _spawn_sleep_meat_local(bait_name, spawn_pos, impulse, peer_id)
+
+	ModelLoaderHelper.play_sfx_3d(self, "melee_swing", aim_origin, -2.5, 0.06, false)
+	play_viewmodel_attack_anim("sleep_meat", false)
+	refresh_from_profile()
+	notify_message("Đã ném Bả Thịt Gây Mê Chó! (Thu hút chó nghiệp vụ trong 11m)")
+	return spawned_bait
+
+
+func throw_sleep_meat() -> Node3D:
+	return try_throw_sleep_meat()
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _rpc_request_spawn_sleep_meat(
+	bait_name: String,
+	spawn_pos: Vector3,
+	impulse: Vector3,
+	by_peer_id: int
+) -> void:
+	if ModelLoaderHelper.is_host_authority(self):
+		_rpc_spawn_sleep_meat.rpc(bait_name, spawn_pos, impulse, by_peer_id)
+
+
+@rpc("any_peer", "call_local", "reliable")
+func _rpc_spawn_sleep_meat(
+	bait_name: String,
+	spawn_pos: Vector3,
+	impulse: Vector3,
+	by_peer_id: int
+) -> void:
+	_spawn_sleep_meat_local(bait_name, spawn_pos, impulse, by_peer_id)
+
+
+func _spawn_sleep_meat_local(
+	bait_name: String,
+	spawn_pos: Vector3,
+	impulse: Vector3,
+	by_peer_id: int
+) -> Node3D:
+	var bait_ps: PackedScene = load("res://entities/interactables/sleep_meat_bait_3d.tscn") as PackedScene
+	var target_parent: Node = get_tree().current_scene if (is_inside_tree() and get_tree() != null and get_tree().current_scene != null) else get_parent()
+	if bait_ps == null or target_parent == null:
+		return null
+	var bait: SleepMeatBait3D = bait_ps.instantiate() as SleepMeatBait3D
+	bait.name = bait_name
+	target_parent.add_child(bait)
+	if bait.is_inside_tree():
+		bait.global_position = spawn_pos
+	else:
+		bait.position = spawn_pos
+	bait.arm_and_toss(by_peer_id, impulse)
+	return bait
+
+
+func try_deploy_spike_strip() -> Node3D:
+	if state != State.NORMAL or is_hidden_in_spot or is_sleep_gassed:
+		return null
+	var pps: Node = ModelLoaderHelper.get_autoload(self, "PlayerProfileStore")
+	if pps == null or not pps.has_method("has_hotbar_item") or not bool(pps.call("has_hotbar_item", peer_id, "spike_strip")):
+		return null
+
+	var b_ref: Basis = global_transform.basis if is_inside_tree() else transform.basis
+	var flat_fwd := Vector3(-b_ref.z.x, 0.0, -b_ref.z.z)
+	if flat_fwd.length_squared() < 0.001:
+		flat_fwd = Vector3.FORWARD
+	flat_fwd = flat_fwd.normalized()
+
+	var base_pos: Vector3 = global_position if is_inside_tree() else position
+	var deploy_pos: Vector3 = base_pos + flat_fwd * 1.45
+	deploy_pos.y = base_pos.y
+	if is_inside_tree() and get_world_3d() != null:
+		var ground_q := PhysicsRayQueryParameters3D.create(
+			deploy_pos + Vector3(0.0, 1.25, 0.0),
+			deploy_pos - Vector3(0.0, 2.2, 0.0),
+			LAYER_WORLD_WALL
+		)
+		ground_q.exclude = [get_rid()]
+		var g_hit: Dictionary = get_world_3d().direct_space_state.intersect_ray(ground_q)
+		if not g_hit.is_empty() and g_hit.has("position"):
+			deploy_pos.y = (g_hit["position"] as Vector3).y
+
+	var deploy_yaw: float = global_rotation.y if is_inside_tree() else rotation.y
+	return deploy_spike_strip_at(deploy_pos, deploy_yaw)
+
+
+func deploy_spike_strip() -> Node3D:
+	return try_deploy_spike_strip()
+
+
+func deploy_spike_strip_at(world_pos: Vector3, yaw_rad: float = NAN) -> Node3D:
+	if state != State.NORMAL or is_hidden_in_spot or is_sleep_gassed:
+		return null
+	var pps: Node = ModelLoaderHelper.get_autoload(self, "PlayerProfileStore")
+	if pps == null or not pps.has_method("has_hotbar_item") or not bool(pps.call("has_hotbar_item", peer_id, "spike_strip")):
+		return null
+	if not bool(pps.call("remove_hotbar_item", peer_id, "spike_strip")):
+		return null
+
+	var eff_yaw: float = yaw_rad if not is_nan(yaw_rad) else (global_rotation.y if is_inside_tree() else rotation.y)
+	_drop_seq_counter += 1
+	var strip_name: String = "SpikeStrip_%d_%d" % [peer_id, _drop_seq_counter]
+	var spawned_strip: Node3D = null
+
+	if ModelLoaderHelper.is_online_multiplayer(self):
+		if ModelLoaderHelper.is_host_authority(self):
+			_rpc_spawn_spike_strip.rpc(strip_name, world_pos, eff_yaw, peer_id)
+			var scene_p: Node = get_tree().current_scene if (is_inside_tree() and get_tree() != null and get_tree().current_scene != null) else get_parent()
+			if scene_p != null:
+				spawned_strip = scene_p.get_node_or_null(strip_name) as Node3D
+		else:
+			_rpc_request_spawn_spike_strip.rpc_id(1, strip_name, world_pos, eff_yaw, peer_id)
+	else:
+		spawned_strip = _spawn_spike_strip_local(strip_name, world_pos, eff_yaw, peer_id)
+
+	ModelLoaderHelper.play_sfx_3d(self, "light_switch_click", world_pos, -1.0, 0.05, false)
+	play_viewmodel_attack_anim("spike_strip", false)
+	refresh_from_profile()
+	notify_message("Đã rải Bàn Đinh Chặn Xe trên mặt đường! (Chờ Xe Bọc Thép cán qua hoặc [E] thu hồi)")
+	return spawned_strip
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _rpc_request_spawn_spike_strip(
+	strip_name: String,
+	spawn_pos: Vector3,
+	yaw_rad: float,
+	by_peer_id: int
+) -> void:
+	if ModelLoaderHelper.is_host_authority(self):
+		_rpc_spawn_spike_strip.rpc(strip_name, spawn_pos, yaw_rad, by_peer_id)
+
+
+@rpc("any_peer", "call_local", "reliable")
+func _rpc_spawn_spike_strip(
+	strip_name: String,
+	spawn_pos: Vector3,
+	yaw_rad: float,
+	by_peer_id: int
+) -> void:
+	_spawn_spike_strip_local(strip_name, spawn_pos, yaw_rad, by_peer_id)
+
+
+func _spawn_spike_strip_local(
+	strip_name: String,
+	spawn_pos: Vector3,
+	yaw_rad: float,
+	by_peer_id: int
+) -> Node3D:
+	var strip_ps: PackedScene = load("res://entities/interactables/spike_strip_3d.tscn") as PackedScene
+	var target_parent: Node = get_tree().current_scene if (is_inside_tree() and get_tree() != null and get_tree().current_scene != null) else get_parent()
+	if strip_ps == null or target_parent == null:
+		return null
+	var strip: Node3D = strip_ps.instantiate() as Node3D
+	if strip == null:
+		return null
+	strip.name = strip_name
+	if "deployed_by_peer_id" in strip:
+		strip.set("deployed_by_peer_id", by_peer_id)
+	target_parent.add_child(strip)
+	if strip.is_inside_tree():
+		strip.global_position = spawn_pos
+		strip.global_rotation = Vector3(0.0, yaw_rad, 0.0)
+	else:
+		strip.position = spawn_pos
+		strip.rotation = Vector3(0.0, yaw_rad, 0.0)
+	return strip
 
 
 ## Damage, Armor Reduction (15%/30%/45%), Downed Crawling, Medkit Revive, & Jail
@@ -2257,14 +2727,34 @@ func try_interact() -> bool:
 
 
 func try_use_utility() -> bool:
-	if state != State.NORMAL or is_sleep_gassed:
+	if state not in [State.NORMAL, State.CARRYING_LIGHT] or is_sleep_gassed:
 		return false
 	var target: Node = _get_raycast_interact_target()
 	if target != null and target.has_method("use_utility"):
 		return bool(target.call("use_utility", self))
-	if get_equipped_item_id() == "decoy_lure":
-		return try_throw_decoy_lure() != null
-	if target == null and state in [State.NORMAL, State.CARRYING_LIGHT] and is_inside_tree() and get_tree() != null:
+	# If _get_raycast_interact_target pierced an open SearchableContainer3D to target a WorldItem3D inside,
+	# allow [F] (use_utility) to still close the enclosing open container cleanly!
+	var raw_col: Node = _get_raw_raycast_collider_node()
+	if raw_col != null and raw_col != target and raw_col.has_method("use_utility"):
+		return bool(raw_col.call("use_utility", self))
+	if target is WorldItem3D and target.get_parent() != null and target.get_parent().get_parent() != null:
+		var parent_cont: Node = target.get_parent().get_parent()
+		if not (target as WorldItem3D).detached_from_container and parent_cont.has_method("use_utility"):
+			return bool(parent_cont.call("use_utility", self))
+	# Wave C2: [F] while holding light stolen loot packs into 4-slot TacticalDuffle!
+	if state == State.CARRYING_LIGHT and has_tactical_duffle():
+		return pack_carried_into_duffle()
+	if state == State.NORMAL:
+		var eq_id: String = get_equipped_item_id()
+		if ModelLoaderHelper.is_duffle_bag_item(eq_id):
+			return unpack_one_from_duffle() != null
+		if eq_id == "sleep_meat":
+			return try_throw_sleep_meat() != null
+		if eq_id == "decoy_lure" and not is_hidden_in_spot:
+			return try_throw_decoy_lure() != null
+		if eq_id == "spike_strip" and not is_hidden_in_spot:
+			return try_deploy_spike_strip() != null
+	if target == null and not is_hidden_in_spot and is_inside_tree() and get_tree() != null:
 		var best_hs: Node3D = _find_nearby_hiding_spot(1.85)
 		if best_hs != null and best_hs.has_method("interact"):
 			return bool(best_hs.call("interact", self))
@@ -2291,6 +2781,10 @@ func try_primary_action() -> bool:
 	if state == State.CARRYING_LIGHT:
 		notify_message("Đang cầm vật nhẹ — Nhấn [B] cất vào túi hoặc [G] ném ra để dùng vũ khí!")
 		return false
+	# Allow tossing sleep_meat even while crouched inside a YardBush when a GuardDog3D growls nearby!
+	if state == State.NORMAL and not is_sleep_gassed and get_equipped_item_id() == "sleep_meat" and weapon_system != null:
+		var bait_res: Dictionary = weapon_system.execute_primary_action("sleep_meat", _get_aim_origin(), _get_aim_direction())
+		return bool(bait_res.get("ok", false))
 	if not can_use_weapons() or weapon_system == null:
 		return false
 	var res: Dictionary = weapon_system.execute_primary_action(get_equipped_item_id(), _get_aim_origin(), _get_aim_direction())
@@ -2310,6 +2804,10 @@ func _handle_continuous_auto_fire() -> void:
 	if weapon_system.is_weapon_automatic(eq) and Input.is_action_pressed("primary_attack"):
 		_is_live_input_interaction = true
 		weapon_system.execute_primary_action(eq, _get_aim_origin(), _get_aim_direction())
+		_is_live_input_interaction = false
+	elif eq == "blowtorch" and (Input.is_action_pressed("primary_attack") or Input.is_action_pressed("interact")):
+		_is_live_input_interaction = true
+		weapon_system.execute_primary_action("blowtorch", _get_aim_origin(), _get_aim_direction())
 		_is_live_input_interaction = false
 
 
@@ -2431,11 +2929,29 @@ func _refresh_equipped_viewmodel() -> void:
 			inst.position = Vector3(0.025, -0.045, -0.02)
 			inst.rotation = Vector3(0.0, deg_to_rad(-18.0), 0.0)
 			inst.scale = Vector3.ONE * 0.52
+		elif eq_id == "sleep_meat":
+			inst.position = Vector3(0.02, -0.04, -0.02)
+			inst.rotation = Vector3(deg_to_rad(14.0), deg_to_rad(-16.0), 0.0)
+			inst.scale = Vector3.ONE * 0.58
+		elif eq_id == "spike_strip":
+			inst.position = Vector3(0.03, -0.05, -0.04)
+			inst.rotation = Vector3(deg_to_rad(8.0), deg_to_rad(74.0), 0.0)
+			inst.scale = Vector3.ONE * 0.34
+		elif eq_id == "blowtorch":
+			inst.position = Vector3(0.02, -0.045, -0.02)
+			inst.rotation = Vector3.ZERO
+			inst.scale = Vector3.ONE * 0.72
+		elif ModelLoaderHelper.is_duffle_bag_item(eq_id):
+			inst.position = Vector3(0.03, -0.055, -0.03)
+			inst.rotation = Vector3(0.0, deg_to_rad(-16.0), 0.0)
+			inst.scale = Vector3.ONE * 0.48
 		else:
 			inst.position = Vector3.ZERO
 			inst.rotation = Vector3.ZERO
 			inst.scale = Vector3(0.88, 0.88, 0.88)
 		equipped_model_anchor.add_child(inst)
+		if eq_id == "hacker_deck":
+			_clamp_viewmodel_emission_recursive(inst, 0.72)
 
 	if _tp_weapon_socket != null and not _equipped_is_light_loot:
 		var inst_3p: Node3D = ModelLoaderHelper.instantiate_glb_or_null(paths)
@@ -2450,8 +2966,39 @@ func _refresh_equipped_viewmodel() -> void:
 		inst_3p.name = "EquippedWeapon3P"
 		inst_3p.position = Vector3.ZERO
 		inst_3p.rotation = Vector3.ZERO
-		inst_3p.scale = Vector3.ONE * (0.58 if eq_id == "decoy_lure" else 0.86)
+		var scale_3p: float = 0.86
+		if eq_id == "decoy_lure":
+			scale_3p = 0.58
+		elif eq_id == "sleep_meat":
+			scale_3p = 0.64
+		elif eq_id == "spike_strip":
+			scale_3p = 0.48
+		elif eq_id == "blowtorch":
+			scale_3p = 0.76
+		elif ModelLoaderHelper.is_duffle_bag_item(eq_id):
+			scale_3p = 0.60
+		inst_3p.scale = Vector3.ONE * scale_3p
 		_tp_weapon_socket.add_child(inst_3p)
+
+
+func _clamp_viewmodel_emission_recursive(node: Node, max_energy: float = 0.72) -> void:
+	if node is MeshInstance3D:
+		var mi: MeshInstance3D = node as MeshInstance3D
+		if mi.material_override is StandardMaterial3D:
+			var mo: StandardMaterial3D = mi.material_override as StandardMaterial3D
+			if mo.emission_enabled and mo.emission_energy_multiplier > max_energy:
+				mo.emission_energy_multiplier = max_energy
+		elif mi.mesh != null:
+			for s_idx: int in range(mi.mesh.get_surface_count()):
+				var active_mat: Material = mi.get_surface_override_material(s_idx)
+				if active_mat == null:
+					active_mat = mi.mesh.surface_get_material(s_idx)
+				if active_mat is StandardMaterial3D:
+					var smat: StandardMaterial3D = active_mat as StandardMaterial3D
+					if smat.emission_enabled and smat.emission_energy_multiplier > max_energy:
+						smat.emission_energy_multiplier = max_energy
+	for ch: Node in node.get_children():
+		_clamp_viewmodel_emission_recursive(ch, max_energy)
 
 
 ## Internal Helpers & Node Construction
@@ -2502,7 +3049,7 @@ func _get_aim_direction() -> Vector3:
 	return -global_transform.basis.z
 
 
-func _get_raycast_interact_target() -> Node:
+func _get_raw_raycast_collider_node() -> Node:
 	if interaction_ray == null:
 		return null
 	interaction_ray.force_raycast_update()
@@ -2516,6 +3063,71 @@ func _get_raycast_interact_target() -> Node:
 		var owner_ref: Variant = n.get_meta("forward_interact_owner")
 		if owner_ref is Node and is_instance_valid(owner_ref):
 			return owner_ref as Node
+	return n
+
+
+func _is_open_loot_enclosure(n: Node) -> bool:
+	if n == null or not is_instance_valid(n):
+		return false
+	if n is SearchableContainer3D:
+		return (n as SearchableContainer3D).is_open
+	if n is MountedSafe3D:
+		return (n as MountedSafe3D).is_unlocked
+	if n.has_method("find_aimed_contained_item"):
+		if ("is_open" in n and bool(n.get("is_open"))) or ("is_unlocked" in n and bool(n.get("is_unlocked"))):
+			return true
+	return false
+
+
+func _resolve_open_container_inner_item(container_node: Node) -> WorldItem3D:
+	if container_node == null or not is_instance_valid(container_node):
+		return null
+	if container_node.has_method("is_player_at_rear_vault") and not bool(container_node.call("is_player_at_rear_vault", self)):
+		return null
+	var aim_origin: Vector3 = _get_aim_origin()
+	var aim_dir: Vector3 = _get_aim_direction().normalized()
+	if aim_dir.length_squared() < 0.0001:
+		aim_dir = Vector3.FORWARD
+
+	# 1. Pass-through physics ray excluding self + the outer container/safe StaticBody3D collider!
+	if is_inside_tree() and get_world_3d() != null and interaction_ray != null:
+		var excl: Array[RID] = [get_rid()]
+		if container_node is CollisionObject3D:
+			excl.append((container_node as CollisionObject3D).get_rid())
+		var reach: float = maxf(interaction_ray.target_position.length(), 3.45)
+		var q := PhysicsRayQueryParameters3D.create(
+			aim_origin,
+			aim_origin + aim_dir * reach,
+			interaction_ray.collision_mask
+		)
+		q.collide_with_areas = true
+		q.collide_with_bodies = true
+		q.exclude = excl
+		var pass_hit: Dictionary = get_world_3d().direct_space_state.intersect_ray(q)
+		if not pass_hit.is_empty():
+			var inner_col: Variant = pass_hit.get("collider")
+			if inner_col is WorldItem3D:
+				var wi_hit: WorldItem3D = inner_col as WorldItem3D
+				if not wi_hit.is_sold_or_consumed and not wi_hit.is_being_carried and not wi_hit._pickup_locked:
+					return wi_hit
+
+	# 2. Perpendicular ray distance match (<= 0.48m) against unpicked items in get_spawned_items()
+	if container_node.has_method("find_aimed_contained_item"):
+		var aimed_var: Variant = container_node.call("find_aimed_contained_item", aim_origin, aim_dir)
+		if aimed_var is WorldItem3D and is_instance_valid(aimed_var):
+			return aimed_var as WorldItem3D
+
+	return null
+
+
+func _get_raycast_interact_target() -> Node:
+	var n: Node = _get_raw_raycast_collider_node()
+	if n == null:
+		return null
+	if _is_open_loot_enclosure(n):
+		var inner_item: WorldItem3D = _resolve_open_container_inner_item(n)
+		if inner_item != null:
+			return inner_item
 	if n.has_method("get_npc_brain"):
 		var brain: Variant = n.call("get_npc_brain")
 		if brain is Node and is_instance_valid(brain):
@@ -2567,12 +3179,15 @@ func _update_interaction_prompt_scan() -> void:
 		current_prompt_text = "[G] Thả / Ném vật nặng đang bê"
 		return
 	if state == State.CARRYING_LIGHT:
+		var duffle_suffix: String = ""
+		if has_tactical_duffle():
+			duffle_suffix = "  |  [F] Cất Túi Duffle (%d/%d)" % [get_duffle_count(), MAX_DUFFLE_CAPACITY]
 		var light_tgt: Node = _get_raycast_interact_target()
 		if light_tgt != null:
 			if light_tgt is WorldItem3D:
 				var wi_tgt: WorldItem3D = light_tgt as WorldItem3D
 				if wi_tgt.is_heavy_two_handed or wi_tgt.is_light_carryable_loot():
-					current_prompt_text = "[B] Cất vật đang cầm vào túi  |  [G] Ném / Thả"
+					current_prompt_text = "[B] Cất vật đang cầm vào túi  |  [G] Ném / Thả" + duffle_suffix
 					return
 			if light_tgt.has_method("get_interaction_prompt"):
 				var l_mlist: Array[Dictionary] = light_tgt.get_method_list()
@@ -2581,7 +3196,7 @@ func _update_interaction_prompt_scan() -> void:
 						var l_argc: int = (l_md.get("args", []) as Array).size()
 						current_prompt_text = str(light_tgt.call("get_interaction_prompt", self) if l_argc >= 1 else light_tgt.call("get_interaction_prompt"))
 						return
-		current_prompt_text = "[G] Ném / Thả  |  [B] Cất vào túi"
+		current_prompt_text = "[G] Ném / Thả  |  [B] Cất vào túi" + duffle_suffix
 		return
 	if state == State.DOWNED_CRAWLING:
 		var dtgt: Node = _get_raycast_interact_target()
@@ -2611,7 +3226,17 @@ func _update_interaction_prompt_scan() -> void:
 		for md: Dictionary in mlist:
 			if str(md.get("name", "")) == "get_interaction_prompt":
 				var argc: int = (md.get("args", []) as Array).size()
-				current_prompt_text = str(target.call("get_interaction_prompt", self) if argc >= 1 else target.call("get_interaction_prompt"))
+				var base_prompt: String = str(target.call("get_interaction_prompt", self) if argc >= 1 else target.call("get_interaction_prompt"))
+				if (
+					target is WorldItem3D
+					and not (target as WorldItem3D).detached_from_container
+					and target.get_parent() != null
+					and target.get_parent().get_parent() is SearchableContainer3D
+				):
+					var enc_cont: SearchableContainer3D = target.get_parent().get_parent() as SearchableContainer3D
+					if enc_cont.is_open and not base_prompt.contains("[F] Đóng"):
+						base_prompt += " | [F] Đóng"
+				current_prompt_text = base_prompt
 				return
 	current_prompt_text = ""
 
@@ -2631,12 +3256,13 @@ func _check_hotbar_slot_hotkeys(event: InputEvent) -> void:
 
 
 func select_hotbar_slot(slot_index: int) -> void:
+	var max_slots: int = maxi(hotbar_items.size(), 1)
+	selected_slot = clampi(slot_index, 0, max_slots - 1)
 	var pps: Node = ModelLoaderHelper.get_autoload(self, "PlayerProfileStore")
 	if pps != null and pps.has_method("set_selected_hotbar_slot"):
-		pps.call("set_selected_hotbar_slot", peer_id, slot_index)
-		selected_slot = int(pps.call("get_selected_hotbar_slot", peer_id))
-	else:
-		selected_slot = clampi(slot_index, 0, maxi(hotbar_items.size() - 1, 0))
+		pps.call("set_selected_hotbar_slot", peer_id, selected_slot)
+		if not (ModelLoaderHelper.is_online_multiplayer(self) and not ModelLoaderHelper.is_host_authority(self)):
+			selected_slot = int(pps.call("get_selected_hotbar_slot", peer_id))
 	ModelLoaderHelper.play_sfx_ui(self, "ui_click", -7.0)
 	_refresh_equipped_viewmodel()
 
