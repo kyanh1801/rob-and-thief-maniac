@@ -46,7 +46,7 @@ transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -16, 1.125, 31.5)
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -17.8, 0, 24.6)
 
 [node name="InteriorCloset" parent="SuburbanHouse_01" instance=ExtResource("12_hide")]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -13.2, 0, 23.6)
+transform = Transform3D(-1, 0, 0, 0, 1, 0, 0, 0, -1, -13.2, 0, 23.6)
 spot_name_vi = "Tủ Gỗ Nhà Dân #1"
 is_closet = true
 
@@ -86,7 +86,7 @@ transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 16, 1.125, 31.5)
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 17.8, 0, 24.6)
 
 [node name="InteriorCloset" parent="SuburbanHouse_02" instance=ExtResource("12_hide")]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 13.2, 0, 23.6)
+transform = Transform3D(-1, 0, 0, 0, 1, 0, 0, 0, -1, 13.2, 0, 23.6)
 spot_name_vi = "Tủ Gỗ Nhà Dân #2"
 is_closet = true
 
@@ -122,7 +122,7 @@ transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -16, 1.125, 12.5)
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -17.8, 0, 5.6)
 
 [node name="InteriorCloset" parent="SuburbanHouse_03" instance=ExtResource("12_hide")]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -13.2, 0, 4.6)
+transform = Transform3D(-1, 0, 0, 0, 1, 0, 0, 0, -1, -13.2, 0, 4.6)
 spot_name_vi = "Tủ Gỗ Nhà Dân #3"
 is_closet = true
 
@@ -155,7 +155,7 @@ transform = Transform3D(0, 0, -1, 0, 1, 0, 1, 0, 0, 12.5, 0, 6)
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 19, 1.125, 11.5)
 
 [node name="SecurityCamera" parent="RichHouse_01" instance=ExtResource("7_cam")]
-transform = Transform3D(0, 0, -1, 0, 1, 0, 1, 0, 0, 13.4, 3.2, 6)
+transform = Transform3D(0, 0, -1, 0, 1, 0, 1, 0, 0, 12.86, 3.25, 6)
 
 [node name="RichGuardInterior" parent="RichHouse_01" instance=ExtResource("10_guard")]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 16.5, 0, 6)
@@ -171,9 +171,13 @@ display_name_vi = "Sedan Hạng Sang Nhà Giàu #1"
 car_value = 500
 
 [node name="VillaCloset" parent="RichHouse_01" instance=ExtResource("12_hide")]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 24.0, 0, 1.5)
+transform = Transform3D(-1, 0, 0, 0, 1, 0, 0, 0, -1, 24.0, 0, 1.5)
 spot_name_vi = "Tủ Áo Biệt Thự #1"
 is_closet = true
+
+[node name="VillaYardBush" parent="RichHouse_01" instance=ExtResource("12_hide")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 10.2, 0, 12.8)
+spot_name_vi = "Bụi Rậm Biệt Thự #1"
 
 [node name="LootHeavySafe" parent="RichHouse_01" instance=ExtResource("8_item")]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 23.5, 0.40, 3.5)
@@ -200,7 +204,7 @@ transform = Transform3D(0, 0, 1, 0, 1, 0, -1, 0, 0, -12.5, 0, -14)
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -19, 1.125, -8.5)
 
 [node name="SecurityCamera" parent="RichHouse_02" instance=ExtResource("7_cam")]
-transform = Transform3D(0, 0, 1, 0, 1, 0, -1, 0, 0, -13.4, 3.2, -14)
+transform = Transform3D(0, 0, 1, 0, 1, 0, -1, 0, 0, -12.86, 3.25, -14)
 
 [node name="RichGuardInterior" parent="RichHouse_02" instance=ExtResource("10_guard")]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -16.5, 0, -14)
@@ -212,7 +216,7 @@ display_name_vi = "Coupe Thể Thao Nhà Giàu #2"
 car_value = 550
 
 [node name="VillaYardBush" parent="RichHouse_02" instance=ExtResource("12_hide")]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -10.2, 0, -9.2)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -10.2, 0, -7.2)
 spot_name_vi = "Bụi Rậm Biệt Thự #2"
 
 [node name="LootHeavySafe" parent="RichHouse_02" instance=ExtResource("8_item")]

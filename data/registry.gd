@@ -634,12 +634,12 @@ func _register_items() -> void:
 	})
 	_add_item({
 		"id": "blowtorch",
-		"display_name_vi": "Đèn Khò Cắt Két (Ồn)",
-		"description_vi": "Cắt phá két sắt gắn tường không cần dò mã nhưng phát tiếng ồn lớn.",
+		"display_name_vi": "Đèn Khò Cắt Két & Xe Bọc Thép",
+		"description_vi": "Khò cắt két sắt gắn tường và phá khóa cửa hậu Xe Bọc Thép (phát tiếng ồn lớn).",
 		"category": "gear",
 		"weight_class": ItemDef.WeightClass.LIGHT_SLOT,
 		"base_value": 0,
-		"shop_price": 190,
+		"shop_price": 165,
 		"can_buy_in_shop": true,
 		"shop_stack_amount": 1,
 		"is_stolen_loot": false,
@@ -665,6 +665,57 @@ func _register_items() -> void:
 		"mass_kg": 0.7,
 		"drop_noise_radius": 2.2,
 		"model_path": "res://assets/models/tools/decoy_alarm_clock.glb",
+	})
+	_add_item({
+		"id": "sleep_meat",
+		"display_name_vi": "Bả Thịt Gây Mê Chó",
+		"description_vi": "Miếng thịt tẩm thảo dược gây mê dùng ném dụ chó nghiệp vụ ngủ say.",
+		"category": "gear",
+		"weight_class": ItemDef.WeightClass.LIGHT_SLOT,
+		"base_value": 0,
+		"shop_price": 55,
+		"can_buy_in_shop": true,
+		"shop_stack_amount": 1,
+		"is_stolen_loot": false,
+		"is_heavy_two_hand": false,
+		"occupies_hotbar": true,
+		"mass_kg": 0.6,
+		"drop_noise_radius": 1.8,
+		"model_path": "res://assets/models/tools/sleep_meat.glb",
+	})
+	_add_item({
+		"id": "tactical_duffle",
+		"display_name_vi": "Túi Duffle Chiến Thuật (4 Ngăn)",
+		"description_vi": "Túi vải bạt chuyên dụng: bấm [F] nhét tối đa 4 chiến lợi phẩm nhẹ, bấm [G] quăng cả túi qua cửa sổ vào cốp xe.",
+		"category": "gear",
+		"weight_class": ItemDef.WeightClass.LIGHT_SLOT,
+		"base_value": 0,
+		"shop_price": 125,
+		"can_buy_in_shop": true,
+		"shop_stack_amount": 1,
+		"is_stolen_loot": false,
+		"is_heavy_two_hand": false,
+		"occupies_hotbar": true,
+		"mass_kg": 1.1,
+		"drop_noise_radius": 2.4,
+		"model_path": "res://assets/models/tools/tactical_duffle.glb",
+	})
+	_add_item({
+		"id": "spike_strip",
+		"display_name_vi": "Bàn Đinh Chặn Xe (Spike Strip)",
+		"description_vi": "Rải ngang mặt đường làm nổ lốp chặn đứng đoàn Xe Bọc Thép chở vàng.",
+		"category": "gear",
+		"weight_class": ItemDef.WeightClass.LIGHT_SLOT,
+		"base_value": 0,
+		"shop_price": 140,
+		"can_buy_in_shop": true,
+		"shop_stack_amount": 1,
+		"is_stolen_loot": false,
+		"is_heavy_two_hand": false,
+		"occupies_hotbar": true,
+		"mass_kg": 2.2,
+		"drop_noise_radius": 3.0,
+		"model_path": "res://assets/models/tools/spike_strip.glb",
 	})
 
 	# 5. Stolen Light Loot (is_stolen_loot = true)
@@ -800,6 +851,21 @@ func _register_items() -> void:
 		"model_path": "res://assets/models/loot/crypto_wallet.glb",
 	})
 	_add_item({
+		"id": "luxury_laptop",
+		"display_name_vi": "Laptop Doanh Nhân Mã Hóa",
+		"description_vi": "Máy tính xách tay cao cấp dễ móp vỡ khi va đập mạnh.",
+		"category": "loot_light",
+		"weight_class": ItemDef.WeightClass.LIGHT_SLOT,
+		"base_value": 240,
+		"is_fragile": true,
+		"is_stolen_loot": true,
+		"occupies_hotbar": true,
+		"required_hacker_lv": 1,
+		"mass_kg": 1.6,
+		"drop_noise_radius": 2.8,
+		"model_path": "res://assets/models/loot/luxury_laptop.glb",
+	})
+	_add_item({
 		"id": "secret_dossier_1",
 		"display_name_vi": "Hồ Sơ Mật #1 (Sơ Đồ Đường Hầm)",
 		"description_vi": "Manh mối 1/3 để mở khóa Kho Bạc Ngầm Bí Mật.",
@@ -900,6 +966,20 @@ func _register_items() -> void:
 		"mass_kg": 38.0,
 		"drop_noise_radius": 15.0,
 		"model_path": "res://assets/models/loot/gold_statue.glb",
+	})
+	_add_item({
+		"id": "bullion_crate",
+		"display_name_vi": "Thùng Vàng Thỏi Niêm Phong",
+		"description_vi": "Thùng vàng thỏi kho bạc chở trên Xe Bọc Thép (cần Khuân Nặng Cấp 1 bê 2 tay).",
+		"category": "loot_heavy",
+		"weight_class": ItemDef.WeightClass.HEAVY_TWO_HAND,
+		"base_value": 540,
+		"is_stolen_loot": true,
+		"is_heavy_two_hand": true,
+		"occupies_hotbar": false,
+		"mass_kg": 42.0,
+		"drop_noise_radius": 16.0,
+		"model_path": "res://assets/models/loot/bullion_crate.glb",
 	})
 
 
@@ -1130,6 +1210,18 @@ func is_light_carryable_loot(item_id: String) -> bool:
 	return def.is_light_carryable_loot()
 
 
+const DECODED_VALUE_MULTIPLIER: float = 1.35
+const DECODABLE_ELECTRONICS_IDS: Array[String] = [
+	"debit_card",
+	"bank_card",
+	"gold_card",
+	"black_card",
+	"crypto_wallet",
+	"luxury_laptop",
+	"classified_dossier",
+]
+
+
 func is_bank_card_item(item_id: String) -> bool:
 	if item_id in ["debit_card", "bank_card", "gold_card", "black_card"]:
 		return true
@@ -1137,6 +1229,28 @@ func is_bank_card_item(item_id: String) -> bool:
 	if def == null:
 		return false
 	return def.is_bank_card()
+
+
+func is_decodable_electronics_item(item_id: String) -> bool:
+	if item_id in DECODABLE_ELECTRONICS_IDS:
+		return true
+	var def: ItemDef = get_item(item_id)
+	if def != null and def.is_bank_card():
+		return true
+	return false
+
+
+func compute_effective_loot_value(
+	item_id: String,
+	condition_pct: float = 100.0,
+	is_decoded_boosted: bool = false
+) -> int:
+	var def: ItemDef = get_item(item_id)
+	if def == null or not def.is_stolen_loot:
+		return 0
+	var cond_mult: float = clampf(condition_pct / 100.0, 0.25, 1.0)
+	var boost_mult: float = DECODED_VALUE_MULTIPLIER if is_decoded_boosted else 1.0
+	return maxi(roundi(float(maxi(def.base_value, 0)) * cond_mult * boost_mult), 0)
 
 
 func is_fragile_item(item_id: String) -> bool:

@@ -456,6 +456,72 @@ func _synthesize_fallback_stream(sfx_id: String) -> AudioStreamWAV:
 		end_freq = 1850.0
 		noise_mix = 0.72
 		gain = 0.34
+	elif sfx_id == "dog_growl":
+		duration = 0.34
+		base_freq = 115.0
+		end_freq = 82.0
+		noise_mix = 0.42
+		gain = 0.46
+	elif sfx_id == "dog_bark":
+		duration = 0.20
+		base_freq = 390.0
+		end_freq = 175.0
+		noise_mix = 0.38
+		gain = 0.58
+	elif sfx_id == "meat_chomp_sleep":
+		duration = 0.28
+		base_freq = 260.0
+		end_freq = 110.0
+		noise_mix = 0.34
+		gain = 0.42
+	elif sfx_id == "laser_hum_trip":
+		duration = 0.26
+		base_freq = 1680.0
+		end_freq = 640.0
+		noise_mix = 0.24
+		gain = 0.50
+	elif sfx_id == "duffle_zip":
+		duration = 0.19
+		base_freq = 640.0
+		end_freq = 1120.0
+		noise_mix = 0.62
+		gain = 0.42
+	elif sfx_id == "decoder_lock":
+		duration = 0.24
+		base_freq = 880.0
+		end_freq = 1320.0
+		noise_mix = 0.06
+		gain = 0.46
+	elif sfx_id == "interceptor_siren":
+		duration = 0.46
+		base_freq = 620.0
+		end_freq = 980.0
+		noise_mix = 0.04
+		gain = 0.48
+	elif sfx_id == "truck_horn_alarm" or sfx_id == "truck_alarm_horn":
+		duration = 0.36
+		base_freq = 185.0
+		end_freq = 168.0
+		noise_mix = 0.18
+		gain = 0.56
+	elif sfx_id == "spike_tire_blowout" or sfx_id == "tire_blowout":
+		duration = 0.32
+		base_freq = 310.0
+		end_freq = 72.0
+		noise_mix = 0.84
+		gain = 0.60
+	elif sfx_id == "blowtorch_hiss":
+		duration = 0.28
+		base_freq = 920.0
+		end_freq = 680.0
+		noise_mix = 0.86
+		gain = 0.42
+	elif sfx_id == "smoke_chirp_alarm":
+		duration = 0.16
+		base_freq = 2950.0
+		end_freq = 2780.0
+		noise_mix = 0.04
+		gain = 0.48
 	elif sfx_id.contains("glass") or sfx_id.contains("door") or sfx_id == "heavy_thud":
 		duration = 0.22
 		base_freq = 220.0

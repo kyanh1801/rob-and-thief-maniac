@@ -248,6 +248,19 @@ const DEFAULT_ITEM_CATALOG: Dictionary = {
 		"color": Color(0.22, 0.56, 0.92),
 		"size": Vector3(0.16, 0.28, 0.22),
 	},
+	"spike_strip": {
+		"display_name_vi": "Bàn Đinh Chặn Xe (Spike Strip)",
+		"base_value": 0,
+		"is_stolen_loot": false,
+		"is_heavy": false,
+		"is_fragile": false,
+		"utility_type": "",
+		"special_clue_id": "",
+		"is_weapon": false,
+		"glb_paths": ["res://assets/models/tools/spike_strip.glb"],
+		"color": Color(0.90, 0.72, 0.14),
+		"size": Vector3(1.60, 0.08, 0.34),
+	},
 	"ammo_pistol": {
 		"display_name_vi": "Băng đạn súng lục",
 		"base_value": 0,
@@ -421,6 +434,45 @@ const DEFAULT_ITEM_CATALOG: Dictionary = {
 		"color": Color(0.92, 0.72, 0.22),
 		"size": Vector3(0.22, 0.22, 0.14),
 	},
+	"sleep_meat": {
+		"display_name_vi": "Bả Thịt Gây Mê Chó",
+		"base_value": 0,
+		"is_stolen_loot": false,
+		"is_heavy": false,
+		"is_fragile": false,
+		"utility_type": "",
+		"special_clue_id": "",
+		"is_weapon": false,
+		"glb_paths": ["res://assets/models/tools/sleep_meat.glb"],
+		"color": Color(0.76, 0.24, 0.22),
+		"size": Vector3(0.22, 0.08, 0.16),
+	},
+	"tactical_duffle": {
+		"display_name_vi": "Túi Duffle Chiến Thuật (4 Ngăn)",
+		"base_value": 0,
+		"is_stolen_loot": false,
+		"is_heavy": false,
+		"is_fragile": false,
+		"utility_type": "",
+		"special_clue_id": "",
+		"is_weapon": false,
+		"glb_paths": ["res://assets/models/tools/tactical_duffle.glb"],
+		"color": Color(0.18, 0.24, 0.20),
+		"size": Vector3(0.42, 0.24, 0.24),
+	},
+	"luxury_laptop": {
+		"display_name_vi": "Laptop Doanh Nhân Mã Hóa",
+		"base_value": 240,
+		"is_stolen_loot": true,
+		"is_heavy": false,
+		"is_fragile": true,
+		"utility_type": "",
+		"special_clue_id": "",
+		"is_weapon": false,
+		"glb_paths": ["res://assets/models/loot/luxury_laptop.glb", "res://assets/models/tools/hacker_deck.glb"],
+		"color": Color(0.72, 0.75, 0.80),
+		"size": Vector3(0.32, 0.08, 0.24),
+	},
 	"secret_dossier_1": {
 		"display_name_vi": "Hồ sơ mật #1",
 		"base_value": 200,
@@ -507,6 +559,19 @@ const DEFAULT_ITEM_CATALOG: Dictionary = {
 		"glb_paths": ["res://assets/models/loot/gold_statue.glb"],
 		"color": Color(1.0, 0.80, 0.16),
 		"size": Vector3(0.46, 0.64, 0.46),
+	},
+	"bullion_crate": {
+		"display_name_vi": "Thùng Vàng Thỏi Niêm Phong",
+		"base_value": 540,
+		"is_stolen_loot": true,
+		"is_heavy": true,
+		"is_fragile": false,
+		"utility_type": "",
+		"special_clue_id": "",
+		"is_weapon": false,
+		"glb_paths": ["res://assets/models/loot/bullion_crate.glb"],
+		"color": Color(0.98, 0.80, 0.18),
+		"size": Vector3(0.62, 0.36, 0.44),
 	},
 }
 
@@ -706,7 +771,7 @@ static func resolve_item_metadata(context: Node, item_id: String) -> Dictionary:
 			"display_name_vi": item_id,
 			"base_value": 50,
 			"is_stolen_loot": not item_id.begins_with("ammo_"),
-			"is_heavy": item_id in ["flat_tv", "microwave", "heavy_safe", "gold_statue"],
+			"is_heavy": item_id in ["flat_tv", "microwave", "heavy_safe", "gold_statue", "bullion_crate"],
 			"utility_type": item_id if item_id in ["lockpick", "ziptie", "glass_cutter"] else "",
 			"special_clue_id": inferred_clue,
 			"is_weapon": false,
@@ -985,3 +1050,152 @@ static func add_wanted_stars(context: Node, stars: int, set_minimum: bool = fals
 	elif session.has_method("set_wanted_stars"):
 		var cur: int = int(session.get("wanted_stars")) if "wanted_stars" in session else 0
 		session.call("set_wanted_stars", clampi(maxi(cur, stars) if set_minimum else cur + stars, 0, 3))
+
+
+static func is_duffle_bag_item(item_id: String) -> bool:
+	return item_id in ["tactical_duffle", "duffle_bag"]
+
+
+static func is_decodable_electronics_item(context: Node, item_id: String) -> bool:
+	if item_id.is_empty():
+		return false
+	var reg: Node = get_autoload(context, "GameRegistry")
+	if reg != null and reg.has_method("is_decodable_electronics_item"):
+		return bool(reg.call("is_decodable_electronics_item", item_id))
+	return item_id in [
+		"debit_card",
+		"bank_card",
+		"gold_card",
+		"black_card",
+		"crypto_wallet",
+		"luxury_laptop",
+		"classified_dossier",
+		"secret_dossier_1",
+		"secret_dossier_2",
+		"secret_dossier_3",
+	]
+
+
+static func compute_slot_dict_effective_value(context: Node, entry: Dictionary) -> int:
+	var item_id_str: String = str(entry.get("item_id", ""))
+	var raw_base: int = int(entry.get("base_value", -1))
+	if raw_base < 0 and not item_id_str.is_empty():
+		var meta: Dictionary = resolve_item_metadata(context, item_id_str)
+		raw_base = int(meta.get("base_value", 0))
+	raw_base = maxi(0, raw_base)
+	if raw_base <= 0:
+		return maxi(0, int(entry.get("effective_value", 0)))
+	var cond: float = clampf(float(entry.get("condition_pct", 100.0)), 25.0, 100.0)
+	var val_f: float = float(raw_base)
+	if cond < 99.95:
+		val_f *= (cond / 100.0)
+	if bool(entry.get("is_decoded_boosted", false)):
+		val_f *= 1.35
+	return maxi(1, roundi(val_f))
+
+
+static func record_tactical_counterplay(context: Node, kind: String) -> void:
+	if kind.is_empty():
+		return
+	var session: Node = get_autoload(context, "GameSession")
+	if session != null and session.has_method("record_tactical_counterplay"):
+		session.call("record_tactical_counterplay", kind)
+
+
+static func record_armored_truck_breached(context: Node, amount: int = 1) -> void:
+	var session: Node = get_autoload(context, "GameSession")
+	if session == null:
+		return
+	if session.has_method("record_armored_truck_breached"):
+		session.call("record_armored_truck_breached", maxi(amount, 1))
+	elif session.has_method("record_heist_stat"):
+		session.call("record_heist_stat", "armored_trucks_breached", float(maxi(amount, 1)))
+
+
+static func get_duffle_items(context: Node, peer_id: int) -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	var store: Node = get_autoload(context, "PlayerProfileStore")
+	if store == null:
+		return out
+	if store.has_method("get_duffle_items"):
+		var raw: Variant = store.call("get_duffle_items", peer_id)
+		if raw is Array:
+			for e: Variant in (raw as Array):
+				if e is Dictionary:
+					out.append((e as Dictionary).duplicate(true))
+		return out
+	if store.has_method("get_profile"):
+		var prof: Variant = store.call("get_profile", peer_id)
+		if prof is Dictionary and (prof as Dictionary).has("duffle_items") and (prof as Dictionary)["duffle_items"] is Array:
+			for e2: Variant in ((prof as Dictionary)["duffle_items"] as Array):
+				if e2 is Dictionary:
+					out.append((e2 as Dictionary).duplicate(true))
+	return out
+
+
+static func get_duffle_total_value(context: Node, peer_id: int) -> int:
+	var store: Node = get_autoload(context, "PlayerProfileStore")
+	if store != null and store.has_method("get_duffle_total_value"):
+		return int(store.call("get_duffle_total_value", peer_id))
+	var sum_val: int = 0
+	for entry: Dictionary in get_duffle_items(context, peer_id):
+		sum_val += compute_slot_dict_effective_value(context, entry)
+	return sum_val
+
+
+static func pack_item_into_duffle(context: Node, peer_id: int, item_dict: Dictionary, max_cap: int = 4) -> bool:
+	var store: Node = get_autoload(context, "PlayerProfileStore")
+	if store == null:
+		return false
+	var clean_dict: Dictionary = item_dict.duplicate(true)
+	clean_dict["effective_value"] = compute_slot_dict_effective_value(context, clean_dict)
+	if store.has_method("pack_item_into_duffle"):
+		return bool(store.call("pack_item_into_duffle", peer_id, clean_dict))
+	if store.has_method("get_profile"):
+		var prof: Variant = store.call("get_profile", peer_id)
+		if prof is Dictionary:
+			var d: Dictionary = prof as Dictionary
+			var arr: Array = []
+			if d.has("duffle_items") and d["duffle_items"] is Array:
+				arr = d["duffle_items"] as Array
+			if arr.size() >= max_cap:
+				return false
+			arr.append(clean_dict)
+			d["duffle_items"] = arr
+			return true
+	return false
+
+
+static func unpack_one_from_duffle(context: Node, peer_id: int) -> Dictionary:
+	var store: Node = get_autoload(context, "PlayerProfileStore")
+	if store == null:
+		return {}
+	if store.has_method("unpack_one_from_duffle"):
+		var res: Variant = store.call("unpack_one_from_duffle", peer_id)
+		if res is Dictionary:
+			return (res as Dictionary).duplicate(true)
+		return {}
+	if store.has_method("get_profile"):
+		var prof: Variant = store.call("get_profile", peer_id)
+		if prof is Dictionary:
+			var d: Dictionary = prof as Dictionary
+			if d.has("duffle_items") and d["duffle_items"] is Array:
+				var arr: Array = d["duffle_items"] as Array
+				if not arr.is_empty():
+					var popped: Variant = arr.pop_back()
+					if popped is Dictionary:
+						return (popped as Dictionary).duplicate(true)
+	return {}
+
+
+static func clear_duffle_items(context: Node, peer_id: int) -> Array[Dictionary]:
+	var existing: Array[Dictionary] = get_duffle_items(context, peer_id)
+	var store: Node = get_autoload(context, "PlayerProfileStore")
+	if store != null:
+		if store.has_method("clear_duffle_items"):
+			store.call("clear_duffle_items", peer_id)
+		elif store.has_method("get_profile"):
+			var prof: Variant = store.call("get_profile", peer_id)
+			if prof is Dictionary:
+				(prof as Dictionary)["duffle_items"] = []
+	return existing

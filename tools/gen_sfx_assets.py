@@ -1020,6 +1020,326 @@ def sfx_glass_score_trace() -> List[float]:
     return out
 
 
+# =============================================================================
+# 5. Wave C1 Guard Dog, Sleep Meat Bait & Laser Security Tripwire SFX (4 Patches)
+# =============================================================================
+
+def sfx_dog_growl() -> List[float]:
+    """Low guttural Doberman throat snarl warning when sniffing a player hiding in a bush."""
+    rng = random.Random(401)
+    dur = 0.54
+    n = int(dur * SAMPLE_RATE)
+    raw_noise = [rng.uniform(-1.0, 1.0) for _ in range(n)]
+    throat_lo = biquad_bandpass(raw_noise, 360.0, q=2.2)
+    snarl_hi = biquad_bandpass(raw_noise, 980.0, q=2.6)
+    out = [0.0] * n
+    phase = 0.0
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        # Guttural vocal-fold pitch contour 78 -> 94 -> 72 Hz with 29 Hz uvular trill
+        f0 = 76.0 + 18.0 * math.sin(math.pi * (t / dur)) + 5.0 * math.sin(TWO_PI * 29.0 * t)
+        phase += TWO_PI * f0 / SAMPLE_RATE
+        trill = 0.62 + 0.38 * math.sin(TWO_PI * 29.0 * t)
+        glottal = (
+            0.65 * math.sin(phase)
+            + 0.48 * math.sin(2.0 * phase + 0.3)
+            + 0.34 * math.sin(3.0 * phase + 0.7)
+            + 0.22 * math.sin(4.0 * phase)
+        )
+        formant_rasp = 0.85 * throat_lo[i] + 0.52 * snarl_hi[i]
+        env = min(1.0, t / 0.045) * min(1.0, (dur - t) / 0.075)
+        out[i] = soft_clip((0.72 * glottal + 0.78 * formant_rasp) * trill * env, 1.65)
+    return out
+
+
+def sfx_dog_bark() -> List[float]:
+    """Aggressive double Doberman chest bark ('RUFF-WOOF!') alerting nearby villa guards."""
+    rng = random.Random(402)
+    dur = 0.46
+    n = int(dur * SAMPLE_RATE)
+    raw_noise = [rng.uniform(-1.0, 1.0) for _ in range(n)]
+    chest_formant = biquad_bandpass(raw_noise, 590.0, q=2.0)
+    bite_formant = biquad_bandpass(raw_noise, 1220.0, q=2.5)
+    out = [0.0] * n
+    p1 = 0.0
+    p2 = 0.0
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        s = 0.0
+        # Bark 1: sharp warning 'RUFF!' (0.00..0.17s)
+        if t < 0.18:
+            dt = t
+            f1 = 148.0 + 175.0 * math.exp(-dt * 22.0)
+            p1 += TWO_PI * f1 / SAMPLE_RATE
+            e1 = env_ad(dt, 0.008, 0.155, 1.35)
+            vocal1 = 0.70 * math.sin(p1) + 0.50 * math.sin(2.0 * p1) + 0.30 * math.sin(3.0 * p1)
+            s += (0.80 * vocal1 + 0.90 * chest_formant[i] + 0.55 * bite_formant[i]) * e1
+        # Bark 2: deeper heavy chest 'WOOF!' (0.20..0.45s)
+        if t >= 0.20:
+            dt2 = t - 0.20
+            f2 = 132.0 + 210.0 * math.exp(-dt2 * 19.0)
+            p2 += TWO_PI * f2 / SAMPLE_RATE
+            e2 = env_ad(dt2, 0.009, 0.23, 1.30)
+            vocal2 = 0.75 * math.sin(p2) + 0.54 * math.sin(2.0 * p2) + 0.34 * math.sin(3.0 * p2)
+            s += (0.88 * vocal2 + 0.96 * chest_formant[i] + 0.60 * bite_formant[i]) * e2
+        out[i] = soft_clip(s, 1.75)
+    return out
+
+
+def sfx_meat_chomp_sleep() -> List[float]:
+    """Two eager juicy steak chomps followed by a drowsy descending sedative puppy sigh."""
+    rng = random.Random(403)
+    dur = 0.62
+    n = int(dur * SAMPLE_RATE)
+    raw_noise = [rng.uniform(-1.0, 1.0) for _ in range(n)]
+    chew_mid = biquad_bandpass(raw_noise, 760.0, q=1.9)
+    chew_wet = biquad_bandpass(raw_noise, 1850.0, q=2.8)
+    sigh_air = biquad_bandpass(raw_noise, 540.0, q=1.8)
+    out = [0.0] * n
+    sigh_phase = 0.0
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        # Two juicy jaw chomps at t=0.01s and t=0.15s
+        c1 = (
+            0.65 * math.sin(TWO_PI * (165.0 - 70.0 * min(1.0, max(0.0, t - 0.01) / 0.09)) * max(0.0, t - 0.01))
+            + 0.85 * chew_mid[i]
+            + 0.70 * chew_wet[i]
+        ) * env_exp(t - 0.01, 0.003, 0.042)
+        c2 = (
+            0.68 * math.sin(TWO_PI * (155.0 - 65.0 * min(1.0, max(0.0, t - 0.15) / 0.09)) * max(0.0, t - 0.15))
+            + 0.88 * chew_mid[i]
+            + 0.72 * chew_wet[i]
+        ) * env_exp(t - 0.15, 0.003, 0.046)
+        # Drowsy descending yawn-sigh (t=0.30..0.60s: 265 -> 112 Hz)
+        sigh = 0.0
+        if t >= 0.30:
+            ds = t - 0.30
+            prog = min(1.0, ds / 0.29)
+            f_sigh = 265.0 - 153.0 * prog
+            sigh_phase += TWO_PI * f_sigh / SAMPLE_RATE
+            e_sigh = env_ad(ds, 0.035, 0.25, 1.35)
+            sigh = (0.58 * math.sin(sigh_phase) + 0.26 * math.sin(2.0 * sigh_phase) + 0.42 * sigh_air[i]) * e_sigh
+        out[i] = soft_clip(0.95 * c1 + 1.0 * c2 + 0.92 * sigh, 1.65)
+    return out
+
+
+def sfx_laser_hum_trip() -> List[float]:
+    """Electric 120 Hz security laser hum snapping into an urgent dual-tone tripwire alarm chirp."""
+    rng = random.Random(404)
+    dur = 0.44
+    n = int(dur * SAMPLE_RATE)
+    zap_snap = biquad_bandpass([rng.uniform(-1.0, 1.0) for _ in range(n)], 2900.0, q=3.0)
+    out = [0.0] * n
+    p_hi = 0.0
+    p_lo = 0.0
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        # Underlying 120/240 Hz optical grid hum + initial beam-break electric snap
+        hum = (0.45 * math.sin(TWO_PI * 120.0 * t) + 0.28 * math.sin(TWO_PI * 240.0 * t)) * env_ad(t, 0.008, 0.38, 1.2)
+        snap = zap_snap[i] * env_exp(t - 0.005, 0.0008, 0.024) * 0.90
+        # Rapid 3-pulse sci-fi security trip sweep (2420 -> 980 Hz)
+        alarm = 0.0
+        if t >= 0.035:
+            da = t - 0.035
+            cyc = (da * 11.5) % 1.0
+            f_a = 2420.0 - 1340.0 * cyc
+            p_hi += TWO_PI * f_a / SAMPLE_RATE
+            p_lo += TWO_PI * (f_a * 0.75) / SAMPLE_RATE
+            gate = math.exp(-cyc * 2.1) * min(1.0, (dur - t) / 0.045)
+            alarm = (0.62 * math.sin(p_hi) + 0.42 * math.sin(p_lo)) * gate
+        out[i] = soft_clip(0.65 * hum + snap + 0.95 * alarm, 1.65)
+    return out
+
+
+# =============================================================================
+# 6. Wave C2 Tactical Duffle, Cyber-Decoder Lock & Police Interceptor Siren SFX (3 Patches)
+# =============================================================================
+
+def sfx_duffle_zip() -> List[float]:
+    """Heavy canvas duffle bag brass-tooth zipper pull + taut fabric swish & clasp clink."""
+    rng = random.Random(501)
+    dur = 0.34
+    n = int(dur * SAMPLE_RATE)
+    raw_noise = [rng.uniform(-1.0, 1.0) for _ in range(n)]
+    teeth_hi = biquad_bandpass(raw_noise, 3350.0, q=3.2)
+    canvas_mid = biquad_bandpass(raw_noise, 920.0, q=1.5)
+    out = [0.0] * n
+    tooth_phase = 0.0
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        # Accelerating brass zipper tooth ratchet (78 -> 148 teeth/sec across 0.01..0.24s)
+        zip_sound = 0.0
+        if 0.01 <= t <= 0.25:
+            dz = t - 0.01
+            rate = 78.0 + 70.0 * (dz / 0.24)
+            tooth_phase += rate / SAMPLE_RATE
+            cyc = tooth_phase % 1.0
+            tooth_gate = 0.35 + 0.65 * math.exp(-cyc * 4.5)
+            e_zip = env_ad(dz, 0.018, 0.22, 1.2)
+            zip_sound = (0.92 * teeth_hi[i] * tooth_gate + 0.55 * canvas_mid[i]) * e_zip
+        # Crisp brass pull-tab end-stop clink + canvas thump at t=0.245s
+        clink = (
+            0.55 * math.sin(TWO_PI * 2520.0 * max(0.0, t - 0.245))
+            + 0.35 * math.sin(TWO_PI * 3780.0 * max(0.0, t - 0.245))
+        ) * env_exp(t - 0.245, 0.001, 0.022)
+        pat = math.sin(TWO_PI * 165.0 * max(0.0, t - 0.24)) * env_exp(t - 0.24, 0.003, 0.032) * 0.48
+        out[i] = soft_clip(zip_sound + clink + pat, 1.65)
+    return out
+
+
+def sfx_decoder_lock() -> List[float]:
+    """Cyber-oscilloscope 3-stage harmonic parity lock chime + RFID induction pulse."""
+    dur = 0.50
+    n = int(dur * SAMPLE_RATE)
+    tones = [
+        (0.00, 0.14, 880.00),    # Stage 1: A5
+        (0.11, 0.14, 1318.51),   # Stage 2: E6
+        (0.22, 0.24, 1760.00),   # Stage 3: A6 parity lock!
+    ]
+    out = [0.0] * n
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        # Warm 220 Hz RFID induction coil carrier pulse
+        coil = (0.32 * math.sin(TWO_PI * 220.0 * t) + 0.18 * math.sin(TWO_PI * 440.0 * t)) * env_ad(t, 0.02, 0.42, 1.3)
+        chime = 0.0
+        for t0, d_len, freq in tones:
+            if t >= t0:
+                dt = t - t0
+                e = env_exp(dt, 0.003, d_len * 0.58)
+                chime += (
+                    0.62 * math.sin(TWO_PI * freq * dt)
+                    + 0.30 * math.sin(TWO_PI * (freq * 1.5) * dt)
+                    + 0.22 * math.sin(TWO_PI * (freq * 2.0) * dt)
+                ) * e
+        out[i] = soft_clip(coil + 0.92 * chime, 1.55)
+    return out
+
+
+def sfx_interceptor_siren() -> List[float]:
+    """Urgent Police Interceptor dual-horn pursuit yelp siren (640 <-> 1480 Hz)."""
+    dur = 0.96
+    n = int(dur * SAMPLE_RATE)
+    out = [0.0] * n
+    p_main = 0.0
+    p_detune = 0.0
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        # Fast 3.2 Hz pursuit Yelp modulation curve (distinct from slow distant station wail)
+        mod = 0.5 - 0.5 * math.cos(TWO_PI * 3.125 * t)
+        freq = 640.0 + 840.0 * (mod ** 0.85)
+        p_main += TWO_PI * freq / SAMPLE_RATE
+        p_detune += TWO_PI * (freq * 1.008) / SAMPLE_RATE
+        horn = (
+            0.64 * math.sin(p_main)
+            + 0.34 * math.sin(p_detune)
+            + 0.28 * math.sin(2.0 * p_main)
+            + 0.14 * math.sin(3.0 * p_main)
+        )
+        env = min(1.0, t / 0.035) * min(1.0, (dur - t) / 0.055)
+        out[i] = soft_clip(horn * env, 1.55)
+    return out
+
+
+# =============================================================================
+# 7. Wave C3 Armored Convoy, Spike Blowout, Blowtorch & Smoke Alarm SFX (4 Patches)
+# =============================================================================
+
+def sfx_truck_horn_alarm() -> List[float]:
+    """Deep twin-trumpet armored bank truck air-horn blast + vault security klaxon."""
+    dur = 0.64
+    n = int(dur * SAMPLE_RATE)
+    out = [0.0] * n
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        # Dual heavy air-horn blasts (0.00..0.28s and 0.32..0.63s) on D3/F#3/A3 brass chord
+        g1 = env_ad(t, 0.015, 0.27, 1.15) if t < 0.30 else 0.0
+        g2 = env_ad(t - 0.32, 0.015, 0.30, 1.15) if t >= 0.32 else 0.0
+        gate = g1 + g2
+        brass = 0.0
+        for f_base, w in ((146.83, 0.58), (185.00, 0.46), (220.00, 0.36)):
+            brass += w * (
+                0.65 * math.sin(TWO_PI * f_base * t)
+                + 0.38 * math.sin(TWO_PI * (2.0 * f_base) * t)
+                + 0.24 * math.sin(TWO_PI * (3.0 * f_base) * t)
+                + 0.14 * math.sin(TWO_PI * (4.0 * f_base) * t)
+            )
+        klaxon = 0.28 * math.sin(TWO_PI * 740.0 * t) * (0.5 + 0.5 * math.sin(TWO_PI * 14.0 * t))
+        out[i] = soft_clip((brass + klaxon) * gate, 1.70)
+    return out
+
+
+def sfx_spike_tire_blowout() -> List[float]:
+    """Steel hollow-spike puncture crunch + heavy armored tire blowout & pressurized air hiss."""
+    rng = random.Random(601)
+    dur = 0.58
+    n = int(dur * SAMPLE_RATE)
+    raw = [rng.uniform(-1.0, 1.0) for _ in range(n)]
+    metal_rip = biquad_bandpass(raw, 2150.0, q=2.4)
+    air_jet = biquad_bandpass(raw, 3100.0, q=1.5)
+    rubber_tear = biquad_bandpass(raw, 420.0, q=1.6)
+    out = [0.0] * n
+    sub_phase = 0.0
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        # Initial steel spike puncture clack (t=0.00..0.05s)
+        puncture = (metal_rip[i] + 0.5 * math.sin(TWO_PI * 1680.0 * t)) * env_exp(t, 0.0008, 0.022)
+        # Explosive rubber tire detonation at t=0.03s (195 -> 48 Hz sub-thump)
+        boom = 0.0
+        if t >= 0.025:
+            db = t - 0.025
+            f_sub = 48.0 + 150.0 * math.exp(-db * 24.0)
+            sub_phase += TWO_PI * f_sub / SAMPLE_RATE
+            boom = (0.90 * math.sin(sub_phase) + 0.75 * rubber_tear[i]) * env_exp(db, 0.002, 0.095)
+        # High-pressure compressed-air tire deflation hiss (t=0.05..0.58s)
+        hiss = (0.85 * air_jet[i] + 0.35 * rubber_tear[i]) * env_ad(t - 0.045, 0.015, 0.50, 1.45)
+        out[i] = soft_clip(0.95 * puncture + 1.15 * boom + 0.90 * hiss, 1.80)
+    return out
+
+
+def sfx_blowtorch_hiss() -> List[float]:
+    """Pressurized oxy-acetylene blue cutting flame hiss + molten steel slag crackle."""
+    rng = random.Random(602)
+    dur = 0.62
+    n = int(dur * SAMPLE_RATE)
+    raw = [rng.uniform(-1.0, 1.0) for _ in range(n)]
+    plasma_hi = biquad_bandpass(raw, 3650.0, q=1.8)
+    roar_mid = biquad_bandpass(raw, 1320.0, q=1.5)
+    sparks = biquad_bandpass(raw, 4650.0, q=4.2)
+    out = [0.0] * n
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        # Piezo ignition pop at t=0.005s + steady pressurized flame roar with 23 Hz flutter
+        ignite = (sparks[i] + 0.6 * math.sin(TWO_PI * 2450.0 * t)) * env_exp(t - 0.004, 0.0006, 0.018)
+        flutter = 0.80 + 0.20 * math.sin(TWO_PI * 23.0 * t + 0.4 * math.sin(TWO_PI * 7.0 * t))
+        crackle_gate = 1.0 if ((int(t * 37.0) * 17) % 7 == 0) else 0.18
+        jet = (0.78 * plasma_hi[i] + 0.68 * roar_mid[i] + 0.55 * sparks[i] * crackle_gate) * flutter
+        env = min(1.0, t / 0.025) * min(1.0, (dur - t) / 0.055)
+        out[i] = soft_clip(0.85 * ignite + 1.05 * jet * env, 1.70)
+    return out
+
+
+def sfx_smoke_chirp_alarm() -> List[float]:
+    """Urgent ceiling fire/smoke detector 3-pulse temporal piezo shriek (never a police car siren!)."""
+    dur = 0.66
+    n = int(dur * SAMPLE_RATE)
+    out = [0.0] * n
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        # 3 rapid piercing UL ceiling piezo pulses (3180 Hz + 3255 Hz dual-resonator beat + 6360 Hz overtone)
+        g = (
+            env_ad(t - 0.01, 0.004, 0.15, 1.15)
+            + env_ad(t - 0.22, 0.004, 0.15, 1.15)
+            + env_ad(t - 0.43, 0.004, 0.19, 1.15)
+        )
+        piezo = (
+            0.62 * math.sin(TWO_PI * 3180.0 * t)
+            + 0.44 * math.sin(TWO_PI * 3255.0 * t)
+            + 0.22 * math.sin(TWO_PI * 6360.0 * t)
+        )
+        out[i] = soft_clip(piezo * g, 1.60)
+    return out
+
+
 SFX_MANIFEST: List[Tuple[str, Callable[[], List[float]]]] = [
     ("step_walk.wav", sfx_step_walk),
     ("step_sprint.wav", sfx_step_sprint),
@@ -1070,6 +1390,17 @@ SFX_MANIFEST: List[Tuple[str, Callable[[], List[float]]]] = [
     ("smoke_chirp.wav", sfx_smoke_chirp),
     ("decoy_ring.wav", sfx_decoy_ring),
     ("glass_score_trace.wav", sfx_glass_score_trace),
+    ("dog_growl.wav", sfx_dog_growl),
+    ("dog_bark.wav", sfx_dog_bark),
+    ("meat_chomp_sleep.wav", sfx_meat_chomp_sleep),
+    ("laser_hum_trip.wav", sfx_laser_hum_trip),
+    ("duffle_zip.wav", sfx_duffle_zip),
+    ("decoder_lock.wav", sfx_decoder_lock),
+    ("interceptor_siren.wav", sfx_interceptor_siren),
+    ("truck_horn_alarm.wav", sfx_truck_horn_alarm),
+    ("spike_tire_blowout.wav", sfx_spike_tire_blowout),
+    ("blowtorch_hiss.wav", sfx_blowtorch_hiss),
+    ("smoke_chirp_alarm.wav", sfx_smoke_chirp_alarm),
 ]
 
 

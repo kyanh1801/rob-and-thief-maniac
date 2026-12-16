@@ -40,7 +40,7 @@ func _process(delta: float) -> void:
 	_pulse_phase = fmod(_pulse_phase + delta * 2.6, TAU)
 	if _crt_light != null:
 		var has_perk: bool = not get_active_daily_perk().is_empty()
-		_crt_light.light_energy = (1.15 if has_perk else 0.72) + 0.14 * sin(_pulse_phase)
+		_crt_light.light_energy = (0.72 if has_perk else 0.48) + 0.06 * sin(_pulse_phase)
 
 
 func get_active_daily_perk() -> String:
@@ -169,7 +169,14 @@ func _refresh_screen_tint() -> void:
 	if _crt_light != null:
 		_crt_light.light_color = col
 	if _crt_mesh != null:
-		_crt_mesh.material_override = ModelLoaderHelper.make_flat_material(col, 0.1, 0.25, col * 1.15)
+		var crt_mat := StandardMaterial3D.new()
+		crt_mat.albedo_color = col * 0.78
+		crt_mat.metallic = 0.08
+		crt_mat.roughness = 0.28
+		crt_mat.emission_enabled = true
+		crt_mat.emission = col * 0.62
+		crt_mat.emission_energy_multiplier = 0.76
+		_crt_mesh.material_override = crt_mat
 
 
 func _ensure_nodes_and_visuals() -> void:
@@ -198,6 +205,7 @@ func _ensure_nodes_and_visuals() -> void:
 			_build_procedural_fallback()
 
 	_crt_mesh = visual_root.find_child("CRTGlass", true, false) as MeshInstance3D
+	_clamp_arcade_emission_recursive(visual_root, 0.80)
 	if _crt_light == null:
 		_crt_light = get_node_or_null("ArcadeCRTLight") as OmniLight3D
 		if _crt_light == null:
@@ -205,9 +213,29 @@ func _ensure_nodes_and_visuals() -> void:
 			_crt_light.name = "ArcadeCRTLight"
 			_crt_light.position = Vector3(0.0, 1.34, 0.48)
 			_crt_light.light_color = Color(0.24, 0.90, 0.96)
-			_crt_light.light_energy = 0.82
-			_crt_light.omni_range = 3.2
+			_crt_light.light_energy = 0.52
+			_crt_light.omni_range = 2.8
 			add_child(_crt_light)
+
+
+func _clamp_arcade_emission_recursive(node: Node, max_energy: float) -> void:
+	if node is MeshInstance3D:
+		var mi: MeshInstance3D = node as MeshInstance3D
+		if mi.material_override is StandardMaterial3D:
+			var mo: StandardMaterial3D = mi.material_override as StandardMaterial3D
+			if mo.emission_enabled and mo.emission_energy_multiplier > max_energy:
+				mo.emission_energy_multiplier = max_energy
+		elif mi.mesh != null:
+			for s_idx: int in range(mi.mesh.get_surface_count()):
+				var sm: Material = mi.get_surface_override_material(s_idx)
+				if sm == null:
+					sm = mi.mesh.surface_get_material(s_idx)
+				if sm is StandardMaterial3D:
+					var smat: StandardMaterial3D = sm as StandardMaterial3D
+					if smat.emission_enabled and smat.emission_energy_multiplier > max_energy:
+						smat.emission_energy_multiplier = max_energy
+	for ch: Node in node.get_children():
+		_clamp_arcade_emission_recursive(ch, max_energy)
 
 
 func _build_procedural_fallback() -> void:

@@ -36,6 +36,9 @@ const NPC_SWAT_RIFLE_GLB_PATH: String = "res://assets/models/weapons/npc_swat_ri
 const NPC_FLASHLIGHT_GLB_PATH: String = "res://assets/models/weapons/npc_flashlight.glb"
 
 const WALL_SOUND_OCCLUSION_FACTOR: float = 0.45
+const HOURLY_ROUTINE_DURATION_SECONDS: float = 20.0
+const HOURLY_ROUTINE_WALK_SPEED: float = 1.45
+const HOURLY_ROUTINE_WALK_DISTANCE: float = 3.5
 
 signal state_changed(old_state: int, new_state: int)
 signal woke_up_from_noise(noise_pos: Vector3, source_type: String)
@@ -51,6 +54,8 @@ signal player_handcuffed(officer: NPCBrain3D, player: Node3D)
 signal open_door_investigated(npc: NPCBrain3D, door: Node3D)
 signal decoy_lure_investigated(npc: NPCBrain3D, lure_pos: Vector3)
 signal missing_vip_loot_noticed(npc: NPCBrain3D, item_id: String, pedestal_pos: Vector3)
+signal hourly_routine_started(npc: NPCBrain3D, hour: int, target_pos: Vector3)
+signal hourly_routine_completed(npc: NPCBrain3D, hour: int)
 
 @export var role: NPCRole = NPCRole.CIVILIAN
 @export var npc_display_name_vi: String = "Dân Thường"
@@ -130,6 +135,14 @@ var _active_missing_loot_check: bool = false
 var _memorized_vip_loot: Array[Dictionary] = []
 var _vip_loot_memorized_once: bool = false
 var last_missing_loot_spot: Vector3 = Vector3.INF
+var _was_ever_knocked_out: bool = false
+var _is_in_hourly_routine: bool = false
+var _hourly_routine_hour: int = -1
+var _hourly_routine_timer: float = 0.0
+var _routine_bed_pos: Vector3 = Vector3.ZERO
+var _routine_bed_yaw: float = 0.0
+var _routine_kitchen_pos: Vector3 = Vector3.ZERO
+var _routine_light_switch: Node3D = null
 var _investigating_open_door: Node3D = null
 var _last_ragdoll_impulse: Vector3 = Vector3.ZERO
 var _ragdoll_settle_tween: Tween = null
@@ -220,6 +233,7 @@ func _ready() -> void:
 	_ensure_structure()
 	_build_default_waypoints()
 	_connect_noise_bus()
+	_connect_night_hour_chime()
 	_initialize_starting_state()
 	_update_physics_layers_for_state()
 	_update_sleep_visuals()
@@ -973,14 +987,19 @@ func compute_effective_noise_radius(noise_pos: Vector3, base_radius: float, sour
 		if (src_lower.contains("sprint") and adjusted_base > 5.5) or (not src_lower.contains("sprint") and adjusted_base > 2.5):
 			adjusted_base *= 0.50
 
-	# Fake camera alarms broadcast electronically; indoor smoke_alarm sirens pierce interior partitions at 0.85x
+	# Fake camera alarms broadcast electronically; smoke_alarm / dog_bark / laser_alarm pierce partitions at 0.85x
 	var occluded: bool = false
 	if not src_lower.contains("fake_camera"):
 		occluded = is_noise_occluded_by_wall(noise_pos)
 	last_noise_was_wall_occluded = occluded
 	var wall_mult: float = 1.0
 	if occluded:
-		wall_mult = 0.85 if src_lower.contains("smoke_alarm") else WALL_SOUND_OCCLUSION_FACTOR
+		var is_piercing_alarm: bool = (
+			src_lower.contains("smoke_alarm")
+			or src_lower.contains("dog_bark")
+			or src_lower.contains("laser_alarm")
+		)
+		wall_mult = 0.85 if is_piercing_alarm else WALL_SOUND_OCCLUSION_FACTOR
 	last_effective_noise_radius = adjusted_base * wall_mult * hearing_sensitivity
 	return last_effective_noise_radius
 
@@ -1000,14 +1019,18 @@ func hear_noise(noise_pos: Vector3, radius: float, source_type: String = "", _pe
 		return false
 
 	var is_decoy_lure: bool = src_lower == "audio_decoy_lure" or src_lower.contains("decoy_lure")
-	var is_smoke_alarm: bool = src_lower.contains("smoke_alarm")
+	var is_high_alert_alarm: bool = (
+		src_lower.contains("smoke_alarm")
+		or src_lower.contains("dog_bark")
+		or src_lower.contains("laser_alarm")
+	)
 
 	# Civilian asleep at 21:00 -> wakes up permanently for the night!
 	if state == State.SLEEPING:
 		wake_up_permanently(noise_pos, source_type)
 		if is_decoy_lure:
 			_apply_decoy_lure_investigation(noise_pos)
-		elif is_smoke_alarm:
+		elif is_high_alert_alarm:
 			_apply_smoke_alarm_investigation(noise_pos)
 		return true
 
@@ -1019,8 +1042,8 @@ func hear_noise(noise_pos: Vector3, radius: float, source_type: String = "", _pe
 				return true
 		return false
 
-	# 2. SmokeDetector3D "smoke_alarm" siren: overrides decoys & rushes nearby Guards/Police/Civilians to the gassed room!
-	if is_smoke_alarm and state not in [State.CALLING_POLICE_5S, State.COMBAT_CHASE]:
+	# 2. SmokeDetector3D / GuardDog3D bark / LaserTripwire3D alarm: overrides decoys & rushes nearby NPCs!
+	if is_high_alert_alarm and state not in [State.CALLING_POLICE_5S, State.COMBAT_CHASE]:
 		_apply_smoke_alarm_investigation(noise_pos)
 		return true
 
@@ -1183,13 +1206,19 @@ func _physics_process(delta: float) -> void:
 
 func _apply_gravity_and_friction(delta: float) -> void:
 	if not is_on_floor():
-		velocity.y -= 18.0 * delta
+		if state == State.SLEEPING and not _has_floor_below_point(_safe_world_pos()):
+			velocity.y = 0.0
+		else:
+			velocity.y -= 18.0 * delta
 	elif velocity.y < 0.0:
 		velocity.y = 0.0
 	velocity.x = move_toward(velocity.x, 0.0, 14.0 * delta)
 	velocity.z = move_toward(velocity.z, 0.0, 14.0 * delta)
 	if velocity.length_squared() > 0.0004:
-		move_and_slide()
+		if _is_in_hourly_routine and not Engine.is_in_physics_frame():
+			move_and_collide(velocity * delta)
+		else:
+			move_and_slide()
 
 
 func _move_toward_point(target_pos: Vector3, move_spd: float, delta: float) -> float:
@@ -1216,11 +1245,17 @@ func _move_toward_point(target_pos: Vector3, move_spd: float, delta: float) -> f
 		visual_root.rotation.y = lerp_angle(visual_root.rotation.y, target_yaw, minf(1.0, 10.0 * delta))
 
 	if not is_on_floor():
-		velocity.y -= 18.0 * delta
+		if _is_in_hourly_routine and not _has_floor_below_point(_routine_bed_pos):
+			velocity.y = 0.0
+		else:
+			velocity.y -= 18.0 * delta
 	elif velocity.y < 0.0:
 		velocity.y = 0.0
 
-	move_and_slide()
+	if _is_in_hourly_routine and not Engine.is_in_physics_frame():
+		move_and_collide(velocity * delta)
+	else:
+		move_and_slide()
 
 	# Anti-wall-rubbing telemetry & stuck recovery
 	if is_on_wall():
@@ -1361,6 +1396,10 @@ func _pick_unobstructed_escape_point() -> Vector3:
 
 
 func _process_patrol(delta: float) -> void:
+	if _is_in_hourly_routine and state == State.IDLE_PATROL:
+		_process_hourly_household_routine(delta)
+		return
+
 	if role in [NPCRole.POLICE, NPCRole.SWAT] and _get_wanted_stars() >= (3 if role == NPCRole.SWAT else 1):
 		if has_threat_pos:
 			var dist_inc: float = _move_toward_point(last_known_threat_pos, chase_speed * 0.9, delta)
@@ -2363,6 +2402,7 @@ func knockout_npc(
 		_cancel_police_call(true)
 
 	has_woken_permanently = true
+	_was_ever_knocked_out = true
 	ko_hp = 0.0
 	if state == State.ZIP_TIED:
 		apply_ragdoll_impulse(impulse * 0.5)
@@ -2393,6 +2433,7 @@ func apply_ac_sleep_gas(duration: float = 60.0) -> bool:
 		_cancel_police_call(true)
 
 	was_gassed_silently = true
+	_was_ever_knocked_out = true
 	has_woken_permanently = true
 	_investigating_open_door = null
 	current_target_player = null
@@ -2438,6 +2479,7 @@ func eliminate_npc(
 
 	_play_sfx_3d("hit_blade", _safe_world_pos(), -1.5)
 	_investigating_open_door = null
+	_was_ever_knocked_out = true
 	hp = 0.0
 	ko_hp = 0.0
 	ko_recovery_timer = 0.0
@@ -3171,6 +3213,8 @@ func _update_physics_layers_for_state() -> void:
 
 
 func _set_state(new_state: State) -> void:
+	if _is_in_hourly_routine and new_state not in [State.IDLE_PATROL, State.SLEEPING]:
+		_abort_hourly_household_routine()
 	if is_incapacitated() or new_state in [State.KNOCKED_OUT, State.ZIP_TIED, State.ELIMINATED]:
 		suspicion_level = 0.0
 		lost_los_timer = 0.0
@@ -3485,7 +3529,7 @@ func _set_wanted_stars_to_swat() -> int:
 func _broadcast_police_dispatch(incident_pos: Vector3, wanted_stars: int, is_lethal: bool) -> void:
 	if not is_inside_tree():
 		return
-	for group_name: String in ["police_station", "wanted_spawner"]:
+	for group_name: String in ["police_station", "wanted_spawner", "police_interceptor"]:
 		for node: Node in get_tree().get_nodes_in_group(group_name):
 			if node.has_method("on_police_incident_reported"):
 				node.call("on_police_incident_reported", incident_pos, wanted_stars, is_lethal)
@@ -3815,3 +3859,213 @@ func _ray_unobstructed_by_wall(from_pos: Vector3, to_pos: Vector3) -> bool:
 	query.exclude = [get_rid()]
 	var hit: Dictionary = space.intersect_ray(query)
 	return hit.is_empty()
+
+
+## Wave C1: Living Night Household Hourly Schedules (01:00 / 03:00 20s Midnight Kitchen Water Check)
+
+func _connect_night_hour_chime() -> void:
+	if not is_inside_tree():
+		return
+	var gs: Node = get_tree().root.get_node_or_null("GameSession")
+	if gs != null and gs.has_signal("night_hour_chime"):
+		var cb: Callable = Callable(self, "_on_night_hour_chime")
+		if not gs.is_connected("night_hour_chime", cb):
+			gs.connect("night_hour_chime", cb)
+
+
+func _on_night_hour_chime(in_game_hour: int) -> void:
+	if not is_network_authority():
+		return
+	trigger_hourly_household_routine(in_game_hour)
+
+
+func is_performing_hourly_routine() -> bool:
+	return _is_in_hourly_routine and state == State.IDLE_PATROL and not is_incapacitated()
+
+
+func get_hourly_routine_speed() -> float:
+	return HOURLY_ROUTINE_WALK_SPEED
+
+
+func trigger_hourly_household_routine(hour: int) -> bool:
+	var norm_hour: int = ((hour % 24) + 24) % 24
+	if norm_hour != 1 and norm_hour != 3:
+		return false
+	if role != NPCRole.CIVILIAN:
+		return false
+	if state != State.SLEEPING or is_incapacitated():
+		return false
+	if has_woken_permanently or was_gassed_silently or _was_ever_knocked_out:
+		return false
+
+	_routine_bed_pos = _safe_world_pos()
+	_routine_bed_yaw = visual_root.rotation.y if visual_root != null else 0.0
+	_routine_kitchen_pos = _pick_midnight_routine_target_pos(_routine_bed_pos, HOURLY_ROUTINE_WALK_DISTANCE)
+	_routine_light_switch = _find_nearby_room_light_switch(11.5)
+	_set_routine_light_switch_on(true)
+
+	_is_in_hourly_routine = true
+	_hourly_routine_hour = norm_hour
+	_hourly_routine_timer = HOURLY_ROUTINE_DURATION_SECONDS
+	_set_state(State.IDLE_PATROL)
+	_set_ragdoll_pose(false)
+	hourly_routine_started.emit(self, norm_hour, _routine_kitchen_pos)
+	return true
+
+
+func _process_hourly_household_routine(delta: float) -> void:
+	var dt: float = maxf(delta, 0.0)
+	_hourly_routine_timer -= dt
+
+	if _hourly_routine_timer > 4.5:
+		var dist_out: float = _move_toward_point(_routine_kitchen_pos, HOURLY_ROUTINE_WALK_SPEED, dt)
+		_clamp_floorless_routine_elevation()
+		if dist_out <= 0.28 and visual_root != null:
+			visual_root.rotation.y += sin(_hourly_routine_timer * 1.15) * 0.45 * dt
+		return
+
+	if _hourly_routine_timer > 0.0:
+		_move_toward_point(_routine_bed_pos, HOURLY_ROUTINE_WALK_SPEED, dt)
+		_clamp_floorless_routine_elevation()
+		return
+
+	_complete_hourly_household_routine()
+
+
+func _clamp_floorless_routine_elevation() -> void:
+	if is_on_floor() or not is_inside_tree():
+		return
+	if global_position.y < _routine_bed_pos.y - 0.02 and not _has_floor_below_point(_routine_bed_pos):
+		global_position.y = _routine_bed_pos.y
+		velocity.y = 0.0
+
+
+func _has_floor_below_point(origin: Vector3) -> bool:
+	if not is_inside_tree() or get_world_3d() == null:
+		return false
+	var space: PhysicsDirectSpaceState3D = get_world_3d().direct_space_state
+	if space == null:
+		return false
+	var q: PhysicsRayQueryParameters3D = PhysicsRayQueryParameters3D.create(
+		origin + Vector3(0.0, 0.5, 0.0),
+		origin + Vector3(0.0, -3.5, 0.0),
+		LAYER_WORLD_WALL
+	)
+	q.collide_with_areas = false
+	q.collide_with_bodies = true
+	q.exclude = [get_rid()]
+	return not space.intersect_ray(q).is_empty()
+
+
+func _complete_hourly_household_routine() -> void:
+	var completed_hour: int = _hourly_routine_hour
+	_set_routine_light_switch_on(false)
+
+	_is_in_hourly_routine = false
+	_hourly_routine_hour = -1
+	_hourly_routine_timer = 0.0
+	_routine_light_switch = null
+	has_woken_permanently = false
+	suspicion_level = 0.0
+	velocity = Vector3.ZERO
+
+	if is_inside_tree():
+		global_position = _routine_bed_pos
+	else:
+		position = _routine_bed_pos
+	if visual_root != null:
+		visual_root.rotation.y = _routine_bed_yaw
+
+	_set_state(State.SLEEPING)
+	_set_ragdoll_pose(false)
+	hourly_routine_completed.emit(self, completed_hour)
+
+
+func _abort_hourly_household_routine() -> void:
+	if not _is_in_hourly_routine:
+		return
+	_is_in_hourly_routine = false
+	_hourly_routine_hour = -1
+	_hourly_routine_timer = 0.0
+	_routine_light_switch = null
+	has_woken_permanently = true
+
+
+func _pick_midnight_routine_target_pos(bed_pos: Vector3, desired_dist: float = 3.5) -> Vector3:
+	var candidate_dirs: Array[Vector3] = [
+		Vector3(0.0, 0.0, 1.0),
+		Vector3(0.34, 0.0, 0.94).normalized(),
+		Vector3(-0.34, 0.0, 0.94).normalized(),
+		Vector3(1.0, 0.0, 0.0),
+		Vector3(-1.0, 0.0, 0.0),
+		Vector3(0.0, 0.0, -1.0),
+	]
+	if not is_inside_tree() or get_world_3d() == null:
+		return bed_pos + Vector3(0.0, 0.0, desired_dist)
+	var space: PhysicsDirectSpaceState3D = get_world_3d().direct_space_state
+	if space == null:
+		return bed_pos + Vector3(0.0, 0.0, desired_dist)
+
+	var probe_origin: Vector3 = bed_pos + Vector3(0.0, 0.85, 0.0)
+	var excl: Array[RID] = [get_rid()]
+	var best_pt: Vector3 = bed_pos + Vector3(0.0, 0.0, desired_dist)
+	var best_free: float = -1.0
+
+	for dir: Vector3 in candidate_dirs:
+		var hit: Dictionary = _cast_steer_ray(space, probe_origin, dir, desired_dist + 0.45, MASK_VISION_AND_COVER, excl)
+		if hit.is_empty():
+			return bed_pos + dir * desired_dist
+		var free_d: float = maxf(0.0, probe_origin.distance_to(hit["position"] as Vector3) - 0.45)
+		if free_d > best_free:
+			best_free = free_d
+			best_pt = bed_pos + dir * minf(free_d, desired_dist)
+	return best_pt
+
+
+func _find_nearby_room_light_switch(max_dist: float = 11.5) -> Node3D:
+	if not is_inside_tree() or get_tree() == null:
+		return null
+	var self_pos: Vector3 = _safe_world_pos()
+	var sample_pt: Vector3 = self_pos + Vector3(0.0, 0.6, 0.0)
+	var best_zone_match: Node3D = null
+	var best_zone_dist: float = INF
+	var best_near: Node3D = null
+	var best_near_dist: float = max_dist
+
+	var candidates: Array[Node] = []
+	for g_name: String in ["light_switch", "room_light_controller"]:
+		for n: Node in get_tree().get_nodes_in_group(g_name):
+			if n != null and not candidates.has(n):
+				candidates.append(n)
+
+	for node: Node in candidates:
+		if not (node is Node3D) or not is_instance_valid(node):
+			continue
+		var sw: Node3D = node as Node3D
+		if not sw.is_inside_tree():
+			continue
+		var d: float = self_pos.distance_to(sw.global_position)
+		if sw.has_method("get_world_zone_aabb"):
+			var aabb_var: Variant = sw.call("get_world_zone_aabb")
+			if aabb_var is AABB and (aabb_var as AABB).has_point(sample_pt) and d <= max_dist + 4.0:
+				if d < best_zone_dist:
+					best_zone_dist = d
+					best_zone_match = sw
+		if d <= best_near_dist:
+			best_near_dist = d
+			best_near = sw
+
+	return best_zone_match if best_zone_match != null else best_near
+
+
+func _set_routine_light_switch_on(turn_on: bool) -> void:
+	if _routine_light_switch == null or not is_instance_valid(_routine_light_switch):
+		return
+	if _routine_light_switch.has_method("set_lights_state"):
+		_routine_light_switch.call("set_lights_state", turn_on, 1, false)
+	elif "lights_on" in _routine_light_switch:
+		var cur_on: bool = bool(_routine_light_switch.get("lights_on"))
+		if cur_on != turn_on and _routine_light_switch.has_method("toggle_lights"):
+			_routine_light_switch.call("toggle_lights", 1)
+		else:
+			_routine_light_switch.set("lights_on", turn_on)

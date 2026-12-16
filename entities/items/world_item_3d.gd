@@ -9,6 +9,7 @@ signal item_picked_up(item_id: String, peer_id: int)
 signal item_impact_noise_emitted(world_pos: Vector3, radius: float)
 signal item_condition_dented(new_condition_pct: float, impact_speed: float)
 signal item_condition_restored(new_condition_pct: float, by_peer_id: int)
+signal item_decoded_boosted(new_effective_value: int, by_peer_id: int)
 
 const LAYER_WORLD_WALL: int = 1 << 0
 const LAYER_DOOR_BREAKABLE: int = 1 << 1
@@ -26,13 +27,17 @@ const LAYER_VEHICLE_BODY: int = 1 << 6
 @export var special_clue_id: String = ""
 @export var stack_count: int = 1
 @export var brought_before_heist: bool = false
+@export var prior_night_extracted: bool = false
 @export var is_fragile: bool = false
 @export var condition_pct: float = 100.0
 @export var card_hidden_balance: int = -1
+@export var is_decoded_boosted: bool = false
 
 var is_being_carried: bool = false
 var carrier_peer_id: int = 0
 var is_sold_or_consumed: bool = false
+var detached_from_container: bool = false
+var carried_duffle_payload: Array[Dictionary] = []
 var _pickup_locked: bool = false
 
 var _prev_linear_velocity: Vector3 = Vector3.ZERO
@@ -92,6 +97,9 @@ func setup_from_item_id(
 	condition_pct = 100.0
 	is_fragile = false
 	card_hidden_balance = -1
+	is_decoded_boosted = false
+	detached_from_container = false
+	carried_duffle_payload.clear()
 	_peak_airborne_speed = 0.0
 	if p_force_stolen_flag >= 0:
 		override_stolen_flag = true
@@ -106,6 +114,9 @@ func setup_from_item_id(
 func configure_from_slot_dict(slot_data: Dictionary) -> void:
 	item_id = str(slot_data.get("item_id", item_id))
 	brought_before_heist = bool(slot_data.get("brought_before_heist", brought_before_heist))
+	prior_night_extracted = bool(slot_data.get("prior_night_extracted", prior_night_extracted))
+	if prior_night_extracted:
+		brought_before_heist = true
 	stack_count = maxi(1, int(slot_data.get("count", 1)))
 	if slot_data.has("is_stolen_loot"):
 		override_stolen_flag = true
@@ -118,32 +129,109 @@ func configure_from_slot_dict(slot_data: Dictionary) -> void:
 		condition_pct = clampf(float(slot_data["condition_pct"]), 25.0, 100.0)
 	if slot_data.has("card_hidden_balance"):
 		card_hidden_balance = int(slot_data["card_hidden_balance"])
+	is_decoded_boosted = bool(slot_data.get("is_decoded_boosted", is_decoded_boosted))
+	if slot_data.has("carried_duffle_payload") and slot_data["carried_duffle_payload"] is Array:
+		carried_duffle_payload.clear()
+		for raw_e: Variant in (slot_data["carried_duffle_payload"] as Array):
+			if raw_e is Dictionary:
+				carried_duffle_payload.append((raw_e as Dictionary).duplicate(true))
 	if is_inside_tree():
 		_ensure_child_nodes()
 	_apply_item_metadata()
 
 
 func to_slot_dict() -> Dictionary:
-	return {
+	var out: Dictionary = {
 		"item_id": item_id,
 		"display_name_vi": display_name_vi,
 		"base_value": maxi(0, base_value),
 		"effective_value": get_effective_value(),
 		"condition_pct": condition_pct,
 		"is_fragile": is_fragile,
+		"is_decoded_boosted": is_decoded_boosted,
 		"card_hidden_balance": get_or_roll_card_balance() if ModelLoaderHelper.is_bank_card_item(self, item_id) else -1,
 		"is_stolen_loot": is_stolen_loot,
-		"brought_before_heist": brought_before_heist,
+		"brought_before_heist": brought_before_heist or prior_night_extracted,
+		"prior_night_extracted": prior_night_extracted or (brought_before_heist and is_stolen_loot),
 		"special_clue_id": special_clue_id,
 		"count": stack_count,
 	}
+	if not carried_duffle_payload.is_empty():
+		out["carried_duffle_payload"] = get_duffle_payload()
+	return out
 
 
 func get_effective_value() -> int:
 	var raw_val: int = maxi(0, base_value)
-	if raw_val <= 0 or condition_pct >= 99.95:
-		return raw_val
-	return maxi(1, roundi(float(raw_val) * clampf(condition_pct / 100.0, 0.25, 1.0)))
+	if raw_val <= 0:
+		return 0
+	var val_f: float = float(raw_val)
+	if condition_pct < 99.95:
+		val_f *= clampf(condition_pct / 100.0, 0.25, 1.0)
+	if is_decoded_boosted:
+		val_f *= 1.35
+	return maxi(1, roundi(val_f))
+
+
+func has_duffle_payload() -> bool:
+	return not carried_duffle_payload.is_empty()
+
+
+func get_duffle_payload() -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	for e: Dictionary in carried_duffle_payload:
+		out.append(e.duplicate(true))
+	return out
+
+
+func get_duffle_payload_count() -> int:
+	return carried_duffle_payload.size()
+
+
+func get_duffle_payload_total_value() -> int:
+	var sum_val: int = 0
+	for e: Dictionary in carried_duffle_payload:
+		sum_val += ModelLoaderHelper.compute_slot_dict_effective_value(self, e)
+	return sum_val
+
+
+func set_duffle_payload(items: Array) -> void:
+	carried_duffle_payload.clear()
+	for raw_e: Variant in items:
+		if raw_e is Dictionary:
+			var dup: Dictionary = (raw_e as Dictionary).duplicate(true)
+			dup["effective_value"] = ModelLoaderHelper.compute_slot_dict_effective_value(self, dup)
+			carried_duffle_payload.append(dup)
+	if ModelLoaderHelper.is_online_multiplayer(self) and ModelLoaderHelper.is_host_authority(self) and is_inside_tree():
+		_rpc_sync_duffle_payload.rpc(carried_duffle_payload)
+
+
+@rpc("authority", "call_remote", "reliable")
+func _rpc_sync_duffle_payload(synced_items: Array) -> void:
+	carried_duffle_payload.clear()
+	for raw_e: Variant in synced_items:
+		if raw_e is Dictionary:
+			carried_duffle_payload.append((raw_e as Dictionary).duplicate(true))
+
+
+func apply_decoded_boost(by_peer_id: int = 1) -> bool:
+	if is_decoded_boosted or is_sold_or_consumed:
+		return false
+	is_decoded_boosted = true
+	var pos: Vector3 = global_position if is_inside_tree() else position
+	ModelLoaderHelper.play_sfx_3d(self, "decoder_lock", pos, -0.5, 0.04, false)
+	if ModelLoaderHelper.is_online_multiplayer(self) and ModelLoaderHelper.is_host_authority(self) and is_inside_tree():
+		_rpc_sync_decoded_boost.rpc(true, by_peer_id)
+	item_decoded_boosted.emit(get_effective_value(), by_peer_id)
+	return true
+
+
+@rpc("authority", "call_remote", "reliable")
+func _rpc_sync_decoded_boost(boosted_now: bool, by_peer_id: int) -> void:
+	is_decoded_boosted = boosted_now
+	var pos: Vector3 = global_position if is_inside_tree() else position
+	ModelLoaderHelper.play_sfx_3d(self, "decoder_lock", pos, -1.0, 0.04, false)
+	item_decoded_boosted.emit(get_effective_value(), by_peer_id)
 
 
 func get_or_roll_card_balance() -> int:
@@ -177,9 +265,13 @@ func is_light_carryable_loot() -> bool:
 
 func get_interaction_prompt() -> String:
 	var label: String = display_name_vi if not display_name_vi.is_empty() else item_id
+	if ModelLoaderHelper.is_duffle_bag_item(item_id) and not carried_duffle_payload.is_empty():
+		return "[E] Nhặt %s (%d/4 món • +$%d)" % [label, carried_duffle_payload.size(), get_duffle_payload_total_value()]
 	var cond_suffix: String = ""
 	if is_fragile and condition_pct < 99.5:
 		cond_suffix = " [Độ mới: %d%%]" % roundi(condition_pct)
+	if is_decoded_boosted:
+		cond_suffix += " [Giải mã x1.35]"
 	if is_heavy_two_handed:
 		return "[E] Bê %s%s (Vật nặng 2 tay)" % [label, cond_suffix]
 	if is_light_carryable_loot():
@@ -284,6 +376,20 @@ func _execute_authoritative_pickup(peer_id: int, player: Node) -> bool:
 	if added_to_hb:
 		if not special_clue_id.is_empty():
 			ModelLoaderHelper.register_special_clue(self, special_clue_id)
+		if ModelLoaderHelper.is_duffle_bag_item(item_id) and not carried_duffle_payload.is_empty():
+			var overflow_entries: Array[Dictionary] = []
+			for p_entry: Dictionary in carried_duffle_payload:
+				if not ModelLoaderHelper.pack_item_into_duffle(self, peer_id, p_entry, 4):
+					overflow_entries.append(p_entry)
+			if not overflow_entries.is_empty() and is_inside_tree() and get_parent() != null:
+				var item_ps: PackedScene = load("res://entities/items/world_item_3d.tscn") as PackedScene
+				if item_ps != null:
+					for ov_idx: int in range(overflow_entries.size()):
+						var ov_wi: WorldItem3D = item_ps.instantiate() as WorldItem3D
+						ov_wi.name = "DuffleOverflow_%d_%d" % [peer_id, ov_idx]
+						get_parent().add_child(ov_wi)
+						ov_wi.global_position = global_position + Vector3(float(ov_idx) * 0.18, 0.22, 0.0)
+						ov_wi.configure_from_slot_dict(overflow_entries[ov_idx])
 		_consume_and_despawn_everywhere(peer_id)
 		return true
 
@@ -383,6 +489,7 @@ func _rpc_confirm_pocket_and_despawn(peer_id: int, slot_idx: int, select_slot_af
 
 func _apply_local_consume(peer_id: int) -> void:
 	is_sold_or_consumed = true
+	detached_from_container = true
 	_pickup_locked = true
 	if carrier_peer_id > 0:
 		var carrier: Node3D = ModelLoaderHelper.find_player_by_peer_id(self, carrier_peer_id)
@@ -412,6 +519,7 @@ func _rpc_sync_carried_state(carried: bool, by_peer_id: int) -> void:
 func set_carried_state(carried: bool, by_peer_id: int = 0) -> void:
 	is_being_carried = carried
 	if carried:
+		detached_from_container = true
 		_pickup_locked = true
 		carrier_peer_id = by_peer_id
 		freeze = true
@@ -430,6 +538,8 @@ func arm_throw_or_drop(by_peer_id: int, impulse: Vector3) -> void:
 	set_carried_state(false, by_peer_id)
 	carrier_peer_id = by_peer_id
 	var init_vel: Vector3 = impulse / maxf(mass, 0.1)
+	if init_vel.length() > 3.5 and has_meta("trunk_reentry_block_until_msec"):
+		remove_meta("trunk_reentry_block_until_msec")
 	_prev_linear_velocity = init_vel
 	_peak_airborne_speed = init_vel.length()
 	apply_central_impulse(impulse)

@@ -197,7 +197,7 @@ static func add_window_frame_trim_x(
 	add_static_box(parent, "%s_SillLedge" % prefix, Vector3(cx, center_base_pos.y + maxf(sill_h - 0.03, 0.04), cz), Vector3(win_w + 0.24, 0.06, frame_d + 0.08), trim_mat, false)
 
 
-## Non-colliding doorway casing jambs and header lintel along a Z-axis wall.
+## Non-colliding doorway casing jambs, header lintel, and light-sealing rabbet stop along a Z-axis wall.
 static func add_door_frame_trim_z(
 	parent: Node3D,
 	prefix: String,
@@ -210,11 +210,39 @@ static func add_door_frame_trim_z(
 ) -> void:
 	var frame_d: float = thick + 0.08
 	var jamb_w: float = 0.09
+	var rabbet_w: float = 0.036
 	var cx: float = center_base_pos.x
 	var cz: float = center_base_pos.z + door_offset_z
 	add_static_box(parent, "%s_JambA" % prefix, Vector3(cx, door_h * 0.5, cz - door_w * 0.5 - jamb_w * 0.5), Vector3(frame_d, door_h + 0.08, jamb_w), trim_mat, false)
 	add_static_box(parent, "%s_JambB" % prefix, Vector3(cx, door_h * 0.5, cz + door_w * 0.5 + jamb_w * 0.5), Vector3(frame_d, door_h + 0.08, jamb_w), trim_mat, false)
 	add_static_box(parent, "%s_HeaderTrim" % prefix, Vector3(cx, door_h + 0.07, cz), Vector3(frame_d + 0.04, 0.12, door_w + 0.28), trim_mat, false)
+	add_static_box(parent, "%s_RabbetA" % prefix, Vector3(cx, door_h * 0.5, cz - door_w * 0.5 + rabbet_w * 0.35), Vector3(thick + 0.02, door_h + 0.02, rabbet_w), trim_mat, false)
+	add_static_box(parent, "%s_RabbetB" % prefix, Vector3(cx, door_h * 0.5, cz + door_w * 0.5 - rabbet_w * 0.35), Vector3(thick + 0.02, door_h + 0.02, rabbet_w), trim_mat, false)
+	add_static_box(parent, "%s_RabbetTop" % prefix, Vector3(cx, door_h - rabbet_w * 0.35, cz), Vector3(thick + 0.02, rabbet_w, door_w + 0.04), trim_mat, false)
+
+
+## Non-colliding doorway casing jambs, header lintel, and light-sealing rabbet stop along an X-axis wall.
+static func add_door_frame_trim_x(
+	parent: Node3D,
+	prefix: String,
+	center_base_pos: Vector3,
+	door_offset_x: float,
+	door_w: float,
+	door_h: float,
+	thick: float,
+	trim_mat: Material
+) -> void:
+	var frame_d: float = thick + 0.08
+	var jamb_w: float = 0.09
+	var rabbet_w: float = 0.036
+	var cx: float = center_base_pos.x + door_offset_x
+	var cz: float = center_base_pos.z
+	add_static_box(parent, "%s_JambL" % prefix, Vector3(cx - door_w * 0.5 - jamb_w * 0.5, door_h * 0.5, cz), Vector3(jamb_w, door_h + 0.08, frame_d), trim_mat, false)
+	add_static_box(parent, "%s_JambR" % prefix, Vector3(cx + door_w * 0.5 + jamb_w * 0.5, door_h * 0.5, cz), Vector3(jamb_w, door_h + 0.08, frame_d), trim_mat, false)
+	add_static_box(parent, "%s_HeaderTrim" % prefix, Vector3(cx, door_h + 0.07, cz), Vector3(door_w + 0.28, 0.12, frame_d + 0.04), trim_mat, false)
+	add_static_box(parent, "%s_RabbetL" % prefix, Vector3(cx - door_w * 0.5 + rabbet_w * 0.35, door_h * 0.5, cz), Vector3(rabbet_w, door_h + 0.02, thick + 0.02), trim_mat, false)
+	add_static_box(parent, "%s_RabbetR" % prefix, Vector3(cx + door_w * 0.5 - rabbet_w * 0.35, door_h * 0.5, cz), Vector3(rabbet_w, door_h + 0.02, thick + 0.02), trim_mat, false)
+	add_static_box(parent, "%s_RabbetTop" % prefix, Vector3(cx, door_h - rabbet_w * 0.35, cz), Vector3(door_w + 0.04, rabbet_w, thick + 0.02), trim_mat, false)
 
 
 ## Adds a gentle climbable sill ramp on both sides of a window sill so a crouched
@@ -677,10 +705,11 @@ static func add_hanging_industrial_lamp(
 
 	var fill: OmniLight3D = OmniLight3D.new()
 	fill.name = "BounceFill"
-	fill.position = Vector3(0.0, -drop_len - 0.35, 0.0)
+	fill.position = Vector3(0.0, -drop_len - 0.78, 0.0)
 	fill.light_color = light_color
-	fill.light_energy = spot_energy * 0.32
-	fill.omni_range = spot_range * 0.78
+	fill.light_energy = spot_energy * 0.14
+	fill.omni_range = spot_range * 0.50
+	fill.omni_attenuation = 1.45
 	fixture.add_child(fill)
 
 	return fixture
@@ -757,30 +786,65 @@ static func add_street_lamp(parent: Node3D, node_name: String, pos: Vector3, lig
 	omni.omni_range = 12.5
 	root_n.add_child(omni)
 
-	# Subtle warm volumetric light-shaft cone halo under streetlamp (`alpha = 0.055`, feathered ground fade)
+	# Subtle warm volumetric light-shaft cone halo under streetlamp (Fresnel + camera near-fade shader -> 0 hard clipping!)
 	var halo_mi: MeshInstance3D = MeshInstance3D.new()
 	halo_mi.name = "VolumetricLampHalo"
 	var halo_cyl: CylinderMesh = CylinderMesh.new()
 	halo_cyl.top_radius = 0.22
 	halo_cyl.bottom_radius = 2.65
 	halo_cyl.height = 4.55
-	halo_cyl.radial_segments = 14
+	halo_cyl.radial_segments = 32
+	halo_cyl.rings = 4
 	halo_cyl.cap_top = false
 	halo_cyl.cap_bottom = false
 	halo_mi.mesh = halo_cyl
 	halo_mi.position = Vector3(arm_dir * 0.78, 2.36, 0.0)
 	halo_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	var halo_mat: StandardMaterial3D = StandardMaterial3D.new()
-	halo_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	halo_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	halo_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
-	halo_mat.no_depth_test = false
-	halo_mat.albedo_color = Color(light_color.r, light_color.g, light_color.b, 0.055)
-	halo_mat.proximity_fade_enabled = true
-	halo_mat.proximity_fade_distance = 0.85
-	halo_mi.material_override = halo_mat
+	halo_mi.material_override = make_volumetric_beam_material(light_color)
 	root_n.add_child(halo_mi)
 	return root_n
+
+
+static var _volumetric_beam_shader_cache: Shader = null
+
+
+static func make_volumetric_beam_material(light_color: Color = Color(1.0, 0.86, 0.62)) -> ShaderMaterial:
+	var sh: Shader = _volumetric_beam_shader_cache
+	if sh == null:
+		var beam_path: String = "res://assets/shaders/volumetric_beam.gdshader"
+		if ResourceLoader.exists(beam_path):
+			sh = load(beam_path) as Shader
+			_volumetric_beam_shader_cache = sh
+		elif FileAccess.file_exists(beam_path):
+			var code_disk: String = FileAccess.get_file_as_string(beam_path)
+			if not code_disk.is_empty():
+				sh = Shader.new()
+				sh.code = code_disk
+				_volumetric_beam_shader_cache = sh
+
+	if sh == null:
+		sh = Shader.new()
+		sh.code = """shader_type spatial;
+render_mode blend_add, depth_draw_never, cull_disabled, unshaded;
+uniform vec4 beam_color : source_color = vec4(1.0, 0.86, 0.62, 0.085);
+void fragment() {
+	float fresnel = pow(clamp(abs(dot(normalize(NORMAL), normalize(VIEW))), 0.0, 1.0), 1.85);
+	float cam_fade = smoothstep(0.65, 2.35, length(VERTEX));
+	float v_fade = smoothstep(0.0, 0.14, UV.y) * (1.0 - smoothstep(0.18, 1.0, UV.y));
+	ALBEDO = beam_color.rgb;
+	ALPHA = beam_color.a * fresnel * cam_fade * v_fade;
+}
+"""
+
+	var smat: ShaderMaterial = ShaderMaterial.new()
+	smat.shader = sh
+	for u_info: Dictionary in sh.get_shader_uniform_list():
+		var u_name: String = str(u_info.get("name", ""))
+		if u_name in ["beam_color", "light_color", "halo_color", "tint_color"]:
+			var cur_v: Variant = smat.get_shader_parameter(u_name)
+			var alpha_keep: float = (cur_v as Color).a if (cur_v is Color and (cur_v as Color).a > 0.001) else 0.085
+			smat.set_shader_parameter(u_name, Color(light_color.r, light_color.g, light_color.b, alpha_keep))
+	return smat
 
 
 static var _grass_mesh_cache: Mesh = null
@@ -907,6 +971,96 @@ static func populate_lawn_grass_multimesh(
 	mmi.material_override = g_mat
 	mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	mmi.set_meta("grass_transforms", valid_xforms)
+	parent.add_child(mmi)
+	return mmi
+
+
+static var _firefly_mesh_cache: Mesh = null
+static var _firefly_mat_cache: ShaderMaterial = null
+
+
+## Scatters drifting bioluminescent night fireflies (`DistrictFireflyMotes`) via a single GPU `MultiMeshInstance3D`!
+static func populate_firefly_motes_multimesh(
+	parent: Node3D,
+	node_name: String,
+	area_bounds: Rect2,
+	excluded_rects: Array[Rect2],
+	target_count: int = 160,
+	rng_seed: int = 777,
+	min_abs_x: float = 7.9
+) -> MultiMeshInstance3D:
+	if _firefly_mesh_cache == null:
+		var sp: SphereMesh = SphereMesh.new()
+		sp.radius = 0.048
+		sp.height = 0.096
+		sp.radial_segments = 6
+		sp.rings = 3
+		_firefly_mesh_cache = sp
+
+	if _firefly_mat_cache == null:
+		var f_sh: Shader = Shader.new()
+		f_sh.code = """shader_type spatial;
+render_mode blend_add, depth_draw_never, cull_back, unshaded;
+varying float v_twinkle;
+varying float v_cam_fade;
+void vertex() {
+	vec3 w_origin = (MODEL_MATRIX * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+	float phase = dot(w_origin, vec3(1.73, 2.41, 1.37));
+	VERTEX.x += cos(TIME * 1.15 + phase) * 0.22;
+	VERTEX.y += sin(TIME * 1.65 + phase * 1.3) * 0.26;
+	VERTEX.z += sin(TIME * 0.95 + phase * 0.8) * 0.22;
+	v_twinkle = 0.42 + 0.58 * pow(0.5 + 0.5 * sin(TIME * 2.8 + phase * 2.1), 1.6);
+	vec3 view_pos = (MODELVIEW_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	v_cam_fade = smoothstep(0.55, 2.1, length(view_pos));
+}
+void fragment() {
+	float ndv = clamp(abs(dot(normalize(NORMAL), normalize(VIEW))), 0.0, 1.0);
+	float core = pow(ndv, 1.5);
+	ALBEDO = mix(vec3(0.68, 1.0, 0.34), vec3(1.0, 0.94, 0.52), core);
+	ALPHA = clamp(core * v_twinkle * v_cam_fade * 0.86, 0.0, 1.0);
+}
+"""
+		var smat: ShaderMaterial = ShaderMaterial.new()
+		smat.shader = f_sh
+		_firefly_mat_cache = smat
+
+	var rng: RandomNumberGenerator = RandomNumberGenerator.new()
+	rng.seed = rng_seed
+
+	var valid_xforms: Array[Transform3D] = []
+	var max_attempts: int = maxi(target_count * 12, 400)
+	var attempts: int = 0
+	while valid_xforms.size() < target_count and attempts < max_attempts:
+		attempts += 1
+		var px: float = rng.randf_range(area_bounds.position.x, area_bounds.end.x)
+		if min_abs_x > 0.01 and absf(px) <= min_abs_x:
+			continue
+		var pz: float = rng.randf_range(area_bounds.position.y, area_bounds.end.y)
+		var pt2: Vector2 = Vector2(px, pz)
+		var blocked: bool = false
+		for ex: Rect2 in excluded_rects:
+			if ex.has_point(pt2):
+				blocked = true
+				break
+		if blocked:
+			continue
+		var py: float = rng.randf_range(0.62, 2.45)
+		var sc: float = rng.randf_range(0.82, 1.35)
+		valid_xforms.append(Transform3D(Basis.IDENTITY.scaled(Vector3.ONE * sc), Vector3(px, py, pz)))
+
+	var mm: MultiMesh = MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.mesh = _firefly_mesh_cache
+	mm.instance_count = valid_xforms.size()
+	for i: int in range(valid_xforms.size()):
+		mm.set_instance_transform(i, valid_xforms[i])
+
+	var mmi: MultiMeshInstance3D = MultiMeshInstance3D.new()
+	mmi.name = node_name
+	mmi.multimesh = mm
+	mmi.material_override = _firefly_mat_cache
+	mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mmi.add_to_group("firefly_motes")
 	parent.add_child(mmi)
 	return mmi
 

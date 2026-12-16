@@ -34,6 +34,31 @@ var _alarm_cooldown: float = 0.0
 var _beep_cooldown: float = 0.0
 var _ping_mat: StandardMaterial3D = null
 var _cone_mat: StandardMaterial3D = null
+var _cone_shader_mat: ShaderMaterial = null
+
+const FALLBACK_CONE_SHADER_CODE: String = """
+shader_type spatial;
+render_mode blend_add, depth_draw_never, cull_disabled, unshaded;
+uniform vec4 cone_color : source_color = vec4(1.00, 0.14, 0.16, 0.13);
+uniform float cone_intensity : hint_range(0.0, 3.0) = 1.0;
+uniform float fresnel_power : hint_range(0.5, 6.0) = 1.9;
+uniform float near_fade_min : hint_range(0.0, 5.0) = 0.45;
+uniform float near_fade_max : hint_range(0.2, 10.0) = 1.85;
+uniform float cone_height : hint_range(0.4, 16.0) = 3.8;
+uniform float pulse_speed : hint_range(0.0, 8.0) = 2.4;
+varying float v_local_y;
+void vertex() { v_local_y = VERTEX.y; }
+void fragment() {
+	float ndotv = clamp(abs(dot(normalize(NORMAL), normalize(VIEW))), 0.0, 1.0);
+	float edge_rolloff = pow(ndotv, fresnel_power);
+	float cam_fade = smoothstep(near_fade_min, near_fade_max, length(VERTEX));
+	float h01 = clamp((v_local_y / max(cone_height, 0.1)) + 0.5, 0.0, 1.0);
+	float axial_atten = smoothstep(0.0, 0.40, h01) * (1.0 - smoothstep(0.93, 1.0, h01)) * mix(0.28, 1.0, h01);
+	float scan_ripple = 0.88 + 0.12 * sin(h01 * 18.0 - TIME * pulse_speed);
+	ALBEDO = cone_color.rgb;
+	ALPHA = clamp(cone_color.a * cone_intensity * edge_rolloff * cam_fade * axial_atten * scan_ripple, 0.0, 1.0);
+}
+"""
 
 @onready var swivel_head: Node3D = get_node_or_null("SwivelHead") as Node3D
 @onready var lens_mesh: MeshInstance3D = get_node_or_null("SwivelHead/LensMesh") as MeshInstance3D
@@ -193,6 +218,8 @@ func clear_ping_highlight() -> void:
 
 
 func _set_overlay_recursive(node: Node, mat: Material) -> void:
+	if node == scan_cone_mesh:
+		return
 	if node is MeshInstance3D:
 		(node as MeshInstance3D).material_overlay = mat
 	for child in node.get_children():
@@ -401,7 +428,7 @@ func _ensure_visuals() -> void:
 		cyl.top_radius = 0.04
 		cyl.bottom_radius = tan(deg_to_rad(fov_deg * 0.28)) * cone_len
 		cyl.height = cone_len
-		cyl.radial_segments = 12
+		cyl.radial_segments = 24
 		cyl.cap_bottom = false
 		cyl.cap_top = false
 		scan_cone_mesh.mesh = cyl
@@ -412,13 +439,18 @@ func _ensure_visuals() -> void:
 			-sin(deg_to_rad(22.0)) * cone_len * 0.5,
 			-0.20 - cos(deg_to_rad(22.0)) * cone_len * 0.5
 		)
-		_cone_mat = StandardMaterial3D.new()
-		_cone_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-		_cone_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-		_cone_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
-		_cone_mat.no_depth_test = false
-		_cone_mat.albedo_color = Color(1.0, 0.14, 0.16, 0.18)
-		scan_cone_mesh.material_override = _cone_mat
+		var sh: Shader = null
+		if ResourceLoader.exists("res://assets/shaders/camera_scan_cone.gdshader"):
+			sh = load("res://assets/shaders/camera_scan_cone.gdshader") as Shader
+		if sh == null:
+			sh = Shader.new()
+			sh.code = FALLBACK_CONE_SHADER_CODE
+		_cone_shader_mat = ShaderMaterial.new()
+		_cone_shader_mat.shader = sh
+		_cone_shader_mat.set_shader_parameter("cone_height", cone_len)
+		_cone_shader_mat.set_shader_parameter("cone_color", Color(1.0, 0.14, 0.16, 0.13))
+		_cone_shader_mat.set_shader_parameter("cone_intensity", 1.0)
+		scan_cone_mesh.material_override = _cone_shader_mat
 		swivel_head.add_child(scan_cone_mesh)
 	_update_cone_visual()
 
@@ -427,6 +459,19 @@ func _update_cone_visual() -> void:
 	if scan_cone_mesh == null:
 		return
 	scan_cone_mesh.visible = not is_disabled
+	if _cone_shader_mat == null and scan_cone_mesh.material_override is ShaderMaterial:
+		_cone_shader_mat = scan_cone_mesh.material_override as ShaderMaterial
+	if _cone_shader_mat != null:
+		if fake_alarm_active:
+			_cone_shader_mat.set_shader_parameter("cone_color", Color(1.0, 0.62, 0.12, 0.20))
+			_cone_shader_mat.set_shader_parameter("cone_intensity", 1.25)
+		elif detection_charge > 0.05:
+			_cone_shader_mat.set_shader_parameter("cone_color", Color(1.0, 0.36, 0.12, 0.14 + 0.16 * detection_charge))
+			_cone_shader_mat.set_shader_parameter("cone_intensity", 1.0 + 0.35 * detection_charge)
+		else:
+			_cone_shader_mat.set_shader_parameter("cone_color", Color(1.0, 0.14, 0.16, 0.13))
+			_cone_shader_mat.set_shader_parameter("cone_intensity", 1.0)
+		return
 	if _cone_mat == null and scan_cone_mesh.material_override is StandardMaterial3D:
 		_cone_mat = scan_cone_mesh.material_override as StandardMaterial3D
 	if _cone_mat != null:

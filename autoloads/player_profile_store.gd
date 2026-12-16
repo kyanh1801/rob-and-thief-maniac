@@ -15,11 +15,14 @@ signal armor_changed(peer_id: int, armor_tier: int)
 signal ammo_changed(peer_id: int, weapon_id: String, mag_ammo: int, reserve_ammo: int)
 signal gear_confiscated(peer_id: int, package_data: Dictionary)
 signal gear_restored(peer_id: int)
+signal duffle_changed(peer_id: int, duffle_items: Array[Dictionary])
 
 const DEFAULT_STARTING_WALLET_CASH: int = 60
 const DEFAULT_STARTING_LOCKPICKS: int = 2
 const BASE_HOTBAR_SLOTS: int = 5
 const MAX_HOTBAR_SLOTS: int = 10
+const MAX_DUFFLE_CAPACITY: int = 4
+const DUFFLE_ITEM_ID: String = "tactical_duffle"
 const BASE_CUT_PERCENT: float = 0.20
 const CUT_BONUS_PER_LEVEL: float = 0.05
 const MAX_CUT_PERCENT_CAP: float = 0.40
@@ -39,6 +42,7 @@ const SKILL_CAPS: Dictionary = {
 
 var profiles: Dictionary = {}
 var _applying_remote_rpc: bool = false
+var _last_removed_hotbar_meta_by_peer: Dictionary = {}
 
 
 func _init() -> void:
@@ -68,8 +72,11 @@ func _on_peer_list_changed(peers: Array[int]) -> void:
 
 func _create_default_profile(peer_id: int) -> Dictionary:
 	var default_hotbar: Array[String] = []
+	var default_hotbar_meta: Array[Dictionary] = []
 	for _i: int in range(BASE_HOTBAR_SLOTS):
 		default_hotbar.append("")
+		default_hotbar_meta.append({})
+	var empty_duffle: Array[Dictionary] = []
 	return {
 		"peer_id": peer_id,
 		"wallet_cash": DEFAULT_STARTING_WALLET_CASH,
@@ -89,7 +96,10 @@ func _create_default_profile(peer_id: int) -> Dictionary:
 		"has_glass_cutter": false,
 		"has_stethoscope": false,
 		"hotbar_items": default_hotbar,
+		"hotbar_item_meta": default_hotbar_meta,
 		"selected_hotbar_slot": 0,
+		"duffle_items": empty_duffle,
+		"carried_item_meta": {},
 		"ammo_reserve": {
 			"ammo_pistol": 0,
 			"ammo_rifle": 0,
@@ -131,6 +141,18 @@ func _ensure_profile_fields(peer_id: int, prof: Dictionary) -> void:
 		prof["magazine_ammo"] = mag_dict
 	if not prof.has("carried_heavy_item_id"):
 		prof["carried_heavy_item_id"] = ""
+	if not prof.has("carried_item_meta") or not (prof["carried_item_meta"] is Dictionary):
+		prof["carried_item_meta"] = {}
+	var normalized_duffle: Array[Dictionary] = []
+	if prof.has("duffle_items") and prof["duffle_items"] is Array:
+		var raw_duffle: Array = prof["duffle_items"] as Array
+		for raw_entry: Variant in raw_duffle:
+			if normalized_duffle.size() >= MAX_DUFFLE_CAPACITY:
+				break
+			var norm_entry: Dictionary = _normalize_duffle_entry(raw_entry)
+			if not String(norm_entry.get("item_id", "")).is_empty():
+				normalized_duffle.append(norm_entry)
+	prof["duffle_items"] = normalized_duffle
 
 
 func _get_weapon_mag_capacity(weapon_id: String) -> int:
@@ -588,8 +610,101 @@ func _resize_hotbar_to_skill(peer_id: int) -> void:
 	if typed_arr.size() > target_size:
 		typed_arr.resize(target_size)
 	prof["hotbar_items"] = typed_arr
+
+	var raw_meta: Array = prof.get("hotbar_item_meta", []) as Array if prof.get("hotbar_item_meta") is Array else []
+	var typed_meta: Array[Dictionary] = []
+	for idx: int in range(target_size):
+		if typed_arr[idx].is_empty():
+			typed_meta.append({})
+		elif idx < raw_meta.size() and raw_meta[idx] is Dictionary:
+			typed_meta.append(_normalize_slot_meta_dict(raw_meta[idx] as Dictionary))
+		else:
+			typed_meta.append(_make_default_slot_meta())
+	prof["hotbar_item_meta"] = typed_meta
+
 	var sel: int = clampi(int(prof.get("selected_hotbar_slot", 0)), 0, target_size - 1)
 	prof["selected_hotbar_slot"] = sel
+
+
+func _make_default_slot_meta() -> Dictionary:
+	return {
+		"condition_pct": 100.0,
+		"is_decoded_boosted": false,
+		"hidden_balance": 0,
+		"brought_before_heist": false,
+		"prior_night_extracted": false,
+	}
+
+
+func _normalize_slot_meta_dict(raw: Dictionary) -> Dictionary:
+	var out: Dictionary = raw.duplicate(true)
+	var is_prior: bool = (
+		bool(raw.get("brought_before_heist", false))
+		or bool(raw.get("prior_night_extracted", false))
+	)
+	out["condition_pct"] = clampf(float(raw.get("condition_pct", 100.0)), 25.0, 100.0)
+	out["is_decoded_boosted"] = bool(raw.get("is_decoded_boosted", false))
+	out["hidden_balance"] = maxi(int(raw.get("hidden_balance", 0)), 0)
+	out["brought_before_heist"] = is_prior
+	out["prior_night_extracted"] = is_prior
+	return out
+
+
+func _normalize_duffle_entry(raw_entry: Variant) -> Dictionary:
+	if raw_entry is String:
+		var s_id: String = String(raw_entry)
+		if s_id.is_empty():
+			return {}
+		return {
+			"item_id": s_id,
+			"condition_pct": 100.0,
+			"is_decoded_boosted": false,
+			"hidden_balance": 0,
+			"brought_before_heist": false,
+			"prior_night_extracted": false,
+		}
+	if raw_entry is Dictionary:
+		var d: Dictionary = raw_entry as Dictionary
+		var d_id: String = String(d.get("item_id", ""))
+		if d_id.is_empty():
+			return {}
+		var is_prior_d: bool = (
+			bool(d.get("brought_before_heist", false))
+			or bool(d.get("prior_night_extracted", false))
+		)
+		var out: Dictionary = d.duplicate(true)
+		out["item_id"] = d_id
+		out["condition_pct"] = clampf(float(d.get("condition_pct", 100.0)), 25.0, 100.0)
+		out["is_decoded_boosted"] = bool(d.get("is_decoded_boosted", false))
+		out["hidden_balance"] = maxi(int(d.get("hidden_balance", 0)), 0)
+		out["brought_before_heist"] = is_prior_d
+		out["prior_night_extracted"] = is_prior_d
+		return out
+	if raw_entry is Object:
+		var obj: Object = raw_entry as Object
+		if obj == null or not is_instance_valid(obj) or not ("item_id" in obj):
+			return {}
+		var o_id: String = String(obj.get("item_id"))
+		if o_id.is_empty():
+			return {}
+		var o_cond: float = clampf(float(obj.get("condition_pct")), 25.0, 100.0) if "condition_pct" in obj else 100.0
+		var o_boost: bool = bool(obj.get("is_decoded_boosted")) if "is_decoded_boosted" in obj else false
+		var o_bal: int = maxi(int(obj.get("hidden_balance")), 0) if "hidden_balance" in obj else 0
+		var o_pre: bool = (
+			("brought_before_heist" in obj and bool(obj.get("brought_before_heist")))
+			or ("prior_night_extracted" in obj and bool(obj.get("prior_night_extracted")))
+			or (obj.has_meta("prior_night_extracted") and bool(obj.get_meta("prior_night_extracted")))
+			or (obj.has_meta("counted_in_prior_night") and bool(obj.get_meta("counted_in_prior_night")))
+		)
+		return {
+			"item_id": o_id,
+			"condition_pct": o_cond,
+			"is_decoded_boosted": o_boost,
+			"hidden_balance": o_bal,
+			"brought_before_heist": o_pre,
+			"prior_night_extracted": o_pre,
+		}
+	return {}
 
 
 func get_hotbar_items(peer_id: int = 1) -> Array[String]:
@@ -630,20 +745,114 @@ func has_hotbar_free_slot(peer_id: int = 1) -> bool:
 	return false
 
 
-func add_hotbar_item(peer_id: int, item_id: String) -> int:
+func add_hotbar_item(peer_id: int, item_id: String, item_meta: Dictionary = {}) -> int:
 	if item_id.is_empty():
 		return -1
 	var prof: Dictionary = ensure_profile(peer_id)
 	var items_arr: Array[String] = get_hotbar_items(peer_id)
+	var meta_arr: Array[Dictionary] = _get_hotbar_meta_array_ref(prof, items_arr.size())
 	for idx: int in range(items_arr.size()):
 		if items_arr[idx].is_empty():
 			items_arr[idx] = item_id
+			meta_arr[idx] = _normalize_slot_meta_dict(item_meta)
 			prof["hotbar_items"] = items_arr
+			prof["hotbar_item_meta"] = meta_arr
 			hotbar_changed.emit(peer_id, items_arr.duplicate(), get_selected_hotbar_slot(peer_id))
 			profile_updated.emit(peer_id)
 			_sync_profile_mutation(peer_id)
 			return idx
 	return -1
+
+
+func add_hotbar_item_with_meta(
+	peer_id: int,
+	item_id: String,
+	is_decoded_boosted: bool = false,
+	condition_pct: float = 100.0,
+	hidden_balance: int = 0,
+	brought_before_heist: bool = false,
+	prior_night_extracted: bool = false
+) -> int:
+	var is_prior: bool = brought_before_heist or prior_night_extracted
+	return add_hotbar_item(peer_id, item_id, {
+		"condition_pct": clampf(condition_pct, 25.0, 100.0),
+		"is_decoded_boosted": is_decoded_boosted,
+		"hidden_balance": maxi(hidden_balance, 0),
+		"brought_before_heist": is_prior,
+		"prior_night_extracted": is_prior,
+	})
+
+
+func _get_hotbar_meta_array_ref(prof: Dictionary, expected_size: int) -> Array[Dictionary]:
+	var raw_meta: Array = prof.get("hotbar_item_meta", []) as Array if prof.get("hotbar_item_meta") is Array else []
+	var typed_meta: Array[Dictionary] = []
+	for i: int in range(expected_size):
+		if i < raw_meta.size() and raw_meta[i] is Dictionary:
+			typed_meta.append((raw_meta[i] as Dictionary).duplicate(true))
+		else:
+			typed_meta.append({})
+	return typed_meta
+
+
+func get_hotbar_slot_meta(peer_id: int, slot_index: int) -> Dictionary:
+	var prof: Dictionary = ensure_profile(peer_id)
+	var items_arr: Array[String] = get_hotbar_items(peer_id)
+	if slot_index < 0 or slot_index >= items_arr.size() or items_arr[slot_index].is_empty():
+		return {}
+	var meta_arr: Array[Dictionary] = _get_hotbar_meta_array_ref(prof, items_arr.size())
+	var entry: Dictionary = _normalize_slot_meta_dict(meta_arr[slot_index])
+	entry["item_id"] = items_arr[slot_index]
+	return entry
+
+
+func set_hotbar_slot_meta(peer_id: int, slot_index: int, meta: Dictionary) -> void:
+	var prof: Dictionary = ensure_profile(peer_id)
+	var items_arr: Array[String] = get_hotbar_items(peer_id)
+	if slot_index < 0 or slot_index >= items_arr.size() or items_arr[slot_index].is_empty():
+		return
+	var meta_arr: Array[Dictionary] = _get_hotbar_meta_array_ref(prof, items_arr.size())
+	meta_arr[slot_index] = _normalize_slot_meta_dict(meta)
+	prof["hotbar_item_meta"] = meta_arr
+	profile_updated.emit(peer_id)
+	_sync_profile_mutation(peer_id)
+
+
+func is_hotbar_slot_decoded_boosted(peer_id: int, slot_index: int) -> bool:
+	var meta: Dictionary = get_hotbar_slot_meta(peer_id, slot_index)
+	return bool(meta.get("is_decoded_boosted", false))
+
+
+func set_hotbar_slot_decoded_boosted(peer_id: int, slot_index: int, boosted: bool = true) -> void:
+	var meta: Dictionary = get_hotbar_slot_meta(peer_id, slot_index)
+	if meta.is_empty():
+		return
+	meta["is_decoded_boosted"] = boosted
+	set_hotbar_slot_meta(peer_id, slot_index, meta)
+
+
+func get_hotbar_slot_effective_value(peer_id: int, slot_index: int) -> int:
+	var items_arr: Array[String] = get_hotbar_items(peer_id)
+	if slot_index < 0 or slot_index >= items_arr.size() or items_arr[slot_index].is_empty():
+		return 0
+	var meta: Dictionary = get_hotbar_slot_meta(peer_id, slot_index)
+	var cond: float = clampf(float(meta.get("condition_pct", 100.0)), 25.0, 100.0)
+	var boosted: bool = bool(meta.get("is_decoded_boosted", false))
+	return GameRegistry.compute_effective_loot_value(items_arr[slot_index], cond, boosted)
+
+
+func pop_hotbar_item_with_meta_at(peer_id: int, slot_index: int) -> Dictionary:
+	var meta: Dictionary = get_hotbar_slot_meta(peer_id, slot_index)
+	var removed_id: String = remove_hotbar_item_at(peer_id, slot_index)
+	if removed_id.is_empty():
+		return {}
+	meta["item_id"] = removed_id
+	return meta
+
+
+func get_last_removed_hotbar_meta(peer_id: int = 1) -> Dictionary:
+	if _last_removed_hotbar_meta_by_peer.has(peer_id):
+		return (_last_removed_hotbar_meta_by_peer[peer_id] as Dictionary).duplicate(true)
+	return {}
 
 
 func remove_hotbar_item_at(peer_id: int, slot_index: int) -> String:
@@ -652,8 +861,15 @@ func remove_hotbar_item_at(peer_id: int, slot_index: int) -> String:
 	if slot_index < 0 or slot_index >= items_arr.size():
 		return ""
 	var removed: String = items_arr[slot_index]
+	var meta_arr: Array[Dictionary] = _get_hotbar_meta_array_ref(prof, items_arr.size())
+	if not removed.is_empty():
+		var saved_meta: Dictionary = _normalize_slot_meta_dict(meta_arr[slot_index])
+		saved_meta["item_id"] = removed
+		_last_removed_hotbar_meta_by_peer[peer_id] = saved_meta
 	items_arr[slot_index] = ""
+	meta_arr[slot_index] = {}
 	prof["hotbar_items"] = items_arr
+	prof["hotbar_item_meta"] = meta_arr
 	hotbar_changed.emit(peer_id, items_arr.duplicate(), get_selected_hotbar_slot(peer_id))
 	profile_updated.emit(peer_id)
 	_sync_profile_mutation(peer_id)
@@ -676,6 +892,502 @@ func has_hotbar_item(peer_id: int, item_id: String) -> bool:
 
 func has_walkie_talkie(peer_id: int = 1) -> bool:
 	return has_hotbar_item(peer_id, "walkie_talkie")
+
+
+func has_tactical_duffle(peer_id: int = 1) -> bool:
+	return has_hotbar_item(peer_id, DUFFLE_ITEM_ID)
+
+
+# --- 4-Slot Tactical Duffle Sub-Inventory & Decoded Boost (1.35x) Preservation ---
+
+func get_duffle_capacity(_peer_id: int = 1) -> int:
+	return MAX_DUFFLE_CAPACITY
+
+
+func get_duffle_items(peer_id: int = 1) -> Array[Dictionary]:
+	var prof: Dictionary = ensure_profile(peer_id)
+	var raw_arr: Array = prof.get("duffle_items", []) as Array if prof.get("duffle_items") is Array else []
+	var out: Array[Dictionary] = []
+	for raw_entry: Variant in raw_arr:
+		if out.size() >= MAX_DUFFLE_CAPACITY:
+			break
+		var norm: Dictionary = _normalize_duffle_entry(raw_entry)
+		var d_id: String = String(norm.get("item_id", ""))
+		if d_id.is_empty():
+			continue
+		var cond: float = clampf(float(norm.get("condition_pct", 100.0)), 25.0, 100.0)
+		var boosted: bool = bool(norm.get("is_decoded_boosted", false))
+		norm["effective_value"] = GameRegistry.compute_effective_loot_value(d_id, cond, boosted)
+		out.append(norm)
+	return out
+
+
+func get_duffle_count(peer_id: int = 1) -> int:
+	return get_duffle_items(peer_id).size()
+
+
+func can_pack_into_duffle(peer_id: int, item_id: String) -> bool:
+	if item_id.is_empty() or item_id == DUFFLE_ITEM_ID or GameRegistry == null:
+		return false
+	if not GameRegistry.is_light_carryable_loot(item_id):
+		return false
+	return get_duffle_count(peer_id) < MAX_DUFFLE_CAPACITY
+
+
+func pack_item_into_duffle(
+	peer_id: int,
+	item_or_dict: Variant,
+	condition_pct: float = 100.0,
+	is_decoded_boosted: bool = false,
+	hidden_balance: int = 0,
+	brought_before_heist: bool = false
+) -> bool:
+	var entry: Dictionary = {}
+	if item_or_dict is String:
+		entry = {
+			"item_id": String(item_or_dict),
+			"condition_pct": clampf(condition_pct, 25.0, 100.0),
+			"is_decoded_boosted": is_decoded_boosted,
+			"hidden_balance": maxi(hidden_balance, 0),
+			"brought_before_heist": brought_before_heist,
+		}
+	else:
+		entry = _normalize_duffle_entry(item_or_dict)
+	var item_id: String = String(entry.get("item_id", ""))
+	if not can_pack_into_duffle(peer_id, item_id):
+		return false
+
+	var prof: Dictionary = ensure_profile(peer_id)
+	var current: Array[Dictionary] = get_duffle_items(peer_id)
+	if current.size() >= MAX_DUFFLE_CAPACITY:
+		return false
+	var cond: float = clampf(float(entry.get("condition_pct", 100.0)), 25.0, 100.0)
+	var boosted: bool = bool(entry.get("is_decoded_boosted", false))
+	entry["effective_value"] = GameRegistry.compute_effective_loot_value(item_id, cond, boosted)
+	current.append(entry)
+	prof["duffle_items"] = current
+	duffle_changed.emit(peer_id, get_duffle_items(peer_id))
+	profile_updated.emit(peer_id)
+	_sync_profile_mutation(peer_id)
+	return true
+
+
+func unpack_one_from_duffle(peer_id: int = 1) -> Dictionary:
+	var prof: Dictionary = ensure_profile(peer_id)
+	var current: Array[Dictionary] = get_duffle_items(peer_id)
+	if current.is_empty():
+		return {}
+	var popped: Dictionary = current.pop_back() as Dictionary
+	prof["duffle_items"] = current
+	duffle_changed.emit(peer_id, get_duffle_items(peer_id))
+	profile_updated.emit(peer_id)
+	_sync_profile_mutation(peer_id)
+	return popped
+
+
+func clear_duffle_items(peer_id: int = 1) -> Array[Dictionary]:
+	var prof: Dictionary = ensure_profile(peer_id)
+	var old_items: Array[Dictionary] = get_duffle_items(peer_id)
+	var empty_arr: Array[Dictionary] = []
+	prof["duffle_items"] = empty_arr
+	duffle_changed.emit(peer_id, empty_arr.duplicate())
+	profile_updated.emit(peer_id)
+	_sync_profile_mutation(peer_id)
+	return old_items
+
+
+func set_duffle_items(peer_id: int, entries: Array) -> void:
+	var prof: Dictionary = ensure_profile(peer_id)
+	var clean_arr: Array[Dictionary] = []
+	for raw_e: Variant in entries:
+		if clean_arr.size() >= MAX_DUFFLE_CAPACITY:
+			break
+		var norm: Dictionary = _normalize_duffle_entry(raw_e)
+		var d_id: String = String(norm.get("item_id", ""))
+		if d_id.is_empty() or not GameRegistry.is_light_carryable_loot(d_id):
+			continue
+		var cond: float = clampf(float(norm.get("condition_pct", 100.0)), 25.0, 100.0)
+		var boosted: bool = bool(norm.get("is_decoded_boosted", false))
+		norm["effective_value"] = GameRegistry.compute_effective_loot_value(d_id, cond, boosted)
+		clean_arr.append(norm)
+	prof["duffle_items"] = clean_arr
+	duffle_changed.emit(peer_id, get_duffle_items(peer_id))
+	profile_updated.emit(peer_id)
+	_sync_profile_mutation(peer_id)
+
+
+func get_duffle_total_value(peer_id: int = 1) -> int:
+	var total: int = 0
+	for entry: Dictionary in get_duffle_items(peer_id):
+		var d_id: String = String(entry.get("item_id", ""))
+		var cond: float = clampf(float(entry.get("condition_pct", 100.0)), 25.0, 100.0)
+		var boosted: bool = bool(entry.get("is_decoded_boosted", false))
+		total += GameRegistry.compute_effective_loot_value(d_id, cond, boosted)
+	return total
+
+
+func set_carried_item_meta(
+	peer_id: int,
+	item_id: String,
+	is_decoded_boosted: bool = false,
+	condition_pct: float = 100.0,
+	hidden_balance: int = 0,
+	brought_before_heist: bool = false,
+	prior_night_extracted: bool = false
+) -> void:
+	var prof: Dictionary = ensure_profile(peer_id)
+	if item_id.is_empty():
+		prof["carried_item_meta"] = {}
+	else:
+		var existing_prior: bool = false
+		if prof.has("carried_item_meta") and prof["carried_item_meta"] is Dictionary:
+			var prev_m: Dictionary = prof["carried_item_meta"] as Dictionary
+			if String(prev_m.get("item_id", "")) == item_id:
+				existing_prior = (
+					bool(prev_m.get("brought_before_heist", false))
+					or bool(prev_m.get("prior_night_extracted", false))
+				)
+		var is_prior: bool = brought_before_heist or prior_night_extracted or existing_prior
+		prof["carried_item_meta"] = {
+			"item_id": item_id,
+			"condition_pct": clampf(condition_pct, 25.0, 100.0),
+			"is_decoded_boosted": is_decoded_boosted,
+			"hidden_balance": maxi(hidden_balance, 0),
+			"brought_before_heist": is_prior,
+			"prior_night_extracted": is_prior,
+		}
+	profile_updated.emit(peer_id)
+	_sync_profile_mutation(peer_id)
+
+
+func get_carried_item_meta(peer_id: int = 1) -> Dictionary:
+	var prof: Dictionary = ensure_profile(peer_id)
+	if prof.has("carried_item_meta") and prof["carried_item_meta"] is Dictionary:
+		return (prof["carried_item_meta"] as Dictionary).duplicate(true)
+	return {}
+
+
+func clear_carried_item_meta(peer_id: int = 1) -> void:
+	set_carried_item_meta(peer_id, "")
+
+
+func is_carried_item_decoded_boosted(peer_id: int = 1) -> bool:
+	var meta: Dictionary = get_carried_item_meta(peer_id)
+	return bool(meta.get("is_decoded_boosted", false))
+
+
+func set_carried_item_decoded_boosted(peer_id: int, boosted: bool = true) -> void:
+	var meta: Dictionary = get_carried_item_meta(peer_id)
+	var item_id: String = String(meta.get("item_id", ""))
+	if item_id.is_empty():
+		return
+	var is_prior: bool = (
+		bool(meta.get("brought_before_heist", false))
+		or bool(meta.get("prior_night_extracted", false))
+	)
+	set_carried_item_meta(
+		peer_id,
+		item_id,
+		boosted,
+		float(meta.get("condition_pct", 100.0)),
+		int(meta.get("hidden_balance", 0)),
+		is_prior,
+		is_prior
+	)
+
+
+func count_undecoded_peer_electronics(peer_id: int = 1) -> int:
+	if GameRegistry == null:
+		return 0
+	var count: int = 0
+	var hb_items: Array[String] = get_hotbar_items(peer_id)
+	for idx: int in range(hb_items.size()):
+		var s_id: String = hb_items[idx]
+		if not s_id.is_empty() and GameRegistry.is_decodable_electronics_item(s_id):
+			if not is_hotbar_slot_decoded_boosted(peer_id, idx):
+				count += 1
+	for d_entry: Dictionary in get_duffle_items(peer_id):
+		var d_id: String = String(d_entry.get("item_id", ""))
+		if GameRegistry.is_decodable_electronics_item(d_id) and not bool(d_entry.get("is_decoded_boosted", false)):
+			count += 1
+	var c_meta: Dictionary = get_carried_item_meta(peer_id)
+	var c_id: String = String(c_meta.get("item_id", ""))
+	if not c_id.is_empty() and GameRegistry.is_decodable_electronics_item(c_id) and not bool(c_meta.get("is_decoded_boosted", false)):
+		count += 1
+	return count
+
+
+func decode_all_peer_electronics(peer_id: int = 1) -> Dictionary:
+	if GameRegistry == null:
+		return {"total_boosted": 0, "hotbar_boosted": 0, "duffle_boosted": 0, "carried_boosted": 0, "bonus_value_added": 0}
+	var prof: Dictionary = ensure_profile(peer_id)
+	var hb_items: Array[String] = get_hotbar_items(peer_id)
+	var meta_arr: Array[Dictionary] = _get_hotbar_meta_array_ref(prof, hb_items.size())
+	var hb_cnt: int = 0
+	var df_cnt: int = 0
+	var cr_cnt: int = 0
+	var bonus_val: int = 0
+
+	for idx: int in range(hb_items.size()):
+		var s_id: String = hb_items[idx]
+		if s_id.is_empty() or not GameRegistry.is_decodable_electronics_item(s_id):
+			continue
+		var s_meta: Dictionary = _normalize_slot_meta_dict(meta_arr[idx])
+		if not bool(s_meta.get("is_decoded_boosted", false)):
+			var s_cond: float = float(s_meta.get("condition_pct", 100.0))
+			var before_v: int = GameRegistry.compute_effective_loot_value(s_id, s_cond, false)
+			var after_v: int = GameRegistry.compute_effective_loot_value(s_id, s_cond, true)
+			s_meta["is_decoded_boosted"] = true
+			meta_arr[idx] = s_meta
+			hb_cnt += 1
+			bonus_val += maxi(after_v - before_v, 0)
+	if hb_cnt > 0:
+		prof["hotbar_item_meta"] = meta_arr
+
+	var duffle_arr: Array[Dictionary] = get_duffle_items(peer_id)
+	for d_idx: int in range(duffle_arr.size()):
+		var d_entry: Dictionary = duffle_arr[d_idx]
+		var d_id: String = String(d_entry.get("item_id", ""))
+		if GameRegistry.is_decodable_electronics_item(d_id) and not bool(d_entry.get("is_decoded_boosted", false)):
+			var d_cond: float = float(d_entry.get("condition_pct", 100.0))
+			var before_dv: int = GameRegistry.compute_effective_loot_value(d_id, d_cond, false)
+			var after_dv: int = GameRegistry.compute_effective_loot_value(d_id, d_cond, true)
+			d_entry["is_decoded_boosted"] = true
+			d_entry["effective_value"] = after_dv
+			duffle_arr[d_idx] = d_entry
+			df_cnt += 1
+			bonus_val += maxi(after_dv - before_dv, 0)
+	if df_cnt > 0:
+		prof["duffle_items"] = duffle_arr
+
+	var c_meta: Dictionary = get_carried_item_meta(peer_id)
+	var c_id: String = String(c_meta.get("item_id", ""))
+	if not c_id.is_empty() and GameRegistry.is_decodable_electronics_item(c_id) and not bool(c_meta.get("is_decoded_boosted", false)):
+		var c_cond: float = float(c_meta.get("condition_pct", 100.0))
+		var before_cv: int = GameRegistry.compute_effective_loot_value(c_id, c_cond, false)
+		var after_cv: int = GameRegistry.compute_effective_loot_value(c_id, c_cond, true)
+		c_meta["is_decoded_boosted"] = true
+		prof["carried_item_meta"] = c_meta
+		cr_cnt += 1
+		bonus_val += maxi(after_cv - before_cv, 0)
+
+	var total_cnt: int = hb_cnt + df_cnt + cr_cnt
+	if total_cnt > 0:
+		if hb_cnt > 0:
+			hotbar_changed.emit(peer_id, hb_items.duplicate(), get_selected_hotbar_slot(peer_id))
+		if df_cnt > 0:
+			duffle_changed.emit(peer_id, get_duffle_items(peer_id))
+		profile_updated.emit(peer_id)
+		_sync_profile_mutation(peer_id)
+	return {
+		"total_boosted": total_cnt,
+		"hotbar_boosted": hb_cnt,
+		"duffle_boosted": df_cnt,
+		"carried_boosted": cr_cnt,
+		"bonus_value_added": bonus_val,
+	}
+
+
+func mark_all_peer_loot_pre_heist(target_peer_id: int = -1) -> void:
+	var target_peers: Array[int] = []
+	if target_peer_id > 0:
+		target_peers.append(target_peer_id)
+	else:
+		for k: Variant in profiles.keys():
+			var pid_k: int = int(k)
+			if not target_peers.has(pid_k):
+				target_peers.append(pid_k)
+		if NetworkManager != null:
+			for c_pid: int in NetworkManager.get_connected_peers():
+				if not target_peers.has(c_pid):
+					target_peers.append(c_pid)
+		if target_peers.is_empty():
+			target_peers.append(1)
+
+	for pid: int in target_peers:
+		var prof: Dictionary = ensure_profile(pid)
+		var changed: bool = false
+		var hb_items: Array[String] = get_hotbar_items(pid)
+		var meta_arr: Array[Dictionary] = _get_hotbar_meta_array_ref(prof, hb_items.size())
+		for idx: int in range(hb_items.size()):
+			if hb_items[idx].is_empty():
+				continue
+			var s_meta: Dictionary = _normalize_slot_meta_dict(meta_arr[idx])
+			if not bool(s_meta.get("brought_before_heist", false)) or not bool(s_meta.get("prior_night_extracted", false)):
+				s_meta["brought_before_heist"] = true
+				s_meta["prior_night_extracted"] = true
+				meta_arr[idx] = s_meta
+				changed = true
+		if changed:
+			prof["hotbar_item_meta"] = meta_arr
+
+		var duffle_arr: Array[Dictionary] = get_duffle_items(pid)
+		var duffle_mut: bool = false
+		for d_idx: int in range(duffle_arr.size()):
+			var d_entry: Dictionary = duffle_arr[d_idx]
+			if not bool(d_entry.get("brought_before_heist", false)) or not bool(d_entry.get("prior_night_extracted", false)):
+				d_entry["brought_before_heist"] = true
+				d_entry["prior_night_extracted"] = true
+				duffle_arr[d_idx] = d_entry
+				duffle_mut = true
+		if duffle_mut:
+			prof["duffle_items"] = duffle_arr
+			changed = true
+
+		var c_meta: Dictionary = get_carried_item_meta(pid)
+		var c_id: String = String(c_meta.get("item_id", ""))
+		if not c_id.is_empty() and (not bool(c_meta.get("brought_before_heist", false)) or not bool(c_meta.get("prior_night_extracted", false))):
+			c_meta["brought_before_heist"] = true
+			c_meta["prior_night_extracted"] = true
+			prof["carried_item_meta"] = c_meta
+			changed = true
+
+		if changed:
+			_sync_profile_mutation(pid)
+
+
+func mark_all_peers_extracted_stolen_loot_pre_heist(target_peer_id: int = -1) -> void:
+	mark_all_peer_loot_pre_heist(target_peer_id)
+
+
+func set_hotbar_slot_condition(peer_id: int, slot_index: int, new_condition_pct: float = 100.0) -> bool:
+	var meta: Dictionary = get_hotbar_slot_meta(peer_id, slot_index)
+	if meta.is_empty():
+		return false
+	meta["condition_pct"] = clampf(new_condition_pct, 25.0, 100.0)
+	set_hotbar_slot_meta(peer_id, slot_index, meta)
+	return true
+
+
+func set_duffle_item_condition(peer_id: int, duffle_index: int, new_condition_pct: float = 100.0) -> bool:
+	var prof: Dictionary = ensure_profile(peer_id)
+	var current: Array[Dictionary] = get_duffle_items(peer_id)
+	if duffle_index < 0 or duffle_index >= current.size():
+		return false
+	var entry: Dictionary = current[duffle_index]
+	var d_id: String = String(entry.get("item_id", ""))
+	var clamped: float = clampf(new_condition_pct, 25.0, 100.0)
+	entry["condition_pct"] = clamped
+	entry["effective_value"] = GameRegistry.compute_effective_loot_value(
+		d_id,
+		clamped,
+		bool(entry.get("is_decoded_boosted", false))
+	)
+	current[duffle_index] = entry
+	prof["duffle_items"] = current
+	duffle_changed.emit(peer_id, get_duffle_items(peer_id))
+	profile_updated.emit(peer_id)
+	_sync_profile_mutation(peer_id)
+	return true
+
+
+func get_dented_peer_inventory_items(peer_id: int = 1) -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	var hb_items: Array[String] = get_hotbar_items(peer_id)
+	for idx: int in range(hb_items.size()):
+		var s_id: String = hb_items[idx]
+		if s_id.is_empty() or not GameRegistry.is_stolen_loot(s_id):
+			continue
+		var s_meta: Dictionary = get_hotbar_slot_meta(peer_id, idx)
+		var s_cond: float = clampf(float(s_meta.get("condition_pct", 100.0)), 25.0, 100.0)
+		if s_cond < 99.5:
+			var def: ItemDef = GameRegistry.get_item(s_id)
+			var base_v: int = maxi(def.base_value, 0) if def != null else 0
+			out.append({
+				"source": "hotbar",
+				"index": idx,
+				"item_id": s_id,
+				"condition_pct": s_cond,
+				"base_value": base_v,
+				"repair_fee": maxi(roundi(float(base_v) * 0.15), 1),
+			})
+	var duffle_arr: Array[Dictionary] = get_duffle_items(peer_id)
+	for d_idx: int in range(duffle_arr.size()):
+		var d_entry: Dictionary = duffle_arr[d_idx]
+		var d_id: String = String(d_entry.get("item_id", ""))
+		if d_id.is_empty() or not GameRegistry.is_stolen_loot(d_id):
+			continue
+		var d_cond: float = clampf(float(d_entry.get("condition_pct", 100.0)), 25.0, 100.0)
+		if d_cond < 99.5:
+			var d_def: ItemDef = GameRegistry.get_item(d_id)
+			var d_base_v: int = maxi(d_def.base_value, 0) if d_def != null else 0
+			out.append({
+				"source": "duffle",
+				"index": d_idx,
+				"item_id": d_id,
+				"condition_pct": d_cond,
+				"base_value": d_base_v,
+				"repair_fee": maxi(roundi(float(d_base_v) * 0.15), 1),
+			})
+	var c_meta: Dictionary = get_carried_item_meta(peer_id)
+	var c_id: String = String(c_meta.get("item_id", ""))
+	if not c_id.is_empty() and GameRegistry.is_stolen_loot(c_id):
+		var c_cond: float = clampf(float(c_meta.get("condition_pct", 100.0)), 25.0, 100.0)
+		if c_cond < 99.5:
+			var c_def: ItemDef = GameRegistry.get_item(c_id)
+			var c_base_v: int = maxi(c_def.base_value, 0) if c_def != null else 0
+			out.append({
+				"source": "carried",
+				"index": 0,
+				"item_id": c_id,
+				"condition_pct": c_cond,
+				"base_value": c_base_v,
+				"repair_fee": maxi(roundi(float(c_base_v) * 0.15), 1),
+			})
+	return out
+
+
+func repair_all_peer_inventory_items(peer_id: int = 1) -> int:
+	var prof: Dictionary = ensure_profile(peer_id)
+	var repaired_cnt: int = 0
+	var hb_items: Array[String] = get_hotbar_items(peer_id)
+	var meta_arr: Array[Dictionary] = _get_hotbar_meta_array_ref(prof, hb_items.size())
+	var hb_mut: bool = false
+	for idx: int in range(hb_items.size()):
+		if hb_items[idx].is_empty() or not GameRegistry.is_stolen_loot(hb_items[idx]):
+			continue
+		var s_meta: Dictionary = _normalize_slot_meta_dict(meta_arr[idx])
+		if float(s_meta.get("condition_pct", 100.0)) < 99.5:
+			s_meta["condition_pct"] = 100.0
+			meta_arr[idx] = s_meta
+			repaired_cnt += 1
+			hb_mut = true
+	if hb_mut:
+		prof["hotbar_item_meta"] = meta_arr
+
+	var duffle_arr: Array[Dictionary] = get_duffle_items(peer_id)
+	var df_mut: bool = false
+	for d_idx: int in range(duffle_arr.size()):
+		var d_entry: Dictionary = duffle_arr[d_idx]
+		var d_id: String = String(d_entry.get("item_id", ""))
+		if not d_id.is_empty() and GameRegistry.is_stolen_loot(d_id) and float(d_entry.get("condition_pct", 100.0)) < 99.5:
+			d_entry["condition_pct"] = 100.0
+			d_entry["effective_value"] = GameRegistry.compute_effective_loot_value(
+				d_id,
+				100.0,
+				bool(d_entry.get("is_decoded_boosted", false))
+			)
+			duffle_arr[d_idx] = d_entry
+			repaired_cnt += 1
+			df_mut = true
+	if df_mut:
+		prof["duffle_items"] = duffle_arr
+
+	var c_meta: Dictionary = get_carried_item_meta(peer_id)
+	var c_id: String = String(c_meta.get("item_id", ""))
+	if not c_id.is_empty() and GameRegistry.is_stolen_loot(c_id) and float(c_meta.get("condition_pct", 100.0)) < 99.5:
+		c_meta["condition_pct"] = 100.0
+		prof["carried_item_meta"] = c_meta
+		repaired_cnt += 1
+
+	if repaired_cnt > 0:
+		if hb_mut:
+			hotbar_changed.emit(peer_id, hb_items.duplicate(), get_selected_hotbar_slot(peer_id))
+		if df_mut:
+			duffle_changed.emit(peer_id, get_duffle_items(peer_id))
+		profile_updated.emit(peer_id)
+		_sync_profile_mutation(peer_id)
+	return repaired_cnt
 
 
 func is_light_carryable_loot(item_id: String) -> bool:
@@ -720,7 +1432,7 @@ func get_hideout_bonus_move_speed_multiplier() -> float:
 	return 1.0
 
 
-func try_pickup_item(peer_id: int, item_id: String) -> bool:
+func try_pickup_item(peer_id: int, item_id: String, item_meta: Dictionary = {}) -> bool:
 	var def: ItemDef = GameRegistry.get_item(item_id)
 	if def == null:
 		return false
@@ -741,7 +1453,7 @@ func try_pickup_item(peer_id: int, item_id: String) -> bool:
 	if item_id.begins_with("ammo_"):
 		add_ammo(peer_id, item_id, def.shop_stack_amount)
 		return true
-	return add_hotbar_item(peer_id, item_id) >= 0
+	return add_hotbar_item(peer_id, item_id, item_meta) >= 0
 
 
 func purchase_shop_item(peer_id: int, item_id: String) -> bool:
@@ -787,6 +1499,9 @@ func purchase_shop_item(peer_id: int, item_id: String) -> bool:
 func confiscate_all_player_gear(peer_id: int) -> Dictionary:
 	var prof: Dictionary = ensure_profile(peer_id)
 	var saved_hotbar: Array[String] = get_hotbar_items(peer_id)
+	var saved_hotbar_meta: Array[Dictionary] = _get_hotbar_meta_array_ref(prof, saved_hotbar.size())
+	var saved_duffle: Array[Dictionary] = get_duffle_items(peer_id)
+	var saved_carried_meta: Dictionary = get_carried_item_meta(peer_id)
 	var saved_armor: int = get_armor_tier(peer_id)
 	var saved_lockpicks: int = get_lockpick_count(peer_id)
 	var saved_zipties: int = get_ziptie_count(peer_id)
@@ -799,6 +1514,9 @@ func confiscate_all_player_gear(peer_id: int) -> Dictionary:
 	var pkg: Dictionary = {
 		"peer_id": peer_id,
 		"hotbar_items": saved_hotbar.duplicate(),
+		"hotbar_item_meta": saved_hotbar_meta.duplicate(true),
+		"duffle_items": saved_duffle.duplicate(true),
+		"carried_item_meta": saved_carried_meta.duplicate(true),
 		"armor_tier": saved_armor,
 		"lockpick_count": saved_lockpicks,
 		"ziptie_count": saved_zipties,
@@ -810,9 +1528,15 @@ func confiscate_all_player_gear(peer_id: int) -> Dictionary:
 	}
 
 	var empty_hotbar: Array[String] = []
+	var empty_hotbar_meta: Array[Dictionary] = []
 	for _i: int in range(get_max_hotbar_slots(peer_id)):
 		empty_hotbar.append("")
+		empty_hotbar_meta.append({})
+	var empty_duffle: Array[Dictionary] = []
 	prof["hotbar_items"] = empty_hotbar
+	prof["hotbar_item_meta"] = empty_hotbar_meta
+	prof["duffle_items"] = empty_duffle
+	prof["carried_item_meta"] = {}
 	prof["armor_tier"] = 0
 	prof["lockpick_count"] = 0
 	prof["ziptie_count"] = 0
@@ -865,16 +1589,37 @@ func restore_confiscated_gear(peer_id: int, pkg: Dictionary) -> void:
 	prof["magazine_ammo"] = cur_mag
 
 	var cur_hotbar: Array[String] = get_hotbar_items(peer_id)
+	var cur_meta: Array[Dictionary] = _get_hotbar_meta_array_ref(prof, cur_hotbar.size())
 	var pkg_hotbar: Array = pkg.get("hotbar_items", []) as Array
-	for entry: Variant in pkg_hotbar:
-		var item_str: String = String(entry)
+	var pkg_meta: Array = pkg.get("hotbar_item_meta", []) as Array if pkg.get("hotbar_item_meta") is Array else []
+	for p_idx: int in range(pkg_hotbar.size()):
+		var item_str: String = String(pkg_hotbar[p_idx])
 		if item_str.is_empty():
 			continue
+		var slot_meta: Dictionary = (
+			_normalize_slot_meta_dict(pkg_meta[p_idx] as Dictionary)
+			if p_idx < pkg_meta.size() and pkg_meta[p_idx] is Dictionary
+			else _make_default_slot_meta()
+		)
 		for idx: int in range(cur_hotbar.size()):
 			if cur_hotbar[idx].is_empty():
 				cur_hotbar[idx] = item_str
+				cur_meta[idx] = slot_meta
 				break
 	prof["hotbar_items"] = cur_hotbar
+	prof["hotbar_item_meta"] = cur_meta
+
+	if pkg.has("duffle_items") and pkg["duffle_items"] is Array:
+		var cur_duffle: Array[Dictionary] = get_duffle_items(peer_id)
+		var pkg_duffle: Array = pkg["duffle_items"] as Array
+		for raw_d: Variant in pkg_duffle:
+			if cur_duffle.size() >= MAX_DUFFLE_CAPACITY:
+				break
+			var norm_d: Dictionary = _normalize_duffle_entry(raw_d)
+			var d_id: String = String(norm_d.get("item_id", ""))
+			if not d_id.is_empty() and GameRegistry.is_light_carryable_loot(d_id):
+				cur_duffle.append(norm_d)
+		prof["duffle_items"] = cur_duffle
 
 	gear_restored.emit(peer_id)
 	_emit_all_for_peer(peer_id)
@@ -919,6 +1664,7 @@ func _emit_all_for_peer(peer_id: int) -> void:
 	wallet_changed.emit(peer_id, get_wallet_cash(peer_id), 0)
 	armor_changed.emit(peer_id, get_armor_tier(peer_id))
 	hotbar_changed.emit(peer_id, get_hotbar_items(peer_id), get_selected_hotbar_slot(peer_id))
+	duffle_changed.emit(peer_id, get_duffle_items(peer_id))
 	utility_belt_changed.emit(
 		peer_id,
 		get_lockpick_count(peer_id),

@@ -43,6 +43,7 @@ const CHAT_IDLE_FADE_SECONDS: float = 6.0
 @onready var stance_label: Label = $RootControl/BottomLeftCard/VBox/StanceLabel
 @onready var ammo_label: Label = $RootControl/BottomLeftCard/VBox/AmmoLabel
 @onready var condition_label: Label = $RootControl/BottomLeftCard/VBox/ConditionLabel
+@onready var duffle_label: Label = $RootControl/BottomLeftCard/VBox/DuffleLabel
 @onready var hp_label: Label = $RootControl/BottomLeftCard/VBox/HpRow/HpLabel
 @onready var hp_bar: ProgressBar = $RootControl/BottomLeftCard/VBox/HpRow/HpBar
 @onready var armor_label: Label = $RootControl/BottomLeftCard/VBox/ArmorRow/ArmorLabel
@@ -105,6 +106,8 @@ func _ready() -> void:
 	suspicion_card.visible = false
 	gas_warn_card.visible = false
 	condition_label.visible = false
+	if duffle_label != null:
+		duffle_label.visible = false
 	if daily_perk_chip != null:
 		daily_perk_chip.visible = false
 	toast_card.visible = false
@@ -515,45 +518,98 @@ func _update_daily_perk_chip(gs: Node) -> void:
 		return
 	var perk_id: String = ""
 	var has_intel: bool = false
+	var contract_line: String = _resolve_active_contract_badge_text(gs)
 	if gs != null:
 		if "active_daily_perk" in gs:
 			perk_id = str(gs.get("active_daily_perk")).strip_edges()
 		if "has_insider_intel" in gs:
 			has_intel = bool(gs.get("has_insider_intel"))
 
-	var parts: Array[String] = []
+	var perk_parts: Array[String] = []
 	var accent_col: Color = UIThemeBuilder.ACCENT_GOLD
 	match perk_id:
 		"police_bribe_shield":
-			parts.append("ĐẶC QUYỀN: BÙA HỐI LỘ (-1★)" if has_intel else "ĐẶC QUYỀN: BÙA HỐI LỘ (Chặn 1 Sao)")
+			perk_parts.append("ĐẶC QUYỀN: BÙA HỐI LỘ (-1 Sao)" if has_intel else "ĐẶC QUYỀN: BÙA HỐI LỘ (Chặn 1 Sao)")
 			accent_col = UIThemeBuilder.ACCENT_GOLD
 		"ghost_soles":
-			parts.append("ĐẶC QUYỀN: GIÀY MA (-50% Ồn)" if has_intel else "ĐẶC QUYỀN: GIÀY MA (-50% Tiếng Chân)")
+			perk_parts.append("ĐẶC QUYỀN: GIÀY MA (-50% Ồn)" if has_intel else "ĐẶC QUYỀN: GIÀY MA (-50% Tiếng Chân)")
 			accent_col = UIThemeBuilder.ACCENT_CYAN
 		"golden_fence":
-			parts.append("ĐẶC QUYỀN: ĐẦU NẬU (+$90)" if has_intel else "ĐẶC QUYỀN: ĐẦU NẬU VÀNG (+$90 Thưởng)")
+			perk_parts.append("ĐẶC QUYỀN: ĐẦU NẬU (+$90)" if has_intel else "ĐẶC QUYỀN: ĐẦU NẬU VÀNG (+$90 Thưởng)")
 			accent_col = UIThemeBuilder.ACCENT_GREEN
 		_:
 			if not perk_id.is_empty():
-				parts.append("ĐẶC QUYỀN: %s" % perk_id.to_upper())
+				perk_parts.append("ĐẶC QUYỀN: %s" % perk_id.to_upper())
 
 	if has_intel:
-		parts.append("MẬT BÁO 25S" if not parts.is_empty() else "MẬT BÁO NỘI GIÁN: SOI KÉT 25S")
+		perk_parts.append("MẬT BÁO 25S" if not perk_parts.is_empty() else "MẬT BÁO NỘI GIÁN: SOI KÉT 25S")
 		if perk_id.is_empty():
 			accent_col = UIThemeBuilder.ACCENT_CYAN
 
-	if parts.is_empty():
+	var lines: Array[String] = []
+	if not contract_line.is_empty():
+		lines.append(contract_line)
+		if perk_parts.is_empty():
+			accent_col = UIThemeBuilder.ACCENT_GOLD
+	if not perk_parts.is_empty():
+		lines.append(" | ".join(perk_parts))
+
+	if lines.is_empty():
 		daily_perk_chip.visible = false
 		daily_perk_label.text = ""
 	else:
 		daily_perk_chip.visible = true
-		daily_perk_label.text = " | ".join(parts)
+		daily_perk_label.text = "\n".join(lines)
 		daily_perk_label.add_theme_color_override("font_color", accent_col)
 		UIThemeBuilder.style_panel(daily_perk_chip, Color(0.08, 0.13, 0.16, 0.92), accent_col, 1, 4, 4)
 
 
+func _resolve_active_contract_badge_text(gs: Node) -> String:
+	if gs == null:
+		return ""
+	var cid: String = ""
+	if "active_bounty_contract_id" in gs:
+		cid = str(gs.get("active_bounty_contract_id")).strip_edges()
+	elif "active_bounty_contract" in gs and gs.get("active_bounty_contract") is Dictionary:
+		cid = str((gs.get("active_bounty_contract") as Dictionary).get("id", "")).strip_edges()
+	if cid.is_empty():
+		return ""
+
+	var short_t: String = ""
+	var reward: int = 0
+	if gs.has_method("get_available_bounty_contracts"):
+		var raw_v: Variant = gs.call("get_available_bounty_contracts")
+		if raw_v is Array:
+			for e_v: Variant in (raw_v as Array):
+				if e_v is Dictionary and str((e_v as Dictionary).get("id", "")) == cid:
+					short_t = str((e_v as Dictionary).get("short_title_vi", ""))
+					reward = int((e_v as Dictionary).get("reward_bonus", 0))
+					break
+	if short_t.is_empty():
+		match cid:
+			"contract_ghost_electronics":
+				short_t = "Tin Tặc Êm"
+				reward = 220
+			"contract_kennel_laser":
+				short_t = "Khắc Chế Chó/Laser"
+				reward = 260
+			"contract_kingpin_stake":
+				short_t = "Cược Trùm"
+				reward = 420
+			"contract_armored_ambush":
+				short_t = "Chặn Xe Vàng"
+				reward = 280
+			_:
+				short_t = cid
+	return ("HĐ: %s (+$%d)" % [short_t, reward]) if reward > 0 else ("HĐ: %s" % short_t)
+
+
 func get_active_perk_display_text() -> String:
 	return daily_perk_label.text if (daily_perk_chip != null and daily_perk_chip.visible and daily_perk_label != null) else ""
+
+
+func get_duffle_display_text() -> String:
+	return duffle_label.text if (duffle_label != null and duffle_label.visible) else ""
 
 
 func _is_player_hidden_in_spot(local_player: Node) -> bool:
@@ -573,11 +629,11 @@ func _is_player_carrying_light_loot(local_player: Node) -> bool:
 		return true
 	if "carried_light_node" in local_player:
 		var cln: Variant = local_player.get("carried_light_node")
-		if cln is Object and is_instance_valid(cln):
+		if typeof(cln) == TYPE_OBJECT and is_instance_valid(cln):
 			return true
 	if "carried_light_item" in local_player:
 		var cli: Variant = local_player.get("carried_light_item")
-		if cli is Object and is_instance_valid(cli):
+		if typeof(cli) == TYPE_OBJECT and is_instance_valid(cli):
 			return true
 	if "state" in local_player and typeof(local_player.get("state")) == TYPE_INT and int(local_player.get("state")) == 5:
 		return true
@@ -644,6 +700,7 @@ func _update_player_vitals_and_mic(delta: float, peer_id: int, local_player: Nod
 
 	_update_ammo_readout(peer_id, local_player)
 	_update_fragile_condition_and_gas_warning(local_player)
+	_update_duffle_readout(peer_id)
 
 	hp_bar.max_value = hp_max
 	hp_bar.value = clampf(hp_cur, 0.0, hp_max)
@@ -723,12 +780,12 @@ func _update_fragile_condition_and_gas_warning(local_player: Node) -> void:
 
 	# 2. Fragile / Dented Carried Loot Condition Badge (`ĐỘ MỚI: 85%`)
 	var active_loot: Object = null
-	if local_player != null:
+	if local_player != null and is_instance_valid(local_player):
 		for prop_name: String in ["carried_heavy_node", "carried_object", "carried_light_node", "carried_light_item"]:
 			if prop_name in local_player:
 				var candidate: Variant = local_player.get(prop_name)
-				if candidate is Object and is_instance_valid(candidate):
-					active_loot = candidate as Object
+				if typeof(candidate) == TYPE_OBJECT and is_instance_valid(candidate):
+					active_loot = candidate
 					break
 
 	var show_cond: bool = false
@@ -991,6 +1048,46 @@ func _update_hotbar_and_utilities(peer_id: int, local_player: Node) -> void:
 		UIThemeBuilder.style_panel(util_glass_panel, UIThemeBuilder.BG_CARD, UIThemeBuilder.BORDER_MUTED, 1, 5, 4)
 
 
+func _update_duffle_readout(peer_id: int) -> void:
+	if duffle_label == null:
+		return
+	var pps: Node = AutoloadBridge.get_autoload(get_tree(), "PlayerProfileStore")
+	var owns_duffle: bool = _peer_owns_tactical_duffle(pps, peer_id)
+	var items_cnt: int = 0
+	var total_val: int = 0
+	if pps != null:
+		if pps.has_method("get_duffle_items"):
+			var arr_v: Variant = pps.call("get_duffle_items", peer_id)
+			if arr_v is Array:
+				items_cnt = (arr_v as Array).size()
+		if pps.has_method("get_duffle_total_value"):
+			total_val = int(pps.call("get_duffle_total_value", peer_id))
+
+	if owns_duffle or items_cnt > 0:
+		duffle_label.visible = true
+		duffle_label.text = ("TÚI DUFFLE: %d/4 ($%d)" % [items_cnt, total_val]) if total_val > 0 else ("TÚI DUFFLE: %d/4 MÓN" % items_cnt)
+		duffle_label.add_theme_color_override("font_color", UIThemeBuilder.ACCENT_GREEN if items_cnt > 0 else UIThemeBuilder.ACCENT_GOLD)
+	else:
+		duffle_label.visible = false
+
+
+func _peer_owns_tactical_duffle(pps: Node, peer_id: int) -> bool:
+	if pps == null:
+		return false
+	if pps.has_method("has_hotbar_item"):
+		if bool(pps.call("has_hotbar_item", peer_id, "tactical_duffle")):
+			return true
+	if pps.has_method("get_hotbar_items"):
+		var raw_hb: Variant = pps.call("get_hotbar_items", peer_id)
+		if raw_hb is Array:
+			for sl: Variant in (raw_hb as Array):
+				if typeof(sl) == TYPE_STRING and str(sl) == "tactical_duffle":
+					return true
+				elif sl is Dictionary and str((sl as Dictionary).get("item_id", "")) == "tactical_duffle":
+					return true
+	return false
+
+
 func _resolve_item_short_name(entry: Variant) -> String:
 	var item_id: String = ""
 	if typeof(entry) == TYPE_STRING:
@@ -1032,8 +1129,13 @@ func _resolve_item_short_name(entry: Variant) -> String:
 		"black_card": "Thẻ Đen",
 		"cash_bundle": "Cọc Tiền",
 		"crypto_wallet": "Ví Crypto",
+		"tactical_duffle": "Túi Duffle",
 		"decoy_lure": "Đồng Hồ Dụ",
+		"sleep_meat": "Bả Thịt Mê",
 		"arcade_voucher": "Vé Arcade",
+		"luxury_laptop": "Laptop VIP",
+		"spike_strip": "Bàn Đinh",
+		"bullion_crate": "Hòm Vàng",
 		"secret_dossier_1": "Hồ Sơ #1",
 		"secret_dossier_2": "Hồ Sơ #2",
 		"secret_dossier_3": "Hồ Sơ #3",
@@ -1063,7 +1165,12 @@ func _update_contextual_prompts(local_player: Node) -> void:
 			prompt_str = str(local_player.get("interaction_prompt"))
 
 	if prompt_str.is_empty() and _is_player_carrying_light_loot(local_player):
-		prompt_str = "[G] Ném / Thả  |  [B] Cất vào túi"
+		var pps_p: Node = AutoloadBridge.get_autoload(get_tree(), "PlayerProfileStore")
+		var pid_p: int = AutoloadBridge.get_local_peer_id(get_tree())
+		if _peer_owns_tactical_duffle(pps_p, pid_p):
+			prompt_str = "[G] Ném / Thả  |  [B] Cất vào túi  |  [F] Nhét Túi Duffle"
+		else:
+			prompt_str = "[G] Ném / Thả  |  [B] Cất vào túi"
 
 	if not prompt_str.is_empty():
 		prompt_card.visible = true
@@ -1095,15 +1202,33 @@ func show_toast(message: String, is_warning: bool = false) -> void:
 	if toast_card == null or toast_label == null:
 		return
 	toast_label.text = message
-	var border_col: Color = UIThemeBuilder.ACCENT_RED if is_warning else UIThemeBuilder.ACCENT_GOLD
+	var is_positive_ack: bool = (
+		not is_warning
+		and (message.begins_with("✓") or message.begins_with("Đã ") or message.contains("100%") or message.contains("Cốp xe"))
+	)
+	var border_col: Color = UIThemeBuilder.ACCENT_RED if is_warning else (UIThemeBuilder.ACCENT_GREEN if is_positive_ack else UIThemeBuilder.ACCENT_GOLD)
 	UIThemeBuilder.style_panel(toast_card, Color(0.08, 0.10, 0.16, 0.92), border_col, 1, 6, 7)
-	toast_label.modulate = UIThemeBuilder.ACCENT_RED if is_warning else UIThemeBuilder.ACCENT_GOLD
+	toast_label.modulate = border_col
 	toast_card.visible = true
 	_toast_timer = 3.0
 
 
 func show_notification(message: String) -> void:
-	show_toast(message, true)
+	var low: String = message.to_lower()
+	var is_warn: bool = (
+		low.contains("cần ")
+		or low.contains("chưa ")
+		or low.contains("không ")
+		or low.contains("hết ")
+		or low.contains("đầy")
+		or low.contains("khóa")
+		or low.contains("báo động")
+		or low.contains("cảnh báo")
+		or low.contains("lỗi")
+	)
+	if message.begins_with("✓") or message.begins_with("Đã ") or message.contains("+$"):
+		is_warn = false
+	show_toast(message, is_warn)
 
 
 func post_system_chat(text: String) -> void:

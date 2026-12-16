@@ -145,10 +145,13 @@ func _build_hideout_architecture() -> void:
 		arch_root, "PlaqueVoucherArcade", Vector3(-13.71, 2.55, 3.2), 90.0, Vector2(2.85, 0.42), "MÁY QUAY VÉ ĐẶC QUYỀN", Color(0.36, 0.96, 0.68)
 	)
 	MapArchBuilder.add_architectural_wall_plaque(
-		arch_root, "PlaqueHideoutBed", Vector3(4.6, 2.55, 10.71), 180.0, Vector2(3.15, 0.42), "GIƯỜNG TẦNG (+MÁU TỐI ĐA)", Color(1.0, 0.56, 0.58)
+		arch_root, "PlaqueHideoutBed", Vector3(5.25, 2.55, 10.71), 180.0, Vector2(3.15, 0.42), "GIƯỜNG TẦNG (+MÁU TỐI ĐA)", Color(1.0, 0.56, 0.58)
 	)
 	MapArchBuilder.add_architectural_wall_plaque(
-		arch_root, "PlaqueHideoutConditioning", Vector3(9.0, 2.55, 10.71), 180.0, Vector2(2.95, 0.42), "TRẠM THỂ LỰC (+STAMINA)", Color(0.36, 0.88, 1.0)
+		arch_root, "PlaqueHideoutConditioning", Vector3(9.30, 2.55, 10.71), 180.0, Vector2(2.95, 0.42), "TRẠM THỂ LỰC (+STAMINA)", Color(0.36, 0.88, 1.0)
+	)
+	MapArchBuilder.add_architectural_wall_plaque(
+		arch_root, "PlaqueCyberDecoder", Vector3(0.0, 2.55, 10.71), 180.0, Vector2(3.55, 0.42), "TRẠM GIẢI MÃ ĐIỆN TỬ (x1.35)", Color(0.30, 0.96, 0.88)
 	)
 
 	# Sunny Exterior Courtyard & Landscaping Beyond Garage Door
@@ -195,9 +198,9 @@ func _build_hideout_architecture() -> void:
 	MapArchBuilder.add_static_box(arch_root, "StorageCrateA", Vector3(-12.4, 0.55, -9.2), Vector3(1.3, 1.1, 1.3), wood_mat, true)
 	MapArchBuilder.add_static_box(arch_root, "StorageCrateB", Vector3(-12.5, 1.45, -9.3), Vector3(0.95, 0.75, 0.95), wood_mat, true)
 	MapArchBuilder.add_static_box(arch_root, "StorageCrateC", Vector3(-12.3, 0.50, 8.6), Vector3(1.4, 1.0, 1.2), wood_mat, true)
-	MapArchBuilder.add_scenic_prop(arch_root, "HideoutLoungeSofa", Vector3(-8.2, 0.0, 8.2), 180.0, "res://assets/models/props/sofa_couch.glb", Vector3(1.9, 0.85, 0.88), Color(0.46, 0.22, 0.20), true)
-	MapArchBuilder.add_scenic_prop(arch_root, "HideoutFridge", Vector3(-11.2, 0.0, 8.5), 90.0, "res://assets/models/props/kitchen_fridge.glb", Vector3(0.85, 1.85, 0.82), Color(0.78, 0.82, 0.86), true)
-	MapArchBuilder.add_scenic_prop(arch_root, "HideoutFloorLamp", Vector3(-6.4, 0.0, 8.4), 0.0, "res://assets/models/props/floor_lamp.glb", Vector3(0.42, 1.65, 0.42), Color(0.95, 0.80, 0.50), true)
+	MapArchBuilder.add_scenic_prop(arch_root, "HideoutLoungeSofa", Vector3(-7.9, 0.0, 9.35), 0.0, "res://assets/models/props/sofa_couch.glb", Vector3(1.9, 0.85, 0.88), Color(0.46, 0.22, 0.20), true)
+	MapArchBuilder.add_scenic_prop(arch_root, "HideoutFridge", Vector3(-10.45, 0.0, 9.55), 0.0, "res://assets/models/props/kitchen_fridge.glb", Vector3(0.85, 1.85, 0.82), Color(0.78, 0.82, 0.86), true)
+	MapArchBuilder.add_scenic_prop(arch_root, "HideoutFloorLamp", Vector3(-6.1, 0.0, 9.35), 0.0, "res://assets/models/props/floor_lamp.glb", Vector3(0.42, 1.65, 0.42), Color(0.95, 0.80, 0.50), true)
 
 	# Warm Hanging Industrial SpotLight3D Fixtures Casting Real Light Pools!
 	MapArchBuilder.add_hanging_industrial_lamp(arch_root, "LampShop", Vector3(-6.5, 5.5, -7.2), 1.15, Color(1.0, 0.90, 0.72), 2.3, 13.0, 54.0)
@@ -206,7 +209,8 @@ func _build_hideout_architecture() -> void:
 	MapArchBuilder.add_hanging_industrial_lamp(arch_root, "LampSellBay", Vector3(-7.4, 5.5, 0.5), 1.25, Color(1.0, 0.86, 0.62), 2.4, 14.0, 56.0)
 	MapArchBuilder.add_hanging_industrial_lamp(arch_root, "LampVanBay", Vector3(7.6, 5.5, -1.5), 1.15, Color(0.96, 0.94, 0.86), 2.4, 15.0, 58.0)
 	MapArchBuilder.add_hanging_industrial_lamp(arch_root, "LampWestStations", Vector3(-11.4, 5.5, -0.1), 1.20, Color(1.0, 0.88, 0.66), 2.1, 13.0, 54.0)
-	MapArchBuilder.add_hanging_industrial_lamp(arch_root, "LampSouthQuarters", Vector3(6.8, 5.5, 8.2), 1.20, Color(0.96, 0.92, 0.82), 2.1, 13.0, 54.0)
+	MapArchBuilder.add_hanging_industrial_lamp(arch_root, "LampSouthQuarters", Vector3(7.25, 5.5, 8.2), 1.20, Color(0.96, 0.92, 0.82), 2.1, 13.0, 54.0)
+	MapArchBuilder.add_hanging_industrial_lamp(arch_root, "LampCyberDecoder", Vector3(0.0, 5.5, 8.2), 1.20, Color(0.84, 0.96, 0.98), 2.1, 13.0, 54.0)
 
 	_spawn_hideout_meta_stations()
 
@@ -239,7 +243,7 @@ func _spawn_hideout_meta_stations() -> void:
 		"res://entities/interactables/hideout_furniture_station_3d.tscn",
 		"res://entities/interactables/hideout_furniture_station_3d.gd",
 		"res://assets/models/props/hideout_bunk_bed.glb",
-		Vector3(4.6, 0.0, 9.2),
+		Vector3(5.25, 0.0, 9.2),
 		180.0,
 		{"upgrade_type": "bed", "upgrade_id": "bed", "station_id": "bed"},
 		Vector3(2.0, 1.55, 1.05),
@@ -250,11 +254,22 @@ func _spawn_hideout_meta_stations() -> void:
 		"res://entities/interactables/hideout_furniture_station_3d.tscn",
 		"res://entities/interactables/hideout_furniture_station_3d.gd",
 		"res://assets/models/props/hideout_ac_trainer.glb",
-		Vector3(9.0, 0.0, 9.2),
+		Vector3(9.30, 0.0, 9.2),
 		0.0,
 		{"upgrade_type": "conditioning", "upgrade_id": "conditioning", "station_id": "conditioning"},
 		Vector3(1.45, 1.65, 0.95),
 		Color(0.24, 0.36, 0.46)
+	)
+	_spawn_single_hideout_station(
+		"CyberDecoderStation3D",
+		"res://entities/interactables/cyber_decoder_station_3d.tscn",
+		"res://entities/interactables/cyber_decoder_station_3d.gd",
+		"res://assets/models/props/cyber_decoder_station.glb",
+		Vector3(0.0, 0.0, 9.2),
+		0.0,
+		{},
+		Vector3(1.45, 0.95, 0.85),
+		Color(0.14, 0.32, 0.36)
 	)
 
 

@@ -43,14 +43,19 @@ func _process(delta: float) -> void:
 		_fan_blades_node.rotation.z = fmod(_fan_blades_node.rotation.z + delta * fan_spd, TAU)
 
 	if is_gas_active and not _mist_puffs.is_empty():
-		_mist_phase += delta * 1.8
+		_mist_phase += delta * 1.45
 		var fade: float = clampf(gas_remaining_sec / 2.0, 0.0, 1.0)
 		for i: int in range(_mist_puffs.size()):
 			var puff: MeshInstance3D = _mist_puffs[i]
 			if puff != null and is_instance_valid(puff):
-				puff.position.y = 0.85 + 0.25 * sin(_mist_phase + float(i) * 1.1)
-				puff.rotation.y = _mist_phase * 0.25 + float(i) * 0.7
-				puff.scale = Vector3.ONE * (0.90 + 0.15 * sin(_mist_phase * 0.8 + float(i))) * maxf(fade, 0.15)
+				var base_y: float = float(puff.get_meta("base_mist_y", 1.42))
+				var base_x: float = float(puff.get_meta("base_mist_x", puff.position.x))
+				var base_z: float = float(puff.get_meta("base_mist_z", puff.position.z))
+				puff.position.x = base_x + 0.16 * sin(_mist_phase * 0.72 + float(i) * 1.3)
+				puff.position.y = base_y + 0.12 * sin(_mist_phase + float(i) * 1.1)
+				puff.position.z = base_z + 0.16 * cos(_mist_phase * 0.65 + float(i) * 0.9)
+				var s_xy: float = (0.94 + 0.10 * sin(_mist_phase * 0.8 + float(i))) * maxf(fade, 0.18)
+				puff.scale = Vector3(s_xy * 1.25, s_xy * 0.72, s_xy * 1.25)
 
 
 func _physics_process(delta: float) -> void:
@@ -203,33 +208,46 @@ func _spawn_gas_mist_visuals() -> void:
 
 	var zone: AABB = get_effective_interior_aabb()
 	var center: Vector3 = zone.position + zone.size * 0.5
-	_mist_root.global_position = Vector3(center.x, zone.position.y, center.z)
+	var floor_y: float = maxf(zone.position.y, 0.0)
+	_mist_root.global_position = Vector3(center.x, floor_y, center.z)
 
 	var mist_mat := StandardMaterial3D.new()
 	mist_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	mist_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	mist_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
-	mist_mat.albedo_color = Color(0.28, 0.90, 0.96, 0.22)
+	mist_mat.cull_mode = BaseMaterial3D.CULL_BACK
+	mist_mat.proximity_fade_enabled = true
+	mist_mat.proximity_fade_distance = 0.45
+	mist_mat.albedo_color = Color(0.54, 0.90, 0.96, 0.13)
 
-	var puff_mesh := BoxMesh.new()
-	puff_mesh.size = Vector3(
-		clampf(zone.size.x * 0.28, 1.1, 2.4),
-		1.15,
-		clampf(zone.size.z * 0.28, 1.1, 2.4)
-	)
+	var puff_mesh := SphereMesh.new()
+	var rad: float = clampf(minf(zone.size.x, zone.size.z) * 0.085, 0.56, 0.78)
+	puff_mesh.radius = rad
+	puff_mesh.height = rad * 1.45
+	puff_mesh.radial_segments = 16
+	puff_mesh.rings = 8
+
+	var safe_rx: float = maxf(zone.size.x * 0.5 - rad * 1.65, 0.30)
+	var safe_rz: float = maxf(zone.size.z * 0.5 - rad * 1.65, 0.30)
 
 	var offsets: Array[Vector3] = [
-		Vector3(0.0, 0.9, 0.0),
-		Vector3(-zone.size.x * 0.24, 0.8, -zone.size.z * 0.22),
-		Vector3(zone.size.x * 0.24, 0.85, -zone.size.z * 0.20),
-		Vector3(-zone.size.x * 0.22, 0.9, zone.size.z * 0.22),
-		Vector3(zone.size.x * 0.22, 0.8, zone.size.z * 0.24),
+		Vector3(0.0, 1.44, 0.0),
+		Vector3(-safe_rx * 0.62, 1.34, -safe_rz * 0.58),
+		Vector3(safe_rx * 0.62, 1.48, -safe_rz * 0.55),
+		Vector3(-safe_rx * 0.58, 1.52, safe_rz * 0.58),
+		Vector3(safe_rx * 0.58, 1.36, safe_rz * 0.60),
+		Vector3(0.0, 1.58, -safe_rz * 0.64),
+		Vector3(0.0, 1.40, safe_rz * 0.64),
 	]
 	for off: Vector3 in offsets:
 		var mi := MeshInstance3D.new()
 		mi.mesh = puff_mesh
 		mi.material_override = mist_mat
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		mi.position = off
+		mi.scale = Vector3(1.25, 0.72, 1.25)
+		mi.set_meta("base_mist_x", off.x)
+		mi.set_meta("base_mist_y", off.y)
+		mi.set_meta("base_mist_z", off.z)
 		_mist_root.add_child(mi)
 		_mist_puffs.append(mi)
 

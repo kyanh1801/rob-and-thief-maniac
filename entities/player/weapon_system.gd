@@ -16,6 +16,7 @@ const LAYER_PLAYER_BODY: int = 1 << 2
 const LAYER_NPC_HITBOX: int = 1 << 3
 const LAYER_CARRYABLE_HEAVY: int = 1 << 4
 const LAYER_LOOT_LIGHT: int = 1 << 5
+const LAYER_VEHICLE_BODY: int = 1 << 6
 
 const FALLBACK_WEAPONS: Dictionary = {
 	"fists": {
@@ -321,6 +322,27 @@ func execute_primary_action(active_item_id: String, origin: Vector3, dir: Vector
 				cooldown_timer = 0.45
 			return {"ok": lure_ok, "mode": "decoy_lure", "lure": lure_node}
 
+	if active_item_id == "sleep_meat":
+		if owner_player != null and owner_player.has_method("try_throw_sleep_meat"):
+			var bait_node: Variant = owner_player.call("try_throw_sleep_meat")
+			var bait_ok: bool = (bait_node != null)
+			if bait_ok:
+				cooldown_timer = 0.42
+			return {"ok": bait_ok, "mode": "sleep_meat", "bait": bait_node}
+
+	if active_item_id == "spike_strip":
+		if owner_player != null and owner_player.has_method("try_deploy_spike_strip"):
+			var strip_node: Variant = owner_player.call("try_deploy_spike_strip")
+			var strip_ok: bool = (strip_node != null)
+			if strip_ok:
+				cooldown_timer = 0.40
+			return {"ok": strip_ok, "mode": "spike_strip", "spike_strip": strip_node}
+
+	if active_item_id == "blowtorch":
+		var torch_res: Dictionary = _execute_blowtorch_ray(origin, dir)
+		cooldown_timer = 0.045
+		return torch_res
+
 	var weapon_id: String = active_item_id if is_known_weapon(active_item_id) else "fists"
 	var stats: Dictionary = get_weapon_stats(weapon_id)
 	var is_ranged: bool = bool(stats.get("is_ranged", false))
@@ -371,6 +393,39 @@ func execute_secondary_action(active_item_id: String, origin: Vector3, dir: Vect
 	if active_item_id == "hacker_deck":
 		return use_hacker_deck_secondary_fake_alarm(origin, dir)
 	return false
+
+
+func _execute_blowtorch_ray(origin: Vector3, dir: Vector3) -> Dictionary:
+	var world: World3D = _resolve_world_3d()
+	if world == null:
+		return {"ok": false, "mode": "blowtorch"}
+	var norm_dir: Vector3 = dir.normalized()
+	if norm_dir.length_squared() < 0.0001:
+		norm_dir = Vector3.FORWARD
+	var excluded: Array[RID] = []
+	if owner_player is CollisionObject3D:
+		excluded.append((owner_player as CollisionObject3D).get_rid())
+	var q := PhysicsRayQueryParameters3D.create(
+		origin,
+		origin + norm_dir * 3.45,
+		LAYER_WORLD_WALL | LAYER_DOOR_BREAKABLE | LAYER_VEHICLE_BODY
+	)
+	q.collide_with_bodies = true
+	q.collide_with_areas = true
+	q.exclude = excluded
+	var res: Dictionary = world.direct_space_state.intersect_ray(q)
+	if res.is_empty():
+		return {"ok": false, "mode": "blowtorch"}
+	var col: Object = res.get("collider")
+	if col is Node:
+		var target_n: Node = col as Node
+		if target_n.has_method("try_blowtorch_from_player"):
+			var ok_t: bool = bool(target_n.call("try_blowtorch_from_player", owner_player))
+			return {"ok": ok_t, "mode": "blowtorch", "target": target_n}
+		if target_n is MountedSafe3D and owner_player != null:
+			var ok_s: bool = (target_n as MountedSafe3D).interact(owner_player)
+			return {"ok": ok_s, "mode": "blowtorch", "target": target_n}
+	return {"ok": false, "mode": "blowtorch"}
 
 
 ## Multi-step raycast for Barrett .50 Cal: penetrates Layer 1 (World_Wall) and hits multiple targets!
@@ -827,20 +882,26 @@ func ping_from_ray(origin: Vector3, dir: Vector3, max_dist: float = 75.0, durati
 	q.exclude = excluded
 
 	var res: Dictionary = world.direct_space_state.intersect_ray(q)
-	if res.is_empty():
-		return null
-	var col: Object = res.get("collider")
-	if not (col is Node):
-		return null
-	var target_node: Node = col as Node
-	if target_node.has_method("get_npc_brain"):
-		var brain: Variant = target_node.call("get_npc_brain")
-		if brain is Node:
-			target_node = brain as Node
-	if target_node.is_in_group("pingable") or target_node.is_in_group("npc") or target_node.is_in_group("security_camera"):
+	var max_los_dist: float = max_dist
+	if not res.is_empty() and res.has("position"):
+		max_los_dist = minf(max_dist, origin.distance_to(res["position"] as Vector3) + 0.15)
+	if not res.is_empty():
+		var col: Object = res.get("collider")
+		if col is Node:
+			var target_node: Node = col as Node
+			if target_node.has_method("get_npc_brain"):
+				var brain: Variant = target_node.call("get_npc_brain")
+				if brain is Node:
+					target_node = brain as Node
+			if target_node.is_in_group("pingable") or target_node.is_in_group("npc") or target_node.is_in_group("security_camera"):
+				ModelLoaderHelper.play_sfx_ui(self, "ping_mark", -2.0)
+				apply_ping_outline(target_node, duration)
+				return target_node
+	var aimed_laser_ping: LaserTripwire3D = _find_aimed_laser_tripwire_by_beam(origin, norm_dir, max_los_dist)
+	if aimed_laser_ping != null:
 		ModelLoaderHelper.play_sfx_ui(self, "ping_mark", -2.0)
-		apply_ping_outline(target_node, duration)
-		return target_node
+		apply_ping_outline(aimed_laser_ping, duration)
+		return aimed_laser_ping
 	return null
 
 
@@ -900,6 +961,28 @@ func ping_target(target: Node, duration: float = 5.0) -> bool:
 
 
 ## Hacker Deck Lv1 & Lv2 Operations + Wave 5 Multi-Tier Bank Card POS Swiper
+
+func _find_aimed_laser_tripwire_by_beam(
+	origin: Vector3,
+	dir: Vector3,
+	max_los_dist: float = 26.0
+) -> LaserTripwire3D:
+	if not is_inside_tree() or get_tree() == null:
+		return null
+	var best_lt: LaserTripwire3D = null
+	var best_d: float = 0.34
+	for node: Node in get_tree().get_nodes_in_group("laser_tripwire"):
+		if not (node is LaserTripwire3D) or not is_instance_valid(node):
+			continue
+		var lt: LaserTripwire3D = node as LaserTripwire3D
+		if lt.is_disabled or not lt.is_inside_tree():
+			continue
+		var d: float = lt.get_closest_beam_distance_to_ray(origin, dir, max_los_dist)
+		if d <= best_d:
+			best_d = d
+			best_lt = lt
+	return best_lt
+
 
 func _get_default_card_base_value(card_item_id: String) -> int:
 	var reg: Node = ModelLoaderHelper.get_autoload(self, "GameRegistry")
@@ -1070,6 +1153,13 @@ func use_hacker_deck_primary(origin: Vector3, dir: Vector3) -> bool:
 					_notify_owner("Đã hack tắt Đầu Báo Khói Trần Nhà từ xa!")
 					hacker_action_performed.emit("disable_smoke_detector", sdet, 0)
 					return true
+			elif col is LaserTripwire3D:
+				var ltrip: LaserTripwire3D = col as LaserTripwire3D
+				if ltrip.hack_disable(peer_id, hacker_lv):
+					apply_ping_outline(ltrip, 5.0)
+					_notify_owner("Đã hack vô hiệu hóa Hàng Rào Laser An Ninh!")
+					hacker_action_performed.emit("disable_laser_tripwire", ltrip, 0)
+					return true
 			elif col is WorldItem3D:
 				var wi: WorldItem3D = col as WorldItem3D
 				if ModelLoaderHelper.is_bank_card_item(self, wi.item_id):
@@ -1105,6 +1195,17 @@ func use_hacker_deck_primary(origin: Vector3, dir: Vector3) -> bool:
 					_notify_owner("Đã Ping đánh dấu mục tiêu xuyên tường (5s)!")
 					hacker_action_performed.emit("ping", n, 0)
 					return true
+
+		# Allow hacking an active LaserTripwire3D by aiming directly at its red beam across an archway!
+		var max_los_dist: float = 26.0
+		if not res.is_empty() and res.has("position"):
+			max_los_dist = minf(26.0, origin.distance_to(res["position"] as Vector3) + 0.15)
+		var aimed_laser: LaserTripwire3D = _find_aimed_laser_tripwire_by_beam(origin, dir, max_los_dist)
+		if aimed_laser != null and aimed_laser.hack_disable(peer_id, hacker_lv):
+			apply_ping_outline(aimed_laser, 5.0)
+			_notify_owner("Đã hack vô hiệu hóa Hàng Rào Laser An Ninh!")
+			hacker_action_performed.emit("disable_laser_tripwire", aimed_laser, 0)
+			return true
 
 	if is_live:
 		var card_entry: Dictionary = _find_hotbar_bank_card_entry(peer_id)
