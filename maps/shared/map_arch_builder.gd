@@ -4,6 +4,84 @@ extends RefCounted
 const LAYER_WORLD_WALL: int = 1 << 0
 
 static var _tex_cache: Dictionary = {}
+static var _insider_ping_shader_cache: Shader = null
+static var _dust_mesh_cache: Mesh = null
+static var _dust_mat_cache: ShaderMaterial = null
+
+
+## Releases all static Texture2D, Shader, Material, and Mesh caches prior to SceneTree exit so D3D12 RenderingDevice leaks 0 RIDs.
+static func clear_static_gpu_caches() -> void:
+	_tex_cache.clear()
+	_wet_asphalt_shader_cache = null
+	_stylized_glass_shader_cache = null
+	_volumetric_beam_shader_cache = null
+	_insider_ping_shader_cache = null
+	_grass_mesh_cache = null
+	_grass_mat_cache = null
+	_firefly_mesh_cache = null
+	_firefly_mat_cache = null
+	_dust_mesh_cache = null
+	_dust_mat_cache = null
+
+
+static func clear_static_caches() -> void:
+	clear_static_gpu_caches()
+
+
+## Explicitly detaches Sky & Environment resources from all WorldEnvironment descendants so Godot 4.6 D3D12 SkyRD frees all 7 radiance mip views cleanly!
+static func release_world_environments_recursive(node: Node) -> void:
+	if node == null or not is_instance_valid(node):
+		return
+	if node is WorldEnvironment:
+		var we: WorldEnvironment = node as WorldEnvironment
+		if we.environment != null:
+			we.environment.sky = null
+			we.environment = null
+	elif node is ReflectionProbe:
+		(node as ReflectionProbe).visible = false
+	for ch: Node in node.get_children():
+		release_world_environments_recursive(ch)
+
+
+static func register_tree_exit_cleanup(tree: SceneTree) -> void:
+	if tree == null or tree.root == null:
+		return
+	var cb: Callable = Callable(MapArchBuilder, "clear_static_gpu_caches")
+	if not tree.root.tree_exiting.is_connected(cb):
+		tree.root.tree_exiting.connect(cb)
+
+
+static func make_insider_ping_material() -> ShaderMaterial:
+	var sh: Shader = _insider_ping_shader_cache
+	if sh == null:
+		var ping_path: String = "res://assets/shaders/insider_ping.gdshader"
+		if ResourceLoader.exists(ping_path):
+			sh = load(ping_path) as Shader
+			_insider_ping_shader_cache = sh
+		elif FileAccess.file_exists(ping_path):
+			var p_code: String = FileAccess.get_file_as_string(ping_path)
+			if not p_code.is_empty():
+				sh = Shader.new()
+				sh.code = p_code
+				_insider_ping_shader_cache = sh
+
+	if sh == null:
+		sh = Shader.new()
+		sh.code = """shader_type spatial;
+render_mode blend_mix, depth_test_disabled, depth_draw_never, cull_back, unshaded;
+uniform vec4 rim_color : source_color = vec4(0.24, 0.96, 0.86, 0.35);
+void fragment() {
+	float ndv = clamp(abs(dot(normalize(NORMAL), normalize(VIEW))), 0.0, 1.0);
+	float fresnel = pow(1.0 - ndv, 2.2);
+	float pulse = 0.82 + 0.18 * sin(TIME * 4.2);
+	ALBEDO = mix(rim_color.rgb, vec3(1.0, 0.86, 0.34), fresnel * 0.42);
+	ALPHA = clamp((0.06 + rim_color.a * fresnel) * pulse, 0.04, 0.42);
+}
+"""
+		_insider_ping_shader_cache = sh
+	var smat: ShaderMaterial = ShaderMaterial.new()
+	smat.shader = sh
+	return smat
 
 
 static func load_stylized_texture(tex_filename: String) -> Texture2D:
@@ -50,6 +128,15 @@ static func make_flat_mat(
 	return mat
 
 
+static func _strip_texture_base_stem(tex_filename: String) -> String:
+	var fname: String = tex_filename.get_file()
+	var dot_i: int = fname.rfind(".")
+	var stem: String = fname.substr(0, dot_i) if dot_i > 0 else fname
+	if stem.ends_with("_albedo"):
+		stem = stem.trim_suffix("_albedo")
+	return stem
+
+
 static func make_textured_mat(
 	tex_filename: String,
 	albedo_tint: Color = Color(1.0, 1.0, 1.0, 1.0),
@@ -57,7 +144,8 @@ static func make_textured_mat(
 	roughness: float = 0.86,
 	metallic: float = 0.04,
 	emission: Color = Color(0.0, 0.0, 0.0, 1.0),
-	emission_energy: float = 1.0
+	emission_energy: float = 1.0,
+	normal_scale_val: float = 0.88
 ) -> StandardMaterial3D:
 	var mat: StandardMaterial3D = make_flat_mat(albedo_tint, roughness, metallic, emission, emission_energy)
 	var tex: Texture2D = load_stylized_texture(tex_filename)
@@ -68,7 +156,188 @@ static func make_textured_mat(
 		mat.uv1_triplanar_sharpness = 4.0
 		mat.uv1_scale = Vector3(uv_scale, uv_scale, uv_scale)
 		mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
+
+		var stem: String = _strip_texture_base_stem(tex_filename)
+		var norm_tex: Texture2D = load_stylized_texture("%s_normal.png" % stem)
+		if norm_tex != null:
+			mat.normal_enabled = true
+			mat.normal_texture = norm_tex
+			mat.normal_scale = normal_scale_val
+
+		var rough_tex: Texture2D = load_stylized_texture("%s_rough.png" % stem)
+		if rough_tex != null:
+			mat.roughness_texture = rough_tex
+			mat.roughness_texture_channel = BaseMaterial3D.TEXTURE_CHANNEL_RED
 	return mat
+
+
+static var _wet_asphalt_shader_cache: Shader = null
+
+
+## Builds a rain-damp Neo-Noir asphalt material (`res://assets/shaders/wet_asphalt.gdshader` with procedural fBm puddle specular reflections).
+static func make_wet_asphalt_material(albedo_tint: Color = Color(0.24, 0.26, 0.31), uv_scale: float = 0.28) -> Material:
+	var sh: Shader = _wet_asphalt_shader_cache
+	var disk_path: String = "res://assets/shaders/wet_asphalt.gdshader"
+	if sh == null or sh.get_meta("is_fallback_wet_shader", false):
+		if ResourceLoader.exists(disk_path):
+			var loaded_sh: Shader = load(disk_path) as Shader
+			if loaded_sh != null:
+				sh = loaded_sh
+				_wet_asphalt_shader_cache = sh
+		elif FileAccess.file_exists(disk_path):
+			var d_code: String = FileAccess.get_file_as_string(disk_path)
+			if not d_code.is_empty():
+				sh = Shader.new()
+				sh.code = d_code
+				_wet_asphalt_shader_cache = sh
+
+	if sh == null:
+		sh = Shader.new()
+		sh.code = """shader_type spatial;
+render_mode cull_back, diffuse_burley, specular_schlick_ggx;
+uniform vec4 asphalt_tint : source_color = vec4(0.24, 0.26, 0.31, 1.0);
+uniform sampler2D albedo_tex : source_color, filter_linear_mipmap, repeat_enable;
+uniform sampler2D normal_tex : hint_normal, filter_linear_mipmap, repeat_enable;
+uniform sampler2D rough_tex : hint_default_white, filter_linear_mipmap, repeat_enable;
+uniform float uv_tile = 0.28;
+uniform float puddle_coverage : hint_range(0.0, 1.0) = 0.44;
+uniform float has_normal_map = 0.0;
+varying vec3 v_world_pos;
+
+float hash21(vec2 p) {
+	p = fract(p * vec2(127.1, 311.7));
+	p += dot(p, p + 34.23);
+	return fract(p.x * p.y);
+}
+float vnoise(vec2 p) {
+	vec2 i = floor(p);
+	vec2 f = fract(p);
+	vec2 u = f * f * (3.0 - 2.0 * f);
+	return mix(
+		mix(hash21(i), hash21(i + vec2(1.0, 0.0)), u.x),
+		mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), u.x),
+		u.y
+	);
+}
+float fbm_puddle(vec2 p) {
+	float v = 0.0;
+	v += 0.55 * vnoise(p);
+	v += 0.30 * vnoise(p * 2.13 + vec2(4.7, 1.9));
+	v += 0.15 * vnoise(p * 4.37 - vec2(2.3, 6.1));
+	return v;
+}
+void vertex() {
+	v_world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+}
+void fragment() {
+	vec2 wuv = v_world_pos.xz * uv_tile;
+	vec3 base_tex = texture(albedo_tex, wuv).rgb;
+	float base_r = texture(rough_tex, wuv).r;
+	float n_val = fbm_puddle(v_world_pos.xz * 0.21);
+	// Roadside gutter & tire-track pooling
+	float gutter_bias = smoothstep(2.6, 5.1, abs(v_world_pos.x)) * 0.16;
+	float puddle = smoothstep(1.0 - puddle_coverage, 1.0 - puddle_coverage + 0.17, n_val + gutter_bias);
+	ALBEDO = mix(base_tex * asphalt_tint.rgb, base_tex * asphalt_tint.rgb * 0.52, puddle);
+	ROUGHNESS = mix(clamp(base_r * 0.88, 0.62, 0.92), 0.075, puddle);
+	METALLIC = mix(0.03, 0.14, puddle);
+	SPECULAR = mix(0.45, 0.88, puddle);
+	if (has_normal_map > 0.5) {
+		NORMAL_MAP = texture(normal_tex, wuv).rgb;
+		NORMAL_MAP_DEPTH = mix(0.85, 0.10, puddle);
+	}
+}
+"""
+		sh.set_meta("is_fallback_wet_shader", true)
+		_wet_asphalt_shader_cache = sh
+
+	var smat: ShaderMaterial = ShaderMaterial.new()
+	smat.shader = sh
+	var alb_tex: Texture2D = load_stylized_texture("asphalt_road.png")
+	var nrm_tex: Texture2D = load_stylized_texture("asphalt_road_normal.png")
+	var rgh_tex: Texture2D = load_stylized_texture("asphalt_road_rough.png")
+	var wet_tint: Color = Color(albedo_tint.r * 0.44, albedo_tint.g * 0.46, albedo_tint.b * 0.52, 1.0)
+	for u_info: Dictionary in sh.get_shader_uniform_list():
+		var u_name: String = str(u_info.get("name", ""))
+		if u_name in ["dry_albedo", "asphalt_tint", "albedo_tint", "base_color", "tint_color"]:
+			smat.set_shader_parameter(u_name, albedo_tint)
+		elif u_name == "wet_albedo":
+			smat.set_shader_parameter(u_name, wet_tint)
+		elif u_name in ["uv_world_scale", "uv_tile", "uv_scale", "tile_scale"]:
+			smat.set_shader_parameter(u_name, uv_scale)
+		elif u_name == "use_textures":
+			smat.set_shader_parameter(u_name, alb_tex != null)
+		elif alb_tex != null and u_name in ["albedo_tex", "asphalt_albedo", "tex_albedo"]:
+			smat.set_shader_parameter(u_name, alb_tex)
+		elif nrm_tex != null and u_name in ["normal_tex", "asphalt_normal", "tex_normal"]:
+			smat.set_shader_parameter(u_name, nrm_tex)
+		elif rgh_tex != null and u_name in ["rough_tex", "asphalt_rough", "roughness_tex", "tex_rough"]:
+			smat.set_shader_parameter(u_name, rgh_tex)
+		elif u_name == "has_normal_map":
+			smat.set_shader_parameter(u_name, 1.0 if nrm_tex != null else 0.0)
+	return smat
+
+
+static var _stylized_glass_shader_cache: Shader = null
+
+
+## Builds a stylized Fresnel architectural glass material (`res://assets/shaders/stylized_glass.gdshader`) for skylights & transoms.
+static func make_stylized_glass_material(
+	glass_tint: Color = Color(0.16, 0.28, 0.40, 0.28),
+	rim_tint: Color = Color(0.60, 0.86, 1.00, 1.0)
+) -> Material:
+	var sh: Shader = _stylized_glass_shader_cache
+	var disk_path: String = "res://assets/shaders/stylized_glass.gdshader"
+	if sh == null:
+		if ResourceLoader.exists(disk_path):
+			sh = load(disk_path) as Shader
+			_stylized_glass_shader_cache = sh
+		elif FileAccess.file_exists(disk_path):
+			var d_code: String = FileAccess.get_file_as_string(disk_path)
+			if not d_code.is_empty():
+				sh = Shader.new()
+				sh.code = d_code
+				_stylized_glass_shader_cache = sh
+	if sh != null:
+		var smat: ShaderMaterial = ShaderMaterial.new()
+		smat.shader = sh
+		smat.set_shader_parameter("glass_tint", glass_tint)
+		smat.set_shader_parameter("rim_tint", rim_tint)
+		return smat
+	var fallback_glass: StandardMaterial3D = StandardMaterial3D.new()
+	fallback_glass.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	fallback_glass.albedo_color = glass_tint
+	fallback_glass.roughness = 0.08
+	fallback_glass.metallic = 0.25
+	return fallback_glass
+
+
+## Adds a real-time / once-baked box `ReflectionProbe` so metallic gunmetal, gold statues, wet puddles & vehicles gleam naturally!
+static func add_box_reflection_probe(
+	parent: Node3D,
+	node_name: String,
+	center_pos: Vector3,
+	extents_size: Vector3,
+	is_interior: bool = true,
+	intensity_val: float = 0.72,
+	ambient_col: Color = Color(0.16, 0.22, 0.34)
+) -> ReflectionProbe:
+	var probe: ReflectionProbe = ReflectionProbe.new()
+	probe.name = node_name
+	probe.position = center_pos
+	probe.size = extents_size
+	probe.box_projection = true
+	probe.interior = is_interior
+	probe.intensity = intensity_val
+	probe.update_mode = ReflectionProbe.UPDATE_ONCE
+	probe.ambient_mode = ReflectionProbe.AMBIENT_COLOR if is_interior else ReflectionProbe.AMBIENT_ENVIRONMENT
+	probe.ambient_color = ambient_col
+	probe.ambient_color_energy = 0.42
+	probe.cull_mask = 0xFFFFF
+	if RenderingServer.get_current_rendering_driver_name().to_lower().contains("d3d12"):
+		# Godot 4.6.1 D3D12 LightStorage ReflectionAtlas leaks 7 cubemap mip-view RD::Texture RIDs on exit; use real-time SSR + Sky reflection on D3D12!
+		probe.visible = false
+	parent.add_child(probe)
+	return probe
 
 
 static func add_static_box(
@@ -648,13 +917,140 @@ static func add_framed_wall_art(
 	parent.add_child(art)
 
 	var frame_mat: StandardMaterial3D = make_textured_mat("wood_planks.png", Color(0.32, 0.21, 0.13), 1.2, 0.75, 0.08)
+	var matboard_mat: StandardMaterial3D = make_flat_mat(Color(0.92, 0.90, 0.85), 0.88, 0.02)
+	var brass_mat: StandardMaterial3D = make_flat_mat(Color(0.84, 0.68, 0.30), 0.32, 0.84)
 	var canvas_mat: StandardMaterial3D = make_flat_mat(canvas_color, 0.85, 0.02)
 	var accent_mat: StandardMaterial3D = make_flat_mat(accent_color, 0.75, 0.05)
 
 	add_static_box(art, "FrameBack", Vector3.ZERO, Vector3(size_wh.x, size_wh.y, 0.04), frame_mat, false)
-	add_static_box(art, "Canvas", Vector3(0.0, 0.0, 0.016), Vector3(size_wh.x - 0.12, size_wh.y - 0.12, 0.02), canvas_mat, false)
-	add_static_box(art, "ArtAccent", Vector3(0.0, -size_wh.y * 0.14, 0.024), Vector3(size_wh.x - 0.18, size_wh.y * 0.28, 0.015), accent_mat, false)
+	add_static_box(art, "Matboard", Vector3(0.0, 0.0, 0.014), Vector3(size_wh.x - 0.08, size_wh.y - 0.08, 0.016), matboard_mat, false)
+	add_static_box(art, "Canvas", Vector3(0.0, 0.0, 0.020), Vector3(size_wh.x - 0.16, size_wh.y - 0.16, 0.016), canvas_mat, false)
+	add_static_box(art, "ArtAccent", Vector3(0.0, -size_wh.y * 0.13, 0.026), Vector3(size_wh.x - 0.22, size_wh.y * 0.26, 0.014), accent_mat, false)
+	add_static_box(art, "GalleryBrassBar", Vector3(0.0, size_wh.y * 0.5 + 0.06, 0.06), Vector3(size_wh.x * 0.46, 0.03, 0.04), brass_mat, false)
 	return art
+
+
+## Non-colliding pleated fabric window drapes + brass curtain rod & finials flanking an X-axis window (0 raycast obstruction on CuttableGlass3D!).
+static func add_window_curtains_x(
+	parent: Node3D,
+	node_name: String,
+	wall_pos: Vector3,
+	win_center_x: float,
+	win_width: float,
+	win_sill_y: float,
+	win_top_y: float,
+	wall_thick: float,
+	interior_z_sign: float,
+	drape_color: Color = Color(0.48, 0.20, 0.22),
+	rod_color: Color = Color(0.78, 0.64, 0.30)
+) -> Node3D:
+	var c_root: Node3D = Node3D.new()
+	c_root.name = node_name
+	c_root.position = Vector3(wall_pos.x + win_center_x, 0.0, wall_pos.z + interior_z_sign * (wall_thick * 0.5 + 0.055))
+	parent.add_child(c_root)
+
+	var fabric_mat: StandardMaterial3D = make_textured_mat("fabric_rug.png", drape_color, 1.35, 0.90, 0.02)
+	var rod_mat: StandardMaterial3D = make_flat_mat(rod_color, 0.34, 0.82)
+	var rod_span: float = win_width + 0.78
+	var rod_y: float = win_top_y + 0.14
+	var drape_top: float = win_top_y + 0.10
+	var drape_bot: float = maxf(0.18, win_sill_y - 0.14)
+	var drape_h: float = maxf(0.45, drape_top - drape_bot)
+	var drape_mid_y: float = (drape_top + drape_bot) * 0.5
+
+	add_static_box(c_root, "CurtainRod", Vector3(0.0, rod_y, 0.0), Vector3(rod_span, 0.036, 0.036), rod_mat, false)
+	for side_s: float in [-1.0, 1.0]:
+		var s_tag: String = "L" if side_s < 0.0 else "R"
+		add_static_box(c_root, "RodFinial_%s" % s_tag, Vector3(side_s * (rod_span * 0.5 + 0.03), rod_y, 0.0), Vector3(0.065, 0.065, 0.065), rod_mat, false)
+		var base_x: float = side_s * (win_width * 0.5 + 0.18)
+		for pleat_i: int in range(3):
+			var px: float = base_x + side_s * (float(pleat_i) * 0.075 - 0.075)
+			var pz: float = 0.012 if (pleat_i % 2 == 0) else -0.008
+			add_static_box(
+				c_root,
+				"DrapePleat_%s_%d" % [s_tag, pleat_i],
+				Vector3(px, drape_mid_y, pz),
+				Vector3(0.082, drape_h, 0.042),
+				fabric_mat,
+				false
+			)
+	return c_root
+
+
+## Spawns a Jolt `PhysicsClutterProp3D` (`traffic_cone`, `cardboard_box`, `glass_bottle`, `ceramic_mug`, `trash_bin`) with safe sleeping fallback.
+static func spawn_physics_clutter_prop(
+	parent: Node3D,
+	node_name: String,
+	prop_kind: String,
+	local_pos: Vector3,
+	rot_y_deg: float = 0.0
+) -> Node3D:
+	var inst: Node3D = null
+	var scene_p: String = "res://entities/interactables/physics_clutter_prop_3d.tscn"
+	var script_p: String = "res://entities/interactables/physics_clutter_prop_3d.gd"
+	if ResourceLoader.exists(scene_p):
+		var ps: PackedScene = load(scene_p) as PackedScene
+		if ps != null:
+			inst = ps.instantiate() as Node3D
+	if inst == null and ResourceLoader.exists(script_p):
+		var scr: GDScript = load(script_p) as GDScript
+		if scr != null:
+			var obj: Variant = scr.new()
+			if obj is Node3D:
+				inst = obj as Node3D
+
+	if inst != null:
+		inst.name = node_name
+		inst.position = local_pos
+		inst.rotation_degrees.y = rot_y_deg
+		if "prop_kind" in inst:
+			inst.set("prop_kind", prop_kind)
+		parent.add_child(inst)
+		if inst.has_method("set_prop_kind"):
+			inst.call("set_prop_kind", prop_kind)
+		elif inst.has_method("configure_prop_kind"):
+			inst.call("configure_prop_kind", prop_kind)
+		if inst is RigidBody3D:
+			(inst as RigidBody3D).sleeping = true
+		return inst
+
+	# Safe sleeping RigidBody3D fallback if physics_clutter_prop_3d is not yet compiled on disk
+	var rb: RigidBody3D = RigidBody3D.new()
+	rb.name = node_name
+	rb.position = local_pos
+	rb.rotation_degrees.y = rot_y_deg
+	rb.collision_layer = 1 << 5
+	rb.collision_mask = (1 << 0) | (1 << 1) | (1 << 5) | (1 << 6)
+	rb.mass = 1.4
+	rb.sleeping = true
+	rb.add_to_group("physics_clutter")
+	rb.set_meta("prop_kind", prop_kind)
+	var bsize: Vector3 = Vector3(0.42, 0.44, 0.42)
+	var glb_p: String = "res://assets/models/props/%s.glb" % prop_kind
+	match prop_kind:
+		"traffic_cone":
+			bsize = Vector3(0.36, 0.68, 0.36)
+		"cardboard_box":
+			bsize = Vector3(0.50, 0.42, 0.46)
+		"glass_bottle":
+			bsize = Vector3(0.11, 0.32, 0.11)
+		"ceramic_mug":
+			bsize = Vector3(0.12, 0.13, 0.12)
+		"trash_bin":
+			bsize = Vector3(0.48, 0.86, 0.48)
+	var cs: CollisionShape3D = CollisionShape3D.new()
+	var box: BoxShape3D = BoxShape3D.new()
+	box.size = bsize
+	cs.shape = box
+	cs.position = Vector3(0.0, bsize.y * 0.5, 0.0)
+	rb.add_child(cs)
+	var glb_n: Node3D = _try_instantiate_glb(glb_p)
+	if glb_n != null:
+		rb.add_child(glb_n)
+	else:
+		add_static_box(rb, "ClutterFallbackMesh", Vector3(0.0, bsize.y * 0.5, 0.0), bsize, make_flat_mat(Color(0.76, 0.46, 0.20), 0.72, 0.08), false)
+	parent.add_child(rb)
+	return rb
 
 
 static func add_hanging_industrial_lamp(
@@ -1065,7 +1461,78 @@ void fragment() {
 	return mmi
 
 
+## Populates subtle drifting golden sunbeam / spotlight dust motes inside Hideout Warehouse or SecretVaultComplex.
+static func populate_ambient_dust_motes_multimesh(
+	parent: Node3D,
+	node_name: String,
+	volume_aabb: AABB,
+	target_count: int = 80,
+	rng_seed: int = 4109,
+	mote_tint: Color = Color(1.0, 0.92, 0.74)
+) -> MultiMeshInstance3D:
+	if _dust_mesh_cache == null:
+		var sp: SphereMesh = SphereMesh.new()
+		sp.radius = 0.022
+		sp.height = 0.044
+		sp.radial_segments = 5
+		sp.rings = 3
+		_dust_mesh_cache = sp
+
+	if _dust_mat_cache == null:
+		var d_sh: Shader = Shader.new()
+		d_sh.code = """shader_type spatial;
+render_mode blend_add, depth_draw_never, cull_back, unshaded;
+uniform vec3 dust_color = vec3(1.0, 0.92, 0.74);
+varying float v_alpha;
+void vertex() {
+	vec3 wp = (MODEL_MATRIX * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+	float ph = dot(wp, vec3(2.13, 1.67, 1.91));
+	VERTEX.x += sin(TIME * 0.42 + ph) * 0.16;
+	VERTEX.y += cos(TIME * 0.31 + ph * 1.2) * 0.14;
+	VERTEX.z += cos(TIME * 0.38 + ph * 0.8) * 0.16;
+	vec3 vp = (MODELVIEW_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	float cam_fade = smoothstep(0.65, 2.2, length(vp)) * (1.0 - smoothstep(16.0, 26.0, length(vp)));
+	v_alpha = (0.35 + 0.45 * (0.5 + 0.5 * sin(TIME * 1.35 + ph))) * cam_fade;
+}
+void fragment() {
+	float ndv = clamp(abs(dot(normalize(NORMAL), normalize(VIEW))), 0.0, 1.0);
+	ALBEDO = dust_color;
+	ALPHA = clamp(pow(ndv, 1.6) * v_alpha * 0.48, 0.0, 0.55);
+}
+"""
+		var smat: ShaderMaterial = ShaderMaterial.new()
+		smat.shader = d_sh
+		_dust_mat_cache = smat
+
+	var inst_mat: ShaderMaterial = _dust_mat_cache.duplicate() as ShaderMaterial
+	inst_mat.set_shader_parameter("dust_color", Vector3(mote_tint.r, mote_tint.g, mote_tint.b))
+
+	var rng: RandomNumberGenerator = RandomNumberGenerator.new()
+	rng.seed = rng_seed
+	var mm: MultiMesh = MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.mesh = _dust_mesh_cache
+	mm.instance_count = target_count
+	for i: int in range(target_count):
+		var px: float = rng.randf_range(volume_aabb.position.x, volume_aabb.end.x)
+		var py: float = rng.randf_range(volume_aabb.position.y, volume_aabb.end.y)
+		var pz: float = rng.randf_range(volume_aabb.position.z, volume_aabb.end.z)
+		var sc: float = rng.randf_range(0.75, 1.35)
+		mm.set_instance_transform(i, Transform3D(Basis.IDENTITY.scaled(Vector3.ONE * sc), Vector3(px, py, pz)))
+
+	var mmi: MultiMeshInstance3D = MultiMeshInstance3D.new()
+	mmi.name = node_name
+	mmi.multimesh = mm
+	mmi.material_override = inst_mat
+	mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mmi.add_to_group("ambient_dust_motes")
+	parent.add_child(mmi)
+	return mmi
+
+
 static func create_daytime_hideout_environment(parent: Node3D) -> void:
+	if parent != null and parent.is_inside_tree():
+		register_tree_exit_cleanup(parent.get_tree())
 	var env_node: WorldEnvironment = WorldEnvironment.new()
 	env_node.name = "DaytimeWorldEnvironment"
 	var env: Environment = Environment.new()
@@ -1073,8 +1540,8 @@ static func create_daytime_hideout_environment(parent: Node3D) -> void:
 	var sky_mat: ProceduralSkyMaterial = ProceduralSkyMaterial.new()
 	sky_mat.sky_top_color = Color(0.26, 0.54, 0.90)
 	sky_mat.sky_horizon_color = Color(0.76, 0.85, 0.94)
-	sky_mat.ground_bottom_color = Color(0.20, 0.22, 0.25)
-	sky_mat.ground_horizon_color = Color(0.56, 0.60, 0.65)
+	sky_mat.ground_bottom_color = Color(0.36, 0.40, 0.45)
+	sky_mat.ground_horizon_color = Color(0.72, 0.80, 0.88)
 	sky.sky_material = sky_mat
 	env.background_mode = Environment.BG_SKY
 	env.sky = sky
@@ -1082,6 +1549,8 @@ static func create_daytime_hideout_environment(parent: Node3D) -> void:
 	env.ambient_light_sky_contribution = 0.50
 	env.ambient_light_color = Color(1.0, 0.95, 0.86)
 	env.ambient_light_energy = 0.56
+	env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
+	env.ssr_enabled = false
 	env.tonemap_mode = Environment.TONE_MAPPER_ACES
 	env.ssao_enabled = true
 	env.ssao_radius = 1.1
@@ -1104,42 +1573,158 @@ static func create_daytime_hideout_environment(parent: Node3D) -> void:
 	parent.add_child(sun)
 
 
-static func create_night_heist_environment(parent: Node3D, fog_density_val: float = 0.009) -> void:
+static func create_night_heist_environment(parent: Node3D, fog_density_val: float = 0.0085) -> void:
+	if parent != null and parent.is_inside_tree():
+		register_tree_exit_cleanup(parent.get_tree())
 	var env_node: WorldEnvironment = WorldEnvironment.new()
 	env_node.name = "NightWorldEnvironment"
 	var env: Environment = Environment.new()
 	var sky: Sky = Sky.new()
 	var sky_mat: ProceduralSkyMaterial = ProceduralSkyMaterial.new()
-	sky_mat.sky_top_color = Color(0.02, 0.04, 0.10)
-	sky_mat.sky_horizon_color = Color(0.06, 0.11, 0.22)
+	sky_mat.sky_top_color = Color(0.018, 0.036, 0.095)
+	sky_mat.sky_horizon_color = Color(0.055, 0.105, 0.215)
 	sky_mat.ground_bottom_color = Color(0.01, 0.02, 0.04)
 	sky_mat.ground_horizon_color = Color(0.04, 0.07, 0.14)
+	sky_mat.sun_angle_max = 3.2
+	sky_mat.sun_curve = 0.065
 	sky.sky_material = sky_mat
 	env.background_mode = Environment.BG_SKY
 	env.sky = sky
-	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
+	env.ambient_light_sky_contribution = 0.34
 	env.ambient_light_color = Color(0.18, 0.24, 0.38)
-	env.ambient_light_energy = 0.54
+	env.ambient_light_energy = 0.58
+	env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
+	# Keep SSR conservative/off on normal-mapped concrete tile seams to prevent white SSR firefly speckles (#262 #4); wet_asphalt puddles reflect real lights via GGX specular!
+	env.ssr_enabled = false
 	env.tonemap_mode = Environment.TONE_MAPPER_ACES
 	env.ssao_enabled = true
-	env.ssao_radius = 1.1
-	env.ssao_intensity = 1.8
+	env.ssao_radius = 1.15
+	env.ssao_intensity = 2.05
 	env.fog_enabled = true
 	env.fog_light_color = Color(0.05, 0.09, 0.18)
 	env.fog_density = fog_density_val
+	env.fog_aerial_perspective = 0.36
+	env.fog_sky_affect = 0.24
 	env.glow_enabled = true
-	env.glow_intensity = 0.65
-	env.glow_bloom = 0.16
+	env.glow_intensity = 0.50
+	env.glow_bloom = 0.13
 	env_node.environment = env
 	parent.add_child(env_node)
 
 	var moon: DirectionalLight3D = DirectionalLight3D.new()
 	moon.name = "CrispMoonLight"
 	moon.rotation_degrees = Vector3(-52.0, 32.0, 0.0)
-	moon.light_color = Color(0.66, 0.80, 1.0)
-	moon.light_energy = 0.76
+	moon.light_color = Color(0.68, 0.82, 1.0)
+	moon.light_energy = 0.78
 	moon.shadow_enabled = true
 	moon.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
-	moon.light_angular_distance = 0.5
-	moon.shadow_blur = 1.2
+	moon.light_angular_distance = 0.55
+	moon.shadow_blur = 1.35
 	parent.add_child(moon)
+
+
+static func add_night_sky_moon_and_stars(parent: Node3D) -> Node3D:
+	if parent.get_node_or_null("NightCelestialDome") != null:
+		return parent.get_node_or_null("NightCelestialDome") as Node3D
+	var dome: Node3D = Node3D.new()
+	dome.name = "NightCelestialDome"
+	parent.add_child(dome)
+
+	# Wave G2 (#245 #4): 28 deg street-level framing elevation & -24 deg azimuth offset (completely clear of top-center WantedBar!)
+	var moon_el: float = deg_to_rad(28.0)
+	var moon_az: float = deg_to_rad(-24.0)
+	var moon_dir: Vector3 = Vector3(cos(moon_el) * sin(moon_az), sin(moon_el), -cos(moon_el) * cos(moon_az)).normalized()
+	var moon_pos: Vector3 = moon_dir * 215.0
+
+	var moon_mi: MeshInstance3D = MeshInstance3D.new()
+	moon_mi.name = "CelestialMoonDisc"
+	var moon_sp: SphereMesh = SphereMesh.new()
+	moon_sp.radius = 7.6
+	moon_sp.height = 15.2
+	moon_sp.radial_segments = 20
+	moon_sp.rings = 10
+	moon_mi.mesh = moon_sp
+	moon_mi.position = moon_pos
+	moon_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var moon_mat: StandardMaterial3D = StandardMaterial3D.new()
+	moon_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	moon_mat.disable_fog = true
+	moon_mat.albedo_color = Color(0.94, 0.97, 1.0, 1.0)
+	moon_mi.material_override = moon_mat
+	dome.add_child(moon_mi)
+
+	# Soft Radial Fresnel MoonCoronaHalo framing CelestialMoonDisc (0 hard outer rim, fades smoothly at dawn)
+	var halo_mi: MeshInstance3D = MeshInstance3D.new()
+	halo_mi.name = "MoonCoronaHalo"
+	var halo_sp: SphereMesh = SphereMesh.new()
+	halo_sp.radius = 18.2
+	halo_sp.height = 36.4
+	halo_sp.radial_segments = 20
+	halo_sp.rings = 10
+	halo_mi.mesh = halo_sp
+	halo_mi.position = moon_pos
+	halo_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var halo_sh: Shader = Shader.new()
+	halo_sh.code = """shader_type spatial;
+render_mode blend_add, depth_draw_never, cull_back, unshaded, fog_disabled;
+uniform float dawn_fade : hint_range(0.0, 1.0) = 1.0;
+void fragment() {
+	float ndv = clamp(abs(dot(normalize(NORMAL), normalize(VIEW))), 0.0, 1.0);
+	float corona = pow(ndv, 3.35);
+	ALBEDO = mix(vec3(0.36, 0.56, 0.92), vec3(0.84, 0.92, 1.0), corona);
+	ALPHA = clamp(corona * 0.42 * dawn_fade, 0.0, 0.48);
+}
+"""
+	var halo_smat: ShaderMaterial = ShaderMaterial.new()
+	halo_smat.shader = halo_sh
+	halo_mi.material_override = halo_smat
+	dome.add_child(halo_mi)
+
+	# Subtle non-blooming starry sky MultiMeshInstance3D across upper hemisphere (`y >= 55m`)
+	var star_sp: SphereMesh = SphereMesh.new()
+	star_sp.radius = 0.34
+	star_sp.height = 0.68
+	star_sp.radial_segments = 5
+	star_sp.rings = 3
+
+	var star_sh: Shader = Shader.new()
+	star_sh.code = """shader_type spatial;
+render_mode blend_add, depth_draw_never, cull_back, unshaded, fog_disabled;
+uniform float dawn_fade : hint_range(0.0, 1.0) = 1.0;
+varying float v_twinkle;
+void vertex() {
+	vec3 wp = (MODEL_MATRIX * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+	float ph = dot(wp, vec3(0.13, 0.27, 0.19));
+	v_twinkle = (0.52 + 0.48 * sin(TIME * 1.85 + ph)) * dawn_fade;
+}
+void fragment() {
+	ALBEDO = vec3(0.78, 0.88, 1.0);
+	ALPHA = clamp(v_twinkle * 0.76, 0.0, 1.0);
+}
+"""
+	var star_smat: ShaderMaterial = ShaderMaterial.new()
+	star_smat.shader = star_sh
+
+	var rng: RandomNumberGenerator = RandomNumberGenerator.new()
+	rng.seed = 9421
+	var star_cnt: int = 165
+	var mm: MultiMesh = MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.mesh = star_sp
+	mm.instance_count = star_cnt
+	for i: int in range(star_cnt):
+		var az: float = rng.randf_range(0.0, TAU)
+		var el: float = rng.randf_range(deg_to_rad(18.0), deg_to_rad(78.0))
+		var dist: float = rng.randf_range(225.0, 260.0)
+		var dir: Vector3 = Vector3(cos(el) * cos(az), sin(el), cos(el) * sin(az))
+		var sc: float = rng.randf_range(0.55, 1.35)
+		mm.set_instance_transform(i, Transform3D(Basis.IDENTITY.scaled(Vector3.ONE * sc), dir * dist))
+
+	var star_mmi: MultiMeshInstance3D = MultiMeshInstance3D.new()
+	star_mmi.name = "CelestialStarfield"
+	star_mmi.multimesh = mm
+	star_mmi.material_override = star_smat
+	star_mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	dome.add_child(star_mmi)
+	return dome

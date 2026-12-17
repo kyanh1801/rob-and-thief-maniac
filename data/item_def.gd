@@ -28,6 +28,7 @@ enum WeightClass {
 @export var is_fragile: bool = false
 @export var card_min_balance: int = 0
 @export var card_max_balance: int = 0
+@export var material_physics_class: String = "metal"
 @export var model_path: String = ""
 
 

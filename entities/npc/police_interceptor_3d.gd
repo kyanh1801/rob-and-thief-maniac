@@ -15,7 +15,7 @@ const LAYER_NPC_HITBOX: int = 1 << 3
 const LAYER_CARRYABLE_HEAVY: int = 1 << 4
 const LAYER_VEHICLE_BODY: int = 1 << 6
 
-const MASK_OBSTACLE_BRAKE: int = LAYER_PLAYER_BODY | LAYER_VEHICLE_BODY | LAYER_CARRYABLE_HEAVY | LAYER_DOOR_BREAKABLE
+const MASK_OBSTACLE_BRAKE: int = LAYER_PLAYER_BODY | LAYER_NPC_HITBOX | LAYER_VEHICLE_BODY | LAYER_CARRYABLE_HEAVY | LAYER_DOOR_BREAKABLE
 
 signal state_changed(old_state: int, new_state: int)
 signal interceptor_siren_toggled(active: bool)
@@ -61,11 +61,28 @@ var visual_root: Node3D = null
 var lightbar_pivot: Node3D = null
 var red_lightbar_spot: SpotLight3D = null
 var blue_lightbar_spot: SpotLight3D = null
+var red_road_bounce_light: OmniLight3D = null
+var blue_road_bounce_light: OmniLight3D = null
+var headlight_left_spot: SpotLight3D = null
+var headlight_right_spot: SpotLight3D = null
 var red_beacon_mesh: MeshInstance3D = null
 var blue_beacon_mesh: MeshInstance3D = null
 var _red_beacon_mat: StandardMaterial3D = null
 var _blue_beacon_mat: StandardMaterial3D = null
 var _takedown_beacon_mat: StandardMaterial3D = null
+var _taillight_brake_mat: StandardMaterial3D = null
+
+var chassis_pitch_rad: float = 0.0
+var chassis_roll_rad: float = 0.0
+var chassis_heave_y: float = 0.0
+var _pitch_vel: float = 0.0
+var _roll_vel: float = 0.0
+var _heave_vel: float = 0.0
+var _prev_speed_for_susp: float = 0.0
+var _prev_yaw_for_susp: float = 0.0
+var _prev_world_y_for_susp: float = 0.0
+var _engine_vibe_phase: float = 0.0
+var _susp_initialized: bool = false
 
 var _model_instance: Node3D = null
 var _using_glb_model: bool = false
@@ -74,6 +91,7 @@ var _wheel_fr: Node3D = null
 var _wheel_rl: Node3D = null
 var _wheel_rr: Node3D = null
 var _wheel_rest_rot: Dictionary = {}
+var _wheel_rest_basis: Dictionary = {}
 
 var _deployed_officers: Array[NPCBrain3D] = []
 var _deployed_this_alert: bool = false
@@ -364,9 +382,11 @@ func _cache_wheel_nodes() -> void:
 	_wheel_rl = visual_root.find_child("WheelRL", true, false) as Node3D
 	_wheel_rr = visual_root.find_child("WheelRR", true, false) as Node3D
 	_wheel_rest_rot.clear()
+	_wheel_rest_basis.clear()
 	for w: Node3D in [_wheel_fl, _wheel_fr, _wheel_rl, _wheel_rr]:
 		if w != null:
 			_wheel_rest_rot[w.get_instance_id()] = w.rotation
+			_wheel_rest_basis[w.get_instance_id()] = w.transform.basis.orthonormalized()
 
 
 func _ensure_lightbar_rig() -> void:
@@ -470,6 +490,90 @@ func _ensure_lightbar_rig() -> void:
 		blue_lightbar_spot.visible = false
 		lightbar_pivot.add_child(blue_lightbar_spot)
 
+	# Wet-Asphalt Volumetric Lightbar Bounce OmniLights (project crisp crimson/cobalt puddle reflections onto wet_asphalt.gdshader!)
+	red_road_bounce_light = lightbar_pivot.get_node_or_null("RedRoadBounceOmni") as OmniLight3D
+	if red_road_bounce_light == null:
+		red_road_bounce_light = OmniLight3D.new()
+		red_road_bounce_light.name = "RedRoadBounceOmni"
+		red_road_bounce_light.position = Vector3(-1.35, -0.78, -0.25)
+		red_road_bounce_light.light_color = Color(1.0, 0.10, 0.16, 1.0)
+		red_road_bounce_light.light_energy = 2.45
+		red_road_bounce_light.light_specular = 1.65
+		red_road_bounce_light.omni_range = 8.5
+		red_road_bounce_light.omni_attenuation = 1.35
+		red_road_bounce_light.shadow_enabled = false
+		red_road_bounce_light.visible = false
+		lightbar_pivot.add_child(red_road_bounce_light)
+
+	blue_road_bounce_light = lightbar_pivot.get_node_or_null("BlueRoadBounceOmni") as OmniLight3D
+	if blue_road_bounce_light == null:
+		blue_road_bounce_light = OmniLight3D.new()
+		blue_road_bounce_light.name = "BlueRoadBounceOmni"
+		blue_road_bounce_light.position = Vector3(1.35, -0.78, -0.25)
+		blue_road_bounce_light.light_color = Color(0.14, 0.50, 1.0, 1.0)
+		blue_road_bounce_light.light_energy = 2.45
+		blue_road_bounce_light.light_specular = 1.65
+		blue_road_bounce_light.omni_range = 8.5
+		blue_road_bounce_light.omni_attenuation = 1.35
+		blue_road_bounce_light.shadow_enabled = false
+		blue_road_bounce_light.visible = false
+		lightbar_pivot.add_child(blue_road_bounce_light)
+
+	# Forward Volumetric Headlight Beams sweeping wet asphalt ahead of the cruiser
+	if visual_root != null:
+		headlight_left_spot = visual_root.get_node_or_null("HeadlightLeftSpot") as SpotLight3D
+		if headlight_left_spot == null:
+			headlight_left_spot = SpotLight3D.new()
+			headlight_left_spot.name = "HeadlightLeftSpot"
+			headlight_left_spot.position = Vector3(-0.64, 0.62, -2.18)
+			headlight_left_spot.rotation.x = deg_to_rad(-7.5)
+			headlight_left_spot.light_color = Color(0.96, 0.95, 0.88, 1.0)
+			headlight_left_spot.light_energy = 1.65
+			headlight_left_spot.light_specular = 0.42
+			headlight_left_spot.spot_range = 15.5
+			headlight_left_spot.spot_angle = 34.0
+			headlight_left_spot.spot_attenuation = 1.25
+			headlight_left_spot.shadow_enabled = false
+			visual_root.add_child(headlight_left_spot)
+		else:
+			headlight_left_spot.light_specular = 0.42
+
+		headlight_right_spot = visual_root.get_node_or_null("HeadlightRightSpot") as SpotLight3D
+		if headlight_right_spot == null:
+			headlight_right_spot = SpotLight3D.new()
+			headlight_right_spot.name = "HeadlightRightSpot"
+			headlight_right_spot.position = Vector3(0.64, 0.62, -2.18)
+			headlight_right_spot.rotation.x = deg_to_rad(-7.5)
+			headlight_right_spot.light_color = Color(0.96, 0.95, 0.88, 1.0)
+			headlight_right_spot.light_energy = 1.65
+			headlight_right_spot.light_specular = 0.42
+			headlight_right_spot.spot_range = 15.5
+			headlight_right_spot.spot_angle = 34.0
+			headlight_right_spot.spot_attenuation = 1.25
+			headlight_right_spot.shadow_enabled = false
+			visual_root.add_child(headlight_right_spot)
+		else:
+			headlight_right_spot.light_specular = 0.42
+
+		if _taillight_brake_mat == null:
+			_taillight_brake_mat = StandardMaterial3D.new()
+			_taillight_brake_mat.albedo_color = Color(0.75, 0.06, 0.08, 1.0)
+			_taillight_brake_mat.roughness = 0.25
+			_taillight_brake_mat.emission_enabled = true
+			_taillight_brake_mat.emission = Color(1.0, 0.08, 0.10, 1.0)
+			_taillight_brake_mat.emission_energy_multiplier = 0.65
+		for side_tl: float in [-1.0, 1.0]:
+			var tl_name: String = "BrakeFlareL" if side_tl < 0.0 else "BrakeFlareR"
+			if visual_root.get_node_or_null(tl_name) == null:
+				var tl_mi := MeshInstance3D.new()
+				tl_mi.name = tl_name
+				var tl_box := BoxMesh.new()
+				tl_box.size = Vector3(0.30, 0.11, 0.04)
+				tl_mi.mesh = tl_box
+				tl_mi.position = Vector3(side_tl * 0.66, 0.64, 2.16)
+				tl_mi.material_override = _taillight_brake_mat
+				visual_root.add_child(tl_mi)
+
 
 func _connect_autoload_signals() -> void:
 	if not is_inside_tree():
@@ -552,6 +656,7 @@ func _physics_process(delta: float) -> void:
 			_clear_ping_overlay()
 
 	if not is_network_authority():
+		_update_chassis_spring_damper(dt)
 		_animate_wheels_and_lightbar(dt)
 		return
 
@@ -575,6 +680,7 @@ func _physics_process(delta: float) -> void:
 		State.DEPLOYED_HOLD:
 			_process_deployed_hold(dt)
 
+	_update_chassis_spring_damper(dt)
 	_animate_wheels_and_lightbar(dt)
 	_broadcast_interceptor_net_tick(dt)
 
@@ -871,10 +977,13 @@ func _is_adjacent_lane_clear_for_overtake(candidate_lane_x: float) -> bool:
 	if not space.intersect_ray(q).is_empty():
 		return false
 	if get_tree() != null:
-		for g: String in ["player", "players", "stealable_car", "team_van", "armored_truck"]:
+		for g: String in ["player", "players", "npc", "guard_dog", "stealable_car", "team_van", "armored_truck"]:
 			for n: Node in get_tree().get_nodes_in_group(g):
 				if n != self and n is Node3D and is_instance_valid(n) and (n as Node3D).is_inside_tree():
-					var p: Vector3 = (n as Node3D).global_position
+					var n3d_adj: Node3D = n as Node3D
+					if ("is_being_carried" in n3d_adj and bool(n3d_adj.get("is_being_carried"))) or ("is_hidden_in_cover" in n3d_adj and bool(n3d_adj.get("is_hidden_in_cover"))):
+						continue
+					var p: Vector3 = n3d_adj.global_position
 					if absf(p.x - candidate_lane_x) <= 1.60 and (p.z - cur_pos.z) * heading_dir_z > -2.6 and (p.z - cur_pos.z) * heading_dir_z < obstacle_detect_distance + 4.2:
 						return false
 	return true
@@ -907,9 +1016,14 @@ func has_obstacle_ahead() -> bool:
 		for off: NPCBrain3D in _deployed_officers:
 			if off != null and is_instance_valid(off):
 				excl.append(off.get_rid())
+				if off.head_hitbox != null and is_instance_valid(off.head_hitbox):
+					excl.append(off.head_hitbox.get_rid())
+				if off.body_hitbox != null and is_instance_valid(off.body_hitbox):
+					excl.append(off.body_hitbox.get_rid())
 		for lat_x: float in [0.0, -0.72, 0.72]:
-			var ray_start: Vector3 = self_pos + Vector3(0.0, 0.68, 0.0) + right * lat_x + fwd * 2.15
-			var ray_end: Vector3 = ray_start + fwd * obstacle_detect_distance
+			# Start ray inside front half of hull (0.65m) so close-range (< 2.15m) standing/downed NPCs or players have ZERO bumper blindspot!
+			var ray_start: Vector3 = self_pos + Vector3(0.0, 0.58, 0.0) + right * lat_x + fwd * 0.65
+			var ray_end: Vector3 = self_pos + Vector3(0.0, 0.58, 0.0) + right * lat_x + fwd * (2.15 + obstacle_detect_distance)
 			var q: PhysicsRayQueryParameters3D = PhysicsRayQueryParameters3D.create(
 				ray_start, ray_end, MASK_OBSTACLE_BRAKE
 			)
@@ -920,22 +1034,39 @@ func has_obstacle_ahead() -> bool:
 			if not hit.is_empty():
 				return true
 
-	# 2. Group proximity guard for players & vehicles directly in lane ahead
+	# 2. Group proximity guard for players, standing/downed NPCs, guard dogs & vehicles directly in lane ahead
 	if get_tree() != null:
-		for g: String in ["player", "players", "stealable_car", "team_van", "armored_truck"]:
-			var extra_half_len: float = 2.85 if g == "armored_truck" else 2.25
+		for g: String in ["player", "players", "npc", "guard_dog", "stealable_car", "team_van", "armored_truck"]:
+			var extra_half_len: float = 2.85 if g == "armored_truck" else (1.85 if g in ["npc", "guard_dog"] else 2.25)
+			var min_fwd_proj: float = 0.20 if g in ["npc", "guard_dog", "player", "players"] else 1.15
 			for n: Node in get_tree().get_nodes_in_group(g):
 				if n == self or not (n is Node3D) or not is_instance_valid(n):
 					continue
 				var n3d: Node3D = n as Node3D
 				if not n3d.is_inside_tree():
 					continue
+				if ("is_being_carried" in n3d and bool(n3d.get("is_being_carried"))) or ("is_hidden_in_cover" in n3d and bool(n3d.get("is_hidden_in_cover"))):
+					continue
+				if g == "npc" and n3d is NPCBrain3D and _deployed_officers.has(n3d as NPCBrain3D):
+					var rel_dep: Vector3 = n3d.global_position - self_pos
+					if absf(rel_dep.dot(right)) > 1.25:
+						continue
 				var rel: Vector3 = n3d.global_position - self_pos
 				rel.y = 0.0
 				var fwd_proj: float = rel.dot(fwd)
 				var lat_proj: float = absf(rel.dot(right))
-				if fwd_proj > 1.4 and fwd_proj <= obstacle_detect_distance + extra_half_len and lat_proj <= 1.65:
+				if fwd_proj > min_fwd_proj and fwd_proj <= obstacle_detect_distance + extra_half_len and lat_proj <= 1.65:
 					return true
+				# Check ragdolled NPC head position as well so an outstretched corpse head in the lane triggers braking!
+				if g == "npc" and "head_hitbox" in n3d:
+					var h_hb: Variant = n3d.get("head_hitbox")
+					if h_hb is Node3D and is_instance_valid(h_hb) and (h_hb as Node3D).is_inside_tree():
+						var h_rel: Vector3 = (h_hb as Node3D).global_position - self_pos
+						h_rel.y = 0.0
+						var h_fwd: float = h_rel.dot(fwd)
+						var h_lat: float = absf(h_rel.dot(right))
+						if h_fwd > 0.20 and h_fwd <= obstacle_detect_distance + 1.65 and h_lat <= 1.65:
+							return true
 	return false
 
 
@@ -1227,19 +1358,89 @@ func _resolve_target_crime_pos() -> Vector3:
 
 ## Wheel Spin, Front Steering, Alternating Red/Blue Lightbar & Ping Highlight
 
+func trigger_curb_suspension_jolt(vertical_impulse: float = 0.72) -> void:
+	_heave_vel += clampf(vertical_impulse, -1.6, 1.6)
+	_pitch_vel += deg_to_rad(-22.0) * signf(vertical_impulse)
+
+
+func _update_chassis_spring_damper(dt: float) -> void:
+	if dt <= 0.0001 or visual_root == null:
+		return
+	var cur_pos: Vector3 = _safe_world_pos()
+	if not _susp_initialized:
+		_susp_initialized = true
+		_prev_speed_for_susp = current_speed
+		_prev_yaw_for_susp = rotation.y
+		_prev_world_y_for_susp = cur_pos.y
+
+	var safe_dt: float = clampf(dt, 0.002, 0.12)
+	var accel_long: float = clampf((current_speed - _prev_speed_for_susp) / safe_dt, -24.0, 18.0)
+	var yaw_rate: float = clampf(wrapf(rotation.y - _prev_yaw_for_susp, -PI, PI) / safe_dt, -3.5, 3.5)
+	var dy_world: float = cur_pos.y - _prev_world_y_for_susp
+	_prev_speed_for_susp = current_speed
+	_prev_yaw_for_susp = rotation.y
+	_prev_world_y_for_susp = cur_pos.y
+
+	# Detect curb / elevation step for spring bounce!
+	if absf(dy_world) > 0.012 and absf(dy_world) < 0.45 and current_speed > 0.4:
+		_heave_vel += clampf(dy_world * 12.5, -0.95, 0.95)
+
+	# Longitudinal pitch: braking nose-dive (negative pitch around +X tilts -Z nose DOWN!) vs acceleration rear-squat (+X)
+	var target_pitch: float = clampf(accel_long * deg_to_rad(0.42), deg_to_rad(-6.8), deg_to_rad(4.6))
+	if is_braking_for_obstacle and current_speed > 0.25:
+		target_pitch = minf(target_pitch, deg_to_rad(-4.8))
+
+	# Lateral chase/U-turn body roll: centrifugal lean outward proportional to v * omega
+	var lat_accel: float = current_speed * yaw_rate
+	var target_roll: float = clampf(lat_accel * deg_to_rad(1.15), deg_to_rad(-8.5), deg_to_rad(8.5))
+
+	# Second-order Hooke spring-damper integration (omega_n ~ 13 rad/s, underdamped crisp settle)
+	var k_rot: float = 165.0
+	var c_rot: float = 19.5
+	_pitch_vel += ((target_pitch - chassis_pitch_rad) * k_rot - _pitch_vel * c_rot) * safe_dt
+	chassis_pitch_rad = clampf(chassis_pitch_rad + _pitch_vel * safe_dt, deg_to_rad(-9.5), deg_to_rad(7.5))
+
+	_roll_vel += ((target_roll - chassis_roll_rad) * k_rot - _roll_vel * c_rot) * safe_dt
+	chassis_roll_rad = clampf(chassis_roll_rad + _roll_vel * safe_dt, deg_to_rad(-11.0), deg_to_rad(11.0))
+
+	var k_heave: float = 165.0
+	var c_heave: float = 14.5
+	_heave_vel += ((-chassis_heave_y) * k_heave - _heave_vel * c_heave) * safe_dt
+	chassis_heave_y = clampf(chassis_heave_y + _heave_vel * safe_dt, -0.075, 0.085)
+
+	_engine_vibe_phase = fmod(_engine_vibe_phase + safe_dt * (34.0 + current_speed * 3.2), TAU)
+	var idle_vibe_y: float = sin(_engine_vibe_phase) * (0.0022 if current_speed < 0.5 else 0.0038)
+
+	visual_root.position.y = chassis_heave_y + idle_vibe_y
+	visual_root.rotation.x = chassis_pitch_rad
+	visual_root.rotation.z = chassis_roll_rad
+
+	if lightbar_pivot != null:
+		lightbar_pivot.position = Vector3(0.0, 1.46 + chassis_heave_y + idle_vibe_y, 0.02)
+		lightbar_pivot.rotation.x = chassis_pitch_rad
+		lightbar_pivot.rotation.z = chassis_roll_rad
+
+	if _taillight_brake_mat != null:
+		var braking_hard: bool = is_braking_for_obstacle or accel_long < -2.2 or state == State.DEPLOYED_HOLD
+		_taillight_brake_mat.emission_energy_multiplier = 2.65 if braking_hard else 0.65
+		_taillight_brake_mat.albedo_color = Color(1.0, 0.12, 0.14, 1.0) if braking_hard else Color(0.62, 0.06, 0.08, 1.0)
+
+
 func _animate_wheels_and_lightbar(dt: float) -> void:
 	if absf(current_speed) > 0.02:
 		_wheel_spin_angle = fmod(_wheel_spin_angle - (current_speed / 0.34) * dt, TAU)
 
+	var spin_basis := Basis(Vector3.RIGHT, _wheel_spin_angle)
+	var steer_spin_basis := Basis(Vector3.UP, _steer_angle_rad) * spin_basis
 	for front_w: Node3D in [_wheel_fl, _wheel_fr]:
 		if front_w != null:
-			var rest_f: Vector3 = _wheel_rest_rot.get(front_w.get_instance_id(), Vector3.ZERO) as Vector3
-			front_w.rotation = Vector3(rest_f.x + _wheel_spin_angle, rest_f.y + _steer_angle_rad, rest_f.z)
+			var rest_fb: Basis = _wheel_rest_basis.get(front_w.get_instance_id(), Basis.IDENTITY) as Basis
+			front_w.transform.basis = (steer_spin_basis * rest_fb).orthonormalized()
 
 	for rear_w: Node3D in [_wheel_rl, _wheel_rr]:
 		if rear_w != null:
-			var rest_r: Vector3 = _wheel_rest_rot.get(rear_w.get_instance_id(), Vector3.ZERO) as Vector3
-			rear_w.rotation = Vector3(rest_r.x + _wheel_spin_angle, rest_r.y, rest_r.z)
+			var rest_rb: Basis = _wheel_rest_basis.get(rear_w.get_instance_id(), Basis.IDENTITY) as Basis
+			rear_w.transform.basis = (spin_basis * rest_rb).orthonormalized()
 
 	if lightbar_active:
 		_lightbar_phase = fmod(_lightbar_phase + dt * 16.0, TAU)
@@ -1250,6 +1451,19 @@ func _animate_wheels_and_lightbar(dt: float) -> void:
 		if blue_lightbar_spot != null:
 			blue_lightbar_spot.visible = not red_on
 			blue_lightbar_spot.rotation.y = deg_to_rad(-65.0) - sin(_lightbar_phase * 0.5) * deg_to_rad(28.0)
+		if red_road_bounce_light != null:
+			red_road_bounce_light.visible = true
+			red_road_bounce_light.light_energy = 2.85 if red_on else 0.18
+			red_road_bounce_light.position.x = -1.25 - sin(_lightbar_phase * 0.5) * 0.45
+		if blue_road_bounce_light != null:
+			blue_road_bounce_light.visible = true
+			blue_road_bounce_light.light_energy = 2.85 if (not red_on) else 0.18
+			blue_road_bounce_light.position.x = 1.25 + sin(_lightbar_phase * 0.5) * 0.45
+		var high_beam_boost: float = 1.95 + 0.25 * absf(sin(_lightbar_phase * 2.0))
+		if headlight_left_spot != null:
+			headlight_left_spot.light_energy = high_beam_boost if red_on else 1.50
+		if headlight_right_spot != null:
+			headlight_right_spot.light_energy = high_beam_boost if (not red_on) else 1.50
 		if _red_beacon_mat != null:
 			_red_beacon_mat.albedo_color = Color(1.0, 0.14, 0.18, 1.0) if red_on else Color(0.28, 0.04, 0.06, 1.0)
 			_red_beacon_mat.emission_energy_multiplier = 2.60 if red_on else 0.06
@@ -1268,6 +1482,14 @@ func _set_lightbar_visuals_off() -> void:
 		red_lightbar_spot.visible = false
 	if blue_lightbar_spot != null:
 		blue_lightbar_spot.visible = false
+	if red_road_bounce_light != null:
+		red_road_bounce_light.visible = false
+	if blue_road_bounce_light != null:
+		blue_road_bounce_light.visible = false
+	if headlight_left_spot != null:
+		headlight_left_spot.light_energy = 1.55
+	if headlight_right_spot != null:
+		headlight_right_spot.light_energy = 1.55
 	if _red_beacon_mat != null:
 		_red_beacon_mat.albedo_color = Color(0.28, 0.04, 0.06, 1.0)
 		_red_beacon_mat.emission_energy_multiplier = 0.0

@@ -43,6 +43,17 @@ static func process_loot_sale(tree: SceneTree, amount: int) -> void:
 static var _is_quitting: bool = false
 
 
+const _CORE_AUTOLOAD_NAMES: Array[String] = [
+	"GameRegistry",
+	"SfxManager",
+	"NoiseBus",
+	"VoiceRadioBus",
+	"PlayerProfileStore",
+	"NetworkManager",
+	"GameSession",
+]
+
+
 static func safe_quit_game(tree: SceneTree) -> void:
 	if tree == null or _is_quitting:
 		return
@@ -56,10 +67,18 @@ static func safe_quit_game(tree: SceneTree) -> void:
 	var nm: Node = get_autoload(tree, "NetworkManager")
 	if nm != null and nm.has_method("disconnect_network"):
 		nm.call("disconnect_network")
-	# Drain 2 process frames so Windows WASAPI finishes any active mix callback cleanly before C++ teardown
+	# Queue-free active 3D/UI scenes before RenderingDevice teardown so D3D12 flushes SkyRD/ReflectionAtlas/Texture RIDs cleanly!
+	if tree.root != null:
+		MapArchBuilder.release_world_environments_recursive(tree.root)
+		for ch: Node in tree.root.get_children():
+			if ch != null and is_instance_valid(ch) and not (String(ch.name) in _CORE_AUTOLOAD_NAMES):
+				ch.queue_free()
 	await tree.process_frame
 	await tree.process_frame
-	tree.quit(0)
+	MapArchBuilder.clear_static_gpu_caches()
+	await tree.process_frame
+	# Defer quit so any awaiting caller coroutine unwinds & drops local PackedScene/Material refs before RenderingDevice::finalize()!
+	tree.call_deferred("quit", 0)
 
 
 static func set_world_labels_visible(tree: SceneTree, vis: bool) -> void:

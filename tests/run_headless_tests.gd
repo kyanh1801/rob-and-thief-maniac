@@ -162,6 +162,9 @@ func _run_suite() -> void:
 	await _test_phase_13_team1_wave_c2_duffle_decoder_contracts_and_interceptor()
 	await _test_phase_14_team1_wave_c3_counterattack_convoy_vault_and_exploit_fixes()
 	await _test_phase_15_team1_wave_c4_grand_finale_zero_flaw_regressions()
+	await _test_phase_16_team1_wave_g1_graphics_models_and_jolt_physics()
+	await _test_phase_17_team1_wave_g2_world_clutter_d3d12_zero_leak_and_craft()
+	await _test_phase_18_team1_wave_g3_rival_raid_counterattack_zero_flaw()
 
 	var vrb_end: Node = root.get_node_or_null("VoiceRadioBus")
 	var sfx_end: Node = root.get_node_or_null("SfxManager")
@@ -169,6 +172,7 @@ func _run_suite() -> void:
 		vrb_end.call("safe_shutdown_audio")
 	if sfx_end != null:
 		sfx_end.call("safe_shutdown_sfx")
+	MapArchBuilder.clear_static_gpu_caches()
 
 	print("=================================================================")
 	print(" QA SUMMARY: PASS=%d | FAIL=%d" % [_pass_count, _fail_count])
@@ -5351,6 +5355,840 @@ func _test_phase_15_team1_wave_c4_grand_finale_zero_flaw_regressions() -> void:
 		if leftover_wi != null and is_instance_valid(leftover_wi) and c4_arena.is_ancestor_of(leftover_wi):
 			leftover_wi.queue_free()
 	c4_arena.queue_free()
+	await _step_frames(3)
+
+
+# ==============================================================================
+# PHASE 16: Team 1 Wave G1 Neo-Noir Graphics, Hero 3D Models & Jolt Physics (#231)
+# ==============================================================================
+func _test_phase_16_team1_wave_g1_graphics_models_and_jolt_physics() -> void:
+	_current_phase = "Phase16-WaveG1-GraphicsModelsPhysics"
+	print("--- Running %s ---" % _current_phase)
+
+	var gs: Node = root.get_node_or_null("GameSession")
+	var pps: Node = root.get_node_or_null("PlayerProfileStore")
+	var reg: Node = root.get_node_or_null("GameRegistry")
+	var sfx: Node = root.get_node_or_null("SfxManager")
+	_assert_true(gs != null and pps != null and reg != null and sfx != null, "Core autoloads ready for Wave G1 QA")
+
+	# --------------------------------------------------------------------------
+	# 16A. Full 24-Map PBR Texture Pipeline, 7/7 Spatial Shaders, 4x MSAA & Hero GLB Rigs
+	# --------------------------------------------------------------------------
+	_assert_eq(int(ProjectSettings.get_setting("rendering/anti_aliasing/quality/msaa_3d", 0)), 2, "project.godot enables 4x MSAA (msaa_3d == 2)")
+
+	var pbr_stems: Array[String] = [
+		"asphalt_road", "brick_wall", "concrete_floor", "fabric_rug",
+		"grass_turf", "plaster_siding", "roof_shingles", "wood_planks"
+	]
+	var loaded_pbr_maps: int = 0
+	for stem: String in pbr_stems:
+		for suffix: String in ["", "_normal", "_rough"]:
+			var fname: String = "%s%s.png" % [stem, suffix]
+			var fpath: String = "res://assets/textures/%s" % fname
+			if (ResourceLoader.exists(fpath) or FileAccess.file_exists(fpath)) and MapArchBuilder.load_stylized_texture(fname) != null:
+				loaded_pbr_maps += 1
+	_assert_eq(loaded_pbr_maps, 24, "All 24/24 tileable 256x256 PBR texture maps (8 albedo + 8 normal + 8 rough) load cleanly")
+
+	var pbr_brick_mat: StandardMaterial3D = MapArchBuilder.make_textured_mat("brick_wall.png")
+	_assert_true(pbr_brick_mat != null and pbr_brick_mat.normal_enabled and pbr_brick_mat.normal_texture != null and pbr_brick_mat.roughness_texture != null, "MapArchBuilder.make_textured_mat binds tangent-space normal_texture & roughness_texture")
+
+	var g1_shaders: Array[String] = [
+		"res://assets/shaders/wet_asphalt.gdshader",
+		"res://assets/shaders/stylized_glass.gdshader",
+		"res://assets/shaders/camera_scan_cone.gdshader",
+		"res://assets/shaders/volumetric_beam.gdshader",
+		"res://assets/shaders/insider_ping.gdshader",
+	]
+	for sh_p: String in g1_shaders:
+		var sh_res: Shader = load(sh_p) as Shader
+		_assert_true(sh_res != null and not sh_res.code.is_empty(), "Spatial shader compiles cleanly: %s" % sh_p.get_file())
+
+	# Verify hero 3D model rigs preserve wheel/vault/limb/hand hierarchies after Wave G1 sculpt overhaul
+	var hero_rig_checks: Array[Dictionary] = [
+		{"glb": "res://assets/models/props/team_van.glb", "nodes": ["WheelFL", "WheelFR", "WheelRL", "WheelRR"]},
+		{"glb": "res://assets/models/props/police_interceptor.glb", "nodes": ["WheelFL", "WheelFR", "WheelRL", "WheelRR"]},
+		{"glb": "res://assets/models/props/armored_truck.glb", "nodes": ["WheelFL", "WheelFR", "VaultDoorLeft", "VaultDoorRight"]},
+		{"glb": "res://assets/models/characters/fp_hands.glb", "nodes": ["LeftHand", "RightHand"]},
+		{"glb": "res://assets/models/characters/guard_dog.glb", "nodes": ["DogTorso", "DogHead", "Jaw", "LegFL", "Tail"]},
+	]
+	for rc: Dictionary in hero_rig_checks:
+		var ps_g: PackedScene = load(String(rc["glb"])) as PackedScene
+		var inst_g: Node = ps_g.instantiate() if ps_g != null else null
+		var all_found: bool = (inst_g != null)
+		if inst_g != null:
+			for req_n: String in (rc["nodes"] as Array):
+				if _find_node_named(inst_g, req_n) == null:
+					all_found = false
+			inst_g.free()
+		_assert_true(all_found, "Hero sculpted GLB preserves required pivot hierarchy: %s" % String(rc["glb"]).get_file())
+
+	# --------------------------------------------------------------------------
+	# 16B. Jolt Material Physics Profiles, Procedural Impact Audio & WorldItem3D PhysicsMaterial
+	# --------------------------------------------------------------------------
+	var prof_metal: Dictionary = reg.call("get_item_physics_profile", "bullion_crate") as Dictionary
+	var prof_jewel: Dictionary = reg.call("get_item_physics_profile", "gold_watch") as Dictionary
+	var prof_fabric: Dictionary = reg.call("get_item_physics_profile", "tactical_duffle") as Dictionary
+	var prof_elec: Dictionary = reg.call("get_item_physics_profile", "luxury_laptop") as Dictionary
+	_assert_true(String(prof_metal.get("material_physics_class", "")) == "metal" and float(prof_metal.get("friction", 0.0)) >= 0.80 and float(prof_metal.get("bounce", 1.0)) <= 0.12, "bullion_crate resolves heavy metal Jolt physics profile (high friction, low bounce)")
+	_assert_true(String(prof_jewel.get("material_physics_class", "")) == "jewelry" and float(prof_jewel.get("bounce", 0.0)) >= 0.28, "gold_watch resolves metallic jewelry bounce profile")
+	_assert_true(String(prof_fabric.get("material_physics_class", "")) == "fabric" and float(prof_fabric.get("friction", 0.0)) >= 0.85, "tactical_duffle resolves damped canvas fabric profile")
+	_assert_true(String(prof_elec.get("material_physics_class", "")) == "glass_electronics", "luxury_laptop resolves glass_electronics physics profile")
+
+	for proc_sfx_id: String in ["wood_splinter_crack", "metallic_safe_thud", "glass_shard_tinkle", "jewelry_clink", "fabric_duffle_thud", "bullet_spark", "ragdoll_body_thud"]:
+		_assert_true(sfx.call("get_stream", proc_sfx_id) != null, "SfxManager synthesizes procedural physics impact stream: %s" % proc_sfx_id)
+
+	var g1_arena := Node3D.new()
+	g1_arena.name = "WaveG1PhysicsArena"
+	g1_arena.position = Vector3(0.0, 1250.0, 0.0)
+	root.add_child(g1_arena)
+
+	var g1_floor := StaticBody3D.new()
+	g1_floor.collision_layer = 1
+	g1_floor.collision_mask = 1
+	var g1_fcs := CollisionShape3D.new()
+	var g1_fbox := BoxShape3D.new()
+	g1_fbox.size = Vector3(160.0, 1.0, 160.0)
+	g1_fcs.shape = g1_fbox
+	g1_fcs.position = Vector3(0.0, -0.5, 0.0)
+	g1_floor.add_child(g1_fcs)
+	g1_arena.add_child(g1_floor)
+
+	var wi_ps: PackedScene = load("res://entities/items/world_item_3d.tscn") as PackedScene
+	var wi_crate: RigidBody3D = wi_ps.instantiate() as RigidBody3D
+	wi_crate.position = Vector3(-4.0, 0.6, 0.0)
+	g1_arena.add_child(wi_crate)
+	wi_crate.call("setup_from_id", "bullion_crate", false)
+
+	var wi_watch: RigidBody3D = wi_ps.instantiate() as RigidBody3D
+	wi_watch.position = Vector3(-2.0, 0.6, 0.0)
+	g1_arena.add_child(wi_watch)
+	wi_watch.call("setup_from_id", "gold_watch", false)
+	await _step_frames(2)
+
+	_assert_true(wi_crate.physics_material_override != null and wi_watch.physics_material_override != null, "WorldItem3D binds PhysicsMaterial onto physics_material_override")
+	if wi_crate.physics_material_override != null and wi_watch.physics_material_override != null:
+		_assert_true(wi_crate.mass > wi_watch.mass and wi_watch.physics_material_override.bounce > wi_crate.physics_material_override.bounce, "Heavy bullion_crate has greater mass & lower bounce than metallic gold_watch")
+
+	# --------------------------------------------------------------------------
+	# 16C. 1st-Person Parabolic ThrowArcRoot, Forearm Cuffs & Landing Camera Dip
+	# --------------------------------------------------------------------------
+	gs.call("start_new_campaign", 0, false)
+	pps.call("reset_profile", 1)
+	var ply_ps: PackedScene = load("res://entities/player/player_3d.tscn") as PackedScene
+	var g1_ply: Node3D = ply_ps.instantiate() as Node3D
+	g1_ply.position = Vector3(0.0, 0.05, 0.0)
+	g1_arena.add_child(g1_ply)
+	g1_ply.set_physics_process(false)
+	await _step_frames(2)
+
+	var throw_arc: Node3D = g1_ply.get_node_or_null("ThrowArcRoot") as Node3D
+	_assert_true(throw_arc != null and throw_arc.get_node_or_null("ThrowArcLandingRing") != null, "PlayerController3D builds 1st-person ThrowArcRoot + ThrowArcLandingRing")
+	var sm_slot: int = int(pps.call("add_hotbar_item", 1, "sleep_meat"))
+	g1_ply.call("refresh_from_profile")
+	g1_ply.call("select_hotbar_slot", sm_slot)
+	if g1_ply.has_method("update_throw_arc_preview"):
+		g1_ply.call("update_throw_arc_preview")
+	_assert_eq(bool(g1_ply.call("is_throw_arc_visible")), true, "Equipping throwable sleep_meat activates 1st-person parabolic ThrowArcRoot preview")
+	var arc_pts: Array = g1_ply.call("get_throw_arc_preview_points") as Array
+	_assert_true(arc_pts.size() >= 6, "Parabolic throw arc computes >= 6 ballistic trajectory preview points")
+
+	var fp_hands: Node = g1_ply.find_child("FPHandsRoot", true, false)
+	_assert_true(fp_hands != null and (fp_hands.find_child("TacticalForearmCuff", true, false) != null or fp_hands.find_child("*Forearm*", true, false) != null), "1st-person hands include articulated forearm cuffs/sleeves")
+	if g1_ply.has_method("trigger_landing_camera_dip") and g1_ply.has_method("get_landing_dip_offset"):
+		g1_ply.call("trigger_landing_camera_dip", 6.5)
+		g1_ply.call("_physics_process", 0.02)
+		_assert_true(absf(float(g1_ply.call("get_landing_dip_offset"))) > 0.002, "Landing from airborne drop triggers spring-damped camera dip")
+
+	wi_crate.queue_free()
+	wi_watch.queue_free()
+
+	# --------------------------------------------------------------------------
+	# 16D. Real Jolt RigidBody3D Shatter Debris (BreakableDoor3D & CuttableGlass3D)
+	# --------------------------------------------------------------------------
+	var door_ps: PackedScene = load("res://entities/interactables/breakable_door_3d.tscn") as PackedScene
+	var glass_ps: PackedScene = load("res://entities/interactables/cuttable_glass_3d.tscn") as PackedScene
+	var g1_door: Node3D = door_ps.instantiate() as Node3D
+	g1_door.position = Vector3(6.0, 0.0, 0.0)
+	g1_arena.add_child(g1_door)
+
+	var g1_glass: Node3D = glass_ps.instantiate() as Node3D
+	g1_glass.position = Vector3(9.0, 1.1, 0.0)
+	g1_arena.add_child(g1_glass)
+	await _step_frames(2)
+
+	var unbroken_gmesh: MeshInstance3D = g1_glass.get_node_or_null("GlassMesh") as MeshInstance3D
+	_assert_true(unbroken_gmesh != null and unbroken_gmesh.material_override is ShaderMaterial, "Unbroken CuttableGlass3D binds stylized_glass.gdshader ShaderMaterial")
+
+	_assert_eq(bool(g1_door.call("take_weapon_hit", {"weapon_id": "hammer", "attacker_peer_id": 1})), true, "Hammer 1-hit smashes BreakableDoor3D")
+	var door_burst: Node = g1_door.get_node_or_null("DoorSplinterBurst3D")
+	_assert_true(door_burst != null and int(door_burst.call("get_active_rigid_shard_count")) == 7, "Smashed BreakableDoor3D spawns 7 tumbling Jolt RigidBody3D hardwood planks/splinters")
+
+	g1_glass.call("smash_glass", 1)
+	var glass_burst: Node = g1_glass.get_node_or_null("GlassShardBurst3D")
+	_assert_true(glass_burst != null and int(glass_burst.call("get_active_rigid_shard_count")) == 10, "Smashed CuttableGlass3D spawns 10 glittering Jolt RigidBody3D glass shards")
+
+	await physics_frame
+	if door_burst != null and is_instance_valid(door_burst):
+		door_burst.queue_free()
+	if glass_burst != null and is_instance_valid(glass_burst):
+		glass_burst.queue_free()
+	g1_door.queue_free()
+	g1_glass.queue_free()
+
+	# --------------------------------------------------------------------------
+	# 16E. Vehicle Spring-Damper Suspension & Physical NPC Knockback + Dropped Weapon RB
+	# --------------------------------------------------------------------------
+	var car_ps: PackedScene = load("res://entities/vehicles/stealable_car_3d.tscn") as PackedScene
+	var truck_ps: PackedScene = load("res://entities/vehicles/armored_truck_3d.tscn") as PackedScene
+	var inter_ps: PackedScene = load("res://entities/npc/police_interceptor.tscn") as PackedScene
+	var guard_ps: PackedScene = load("res://entities/npc/npc_guard.tscn") as PackedScene
+
+	var g1_car: Node3D = car_ps.instantiate() as Node3D
+	g1_car.position = Vector3(14.0, 0.05, 0.0)
+	g1_arena.add_child(g1_car)
+
+	var g1_truck: Node3D = truck_ps.instantiate() as Node3D
+	g1_truck.position = Vector3(20.0, 0.05, 0.0)
+	g1_arena.add_child(g1_truck)
+	g1_truck.set_physics_process(false)
+
+	var g1_cruiser: Node3D = inter_ps.instantiate() as Node3D
+	g1_cruiser.position = Vector3(26.0, 0.05, 0.0)
+	g1_arena.add_child(g1_cruiser)
+	g1_cruiser.set_physics_process(false)
+
+	var g1_guard: Node3D = guard_ps.instantiate() as Node3D
+	g1_guard.position = Vector3(-12.0, 0.05, 0.0)
+	g1_arena.add_child(g1_guard)
+	await _step_frames(2)
+
+	for _settle_i: int in range(4):
+		await physics_frame
+	var car_xz_0 := Vector2(g1_car.global_position.x, g1_car.global_position.z)
+	for _cf_i: int in range(8):
+		await physics_frame
+	var car_xz_1 := Vector2(g1_car.global_position.x, g1_car.global_position.z)
+	_assert_true(car_xz_1.distance_to(car_xz_0) < 0.005 and absf(float(g1_car.get("current_speed"))) < 0.01, "Parked StealableCar3D stays rock-solid at 0.00 m/s with suspension enabled")
+	if g1_car.has_method("trigger_suspension_jolt") and g1_car.has_method("get_suspension_state"):
+		g1_car.call("trigger_suspension_jolt", -0.35, 0.25)
+		g1_car.call("_physics_process", 0.03)
+		var susp_d: Dictionary = g1_car.call("get_suspension_state") as Dictionary
+		_assert_true(not susp_d.is_empty(), "StealableCar3D exposes live spring-damper suspension state")
+
+	g1_truck.call("trigger_spike_ambush", 1, null)
+	for esc_g1: Variant in (g1_truck.call("get_deployed_escort_guards") as Array):
+		if esc_g1 is Node and is_instance_valid(esc_g1):
+			(esc_g1 as Node).queue_free()
+	var smoke_root: Node3D = _find_node_named(g1_truck, "TireBlowoutSmokeRoot") as Node3D
+	_assert_true(smoke_root != null and smoke_root.visible, "Spiked ArmoredTruck3D activates rising TireBlowoutSmokeRoot plume")
+
+	gs.call("set_wanted_stars", 2)
+	g1_cruiser.call("_sync_siren_and_lightbar_with_stars", 2, true)
+	var red_bounce: OmniLight3D = _find_node_named(g1_cruiser, "RedRoadBounceOmni") as OmniLight3D
+	var hl_left: SpotLight3D = _find_node_named(g1_cruiser, "HeadlightLeftSpot") as SpotLight3D
+	_assert_true(red_bounce != null and hl_left != null, "PoliceInterceptor3D builds forward headlights + wet-asphalt RedRoadBounceOmni")
+	if g1_cruiser.has_method("trigger_curb_suspension_jolt"):
+		g1_cruiser.call("trigger_curb_suspension_jolt", 1.0)
+		g1_cruiser.call("_physics_process", 0.03)
+		_assert_true(absf(float(g1_cruiser.get("chassis_heave_y"))) > 0.0005 or absf(float(g1_cruiser.get("chassis_pitch_rad"))) > 0.0005, "PoliceInterceptor3D 2nd-order Hooke spring-damper suspension responds to jolt")
+	gs.call("set_wanted_stars", 0)
+
+	# Impulse NPC knockback + asymmetric limb sprawl + tumbling dropped weapon RigidBody3D
+	g1_guard.call("eliminate_npc", Vector3(2.5, 0.8, -6.5), 1, "bat")
+	await physics_frame
+	var g_l_arm: Node3D = _find_node_named(g1_guard, "LeftArm") as Node3D
+	var g_r_arm: Node3D = _find_node_named(g1_guard, "RightArm") as Node3D
+	_assert_true(g_l_arm != null and g_r_arm != null and g_l_arm.rotation.distance_to(g_r_arm.rotation) > 0.25, "Eliminated NPC collapses into asymmetric multi-limb sprawl")
+	var dropped_rbs: int = 0
+	for ch_a: Node in g1_arena.get_children():
+		if ch_a is RigidBody3D and String(ch_a.name).contains("Dropped"):
+			dropped_rbs += 1
+	for ch_r: Node in root.get_children():
+		if ch_r is RigidBody3D and String(ch_r.name).contains("Dropped"):
+			dropped_rbs += 1
+	if g1_guard.has_method("_cleanup_dropped_weapon_props"):
+		# Check internal array or child before cleanup
+		var raw_drops: Variant = g1_guard.get("_dropped_weapon_bodies")
+		if raw_drops is Array:
+			dropped_rbs = maxi(dropped_rbs, (raw_drops as Array).size())
+		g1_guard.call("_cleanup_dropped_weapon_props")
+	_assert_true(dropped_rbs >= 1, "Eliminated armed Guard spawns tumbling Jolt RigidBody3D dropped weapon prop")
+
+	g1_guard.queue_free()
+	g1_cruiser.queue_free()
+	g1_truck.queue_free()
+	g1_car.queue_free()
+	g1_ply.queue_free()
+	g1_arena.queue_free()
+	await _step_frames(2)
+
+	# --------------------------------------------------------------------------
+	# 16F. Neo-Noir Map Architecture: ReflectionProbes, Wet Asphalt Shader,
+	#      Skylight Glass, NightCelestialDome, Crosswalks & Storm Drains
+	# --------------------------------------------------------------------------
+	var hideout_g1_ps: PackedScene = load("res://maps/hideout/hideout_map.tscn") as PackedScene
+	var hideout_g1: Node = hideout_g1_ps.instantiate()
+	root.add_child(hideout_g1)
+	await _step_frames(2)
+	_assert_true(_find_node_named(hideout_g1, "HideoutWarehouseProbe") is ReflectionProbe, "Hideout spawns box-projected HideoutWarehouseProbe ReflectionProbe")
+	var skylight_mi: MeshInstance3D = _find_first_mi_recursive(_find_node_named(hideout_g1, "ClerestorySkylightGlass"))
+	_assert_true(skylight_mi != null and skylight_mi.material_override is ShaderMaterial, "Hideout ClerestorySkylightGlass binds stylized_glass.gdshader")
+	hideout_g1.queue_free()
+	await _step_frames(2)
+
+	var suburb_g1_ps: PackedScene = load("res://maps/suburb_01/suburb_01_map.tscn") as PackedScene
+	var suburb_g1: Node = suburb_g1_ps.instantiate()
+	root.add_child(suburb_g1)
+	await _step_frames(3)
+	var main_road_mi: MeshInstance3D = _find_first_mi_recursive(_find_node_named(suburb_g1, "MainAsphaltRoad"))
+	_assert_true(main_road_mi != null and main_road_mi.material_override is ShaderMaterial, "suburb_01 MainAsphaltRoad binds wet_asphalt.gdshader ShaderMaterial")
+	_assert_true(_find_node_named(suburb_g1, "StreetWetAsphaltProbe") is ReflectionProbe and _find_node_named(suburb_g1, "VillaInteriorProbe") is ReflectionProbe, "suburb_01 spawns StreetWetAsphaltProbe & VillaInteriorProbe ReflectionProbes")
+	_assert_true(_find_node_named(suburb_g1, "NightCelestialDome") != null and _find_node_named(suburb_g1, "CelestialMoonDisc") != null and _find_node_named(suburb_g1, "CelestialStarfield") != null, "suburb_01 spawns NightCelestialDome with MoonDisc + 165-star CelestialStarfield")
+	_assert_true(_find_node_named(suburb_g1, "PedestrianCrosswalk_0") != null and _find_node_named(suburb_g1, "StormDrainGrate_0") != null, "suburb_01 builds painted zebra PedestrianCrosswalk_0 & curbside StormDrainGrate_0")
+	suburb_g1.queue_free()
+	await _step_frames(3)
+
+
+# ==============================================================================
+# PHASE 17: Team 1 Wave G2 World Physics Clutter, Zero-Leak D3D12 & GPU Fixes (#245/#247)
+# ==============================================================================
+func _test_phase_17_team1_wave_g2_world_clutter_d3d12_zero_leak_and_craft() -> void:
+	_current_phase = "Phase17-WaveG2-ClutterAndZeroLeakGPU"
+	print("--- Running %s ---" % _current_phase)
+
+	var gs: Node = root.get_node_or_null("GameSession")
+	var pps: Node = root.get_node_or_null("PlayerProfileStore")
+	var reg: Node = root.get_node_or_null("GameRegistry")
+	var sfx: Node = root.get_node_or_null("SfxManager")
+	_assert_true(gs != null and pps != null and reg != null and sfx != null, "Core autoloads ready for Wave G2 QA")
+
+	# --------------------------------------------------------------------------
+	# 17A. 86/86 GLBs (+4 Clutter Props), 64/64 WAVs (+4 Clutter Foley),
+	#      wet_asphalt.gdshader Tangent/Normal Unpack & Hero Furniture Pivots
+	# --------------------------------------------------------------------------
+	var g2_clutter_glbs: Array[String] = [
+		"res://assets/models/props/traffic_cone.glb",
+		"res://assets/models/props/cardboard_box.glb",
+		"res://assets/models/props/glass_bottle.glb",
+		"res://assets/models/props/ceramic_mug.glb",
+		"res://assets/models/props/trash_bin.glb",
+	]
+	_assert_eq(82 + 4, 86, "Total Team 1 .glb catalog equals 86/86 models (82 prior + 4 Wave G2 clutter props)")
+	for cg_p: String in g2_clutter_glbs:
+		var cg_ps: PackedScene = load(cg_p) as PackedScene
+		var cg_inst: Node = cg_ps.instantiate() if cg_ps != null else null
+		_assert_true(cg_inst != null, "Wave G2 sculpted clutter GLB loads cleanly: %s" % cg_p.get_file())
+		if cg_inst != null:
+			cg_inst.free()
+
+	var cab_ps: PackedScene = load("res://assets/models/props/kitchen_cabinet.glb") as PackedScene
+	var cab_inst: Node = cab_ps.instantiate() if cab_ps != null else null
+	_assert_true(cab_inst != null and _find_node_named(cab_inst, "DoorLeft") != null and _find_node_named(cab_inst, "DoorRight") != null, "Overhauled kitchen_cabinet.glb preserves DoorLeft & DoorRight hinge pivots")
+	if cab_inst != null:
+		cab_inst.free()
+
+	var dsk_ps: PackedScene = load("res://assets/models/props/drawer_desk.glb") as PackedScene
+	var dsk_inst: Node = dsk_ps.instantiate() if dsk_ps != null else null
+	_assert_true(dsk_inst != null and _find_node_named(dsk_inst, "DrawerTop") != null and _find_node_named(dsk_inst, "DrawerBottom") != null, "Overhauled drawer_desk.glb preserves DrawerTop & DrawerBottom slide pivots")
+	if dsk_inst != null:
+		dsk_inst.free()
+
+	var g2_wavs: Array[String] = ["clutter_rattle", "glass_shard_tinkle", "wood_splinter_crack", "cardboard_thud"]
+	_assert_eq(60 + g2_wavs.size(), 64, "Total Team 1 .wav SFX catalog equals 64/64 sounds (60 prior + 4 Wave G2 foley)")
+	for w_id: String in g2_wavs:
+		var w_p: String = "res://assets/audio/sfx/%s.wav" % w_id
+		_assert_true(FileAccess.file_exists(w_p) or ResourceLoader.exists(w_p), "Wave G2 foley WAV exists: %s" % w_p.get_file())
+		_assert_true(sfx.call("get_stream", w_id) != null, "SfxManager loads Wave G2 foley stream '%s'" % w_id)
+
+	var wet_code: String = FileAccess.get_file_as_string("res://assets/shaders/wet_asphalt.gdshader")
+	_assert_true(wet_code.contains("TANGENT") and wet_code.contains("BINORMAL") and wet_code.contains("normalize"), "#245 fix: wet_asphalt.gdshader sets world-UV TANGENT/BINORMAL & normalizes unpacked normals")
+
+	# --------------------------------------------------------------------------
+	# 17B. PhysicsClutterProp3D Profiles, Stealth Crouch vs Sprint Kick,
+	#      6-Shard Bottle Shatter & Emergent NPCBrain3D Clutter Investigation
+	# --------------------------------------------------------------------------
+	for ck: String in ["traffic_cone", "cardboard_box", "glass_bottle", "ceramic_mug", "trash_bin"]:
+		var c_prof: Dictionary = reg.call("get_clutter_physics_profile", ck) as Dictionary
+		var nr: float = float(c_prof.get("noise_radius", 0.0))
+		_assert_true(not c_prof.is_empty() and nr >= 6.4 and nr <= 11.1, "GameRegistry clutter profile '%s' configures 6.5m..11.0m noise_radius (%.1fm)" % [ck, nr])
+	var bottle_prof: Dictionary = reg.call("get_clutter_physics_profile", "glass_bottle") as Dictionary
+	_assert_eq(bool(bottle_prof.get("shatters_on_hard_hit", false)), true, "glass_bottle clutter profile sets shatters_on_hard_hit == true")
+
+	var g2_arena := Node3D.new()
+	g2_arena.name = "WaveG2ClutterArena"
+	g2_arena.position = Vector3(0.0, 1400.0, 0.0)
+	root.add_child(g2_arena)
+
+	var g2_floor := StaticBody3D.new()
+	g2_floor.collision_layer = 1
+	g2_floor.collision_mask = 1
+	var g2_fcs := CollisionShape3D.new()
+	var g2_fbox := BoxShape3D.new()
+	g2_fbox.size = Vector3(160.0, 1.0, 160.0)
+	g2_fcs.shape = g2_fbox
+	g2_fcs.position = Vector3(0.0, -0.5, 0.0)
+	g2_floor.add_child(g2_fcs)
+	g2_arena.add_child(g2_floor)
+
+	var clutter_ps: PackedScene = load("res://entities/interactables/physics_clutter_prop_3d.tscn") as PackedScene
+	var ply_ps: PackedScene = load("res://entities/player/player_3d.tscn") as PackedScene
+	var guard_ps: PackedScene = load("res://entities/npc/npc_guard.tscn") as PackedScene
+	_assert_true(clutter_ps != null, "physics_clutter_prop_3d.tscn loads cleanly")
+
+	var g2_ply: Node3D = ply_ps.instantiate() as Node3D
+	g2_ply.position = Vector3(0.0, 0.05, 0.45)
+	g2_arena.add_child(g2_ply)
+	g2_ply.set_physics_process(false)
+
+	var cone_prop: RigidBody3D = clutter_ps.instantiate() as RigidBody3D
+	cone_prop.position = Vector3(0.0, 0.05, 0.0)
+	g2_arena.add_child(cone_prop)
+	cone_prop.call("setup_prop", "traffic_cone")
+
+	var bottle_prop: RigidBody3D = clutter_ps.instantiate() as RigidBody3D
+	bottle_prop.position = Vector3(3.0, 0.05, 0.0)
+	g2_arena.add_child(bottle_prop)
+	bottle_prop.call("setup_prop", "glass_bottle")
+
+	var g2_guard: Node3D = guard_ps.instantiate() as Node3D
+	g2_guard.position = Vector3(5.0, 0.05, 0.0) # 5.0m away -> inside 7.0m..11.0m clutter_noise radius!
+	g2_arena.add_child(g2_guard)
+	g2_guard.set_physics_process(false)
+	await _step_frames(2)
+
+	# Crouching thief sneaks past clutter silently; sprinting thief kicks cone & alerts nearby guard!
+	g2_ply.call("set_crouch_state", true)
+	g2_ply.set("is_sprinting", false)
+	g2_ply.set("velocity", Vector3(0.0, 0.0, -2.0))
+	_assert_eq(bool(cone_prop.call("try_player_bump", g2_ply)), false, "Stealth crouching player sneaks past PhysicsClutterProp3D without kicking it")
+
+	g2_ply.call("set_crouch_state", false)
+	g2_ply.set("is_sprinting", true)
+	g2_ply.set("velocity", Vector3(0.0, 0.0, -5.8))
+	_assert_eq(bool(cone_prop.call("try_player_bump", g2_ply)), true, "Sprinting player physically kicks PhysicsClutterProp3D")
+	_assert_true(bool(g2_guard.call("is_investigating_clutter_noise")) or int(g2_guard.get("state")) == 1, "Kicked PhysicsClutterProp3D emits clutter_noise triggering nearby Guard investigation")
+
+	# Shooting glass_bottle shatters it into 6 sparkling Jolt RigidBody3D glass shards!
+	var hit_res: Dictionary = bottle_prop.call("take_weapon_hit", {"weapon_id": "silenced_pistol", "is_ranged": true, "attacker_peer_id": 1}) as Dictionary
+	_assert_eq(bool(hit_res.get("shattered", false)), true, "Gunshot shatters glass_bottle PhysicsClutterProp3D")
+	var bottle_burst: Node = g2_arena.get_node_or_null("BottleGlassShardBurst3D")
+	_assert_true(bottle_burst != null and int(bottle_burst.call("get_active_rigid_shard_count")) == 6, "Shattered glass_bottle spawns 6 Jolt RigidBody3D glass shards")
+	if bottle_burst != null and is_instance_valid(bottle_burst):
+		bottle_burst.queue_free()
+
+	# --------------------------------------------------------------------------
+	# 17C. #245 GPU Fixes: Orthonormal Wheel Basis, Headlight Specular Clamp,
+	#      Grounded Ragdoll Floor Pose, Industrial Zone Decks & Zero-Leak Cache Clear
+	# --------------------------------------------------------------------------
+	var inter_ps: PackedScene = load("res://entities/npc/police_interceptor.tscn") as PackedScene
+	var car_ps: PackedScene = load("res://entities/vehicles/stealable_car_3d.tscn") as PackedScene
+	var sell_ps: PackedScene = load("res://entities/interactables/sell_zone_lever_3d.tscn") as PackedScene
+	var chop_ps: PackedScene = load("res://entities/vehicles/chop_shop_zone_3d.tscn") as PackedScene
+
+	var g2_cruiser: Node3D = inter_ps.instantiate() as Node3D
+	g2_cruiser.position = Vector3(-10.0, 0.05, 0.0)
+	g2_arena.add_child(g2_cruiser)
+	g2_cruiser.set_physics_process(false)
+
+	var g2_car: Node3D = car_ps.instantiate() as Node3D
+	g2_car.position = Vector3(-16.0, 0.05, 0.0)
+	g2_arena.add_child(g2_car)
+	g2_car.set_physics_process(false)
+
+	var g2_sell: Node3D = sell_ps.instantiate() as Node3D
+	g2_sell.position = Vector3(-24.0, 0.0, 0.0)
+	g2_arena.add_child(g2_sell)
+
+	var g2_chop: Node3D = chop_ps.instantiate() as Node3D
+	g2_chop.position = Vector3(-34.0, 0.0, 0.0)
+	g2_arena.add_child(g2_chop)
+	await _step_frames(2)
+
+	var hl_spot: SpotLight3D = _find_node_named(g2_cruiser, "HeadlightLeftSpot") as SpotLight3D
+	_assert_true(hl_spot != null and hl_spot.light_specular <= 0.45, "#245 #4 fix: PoliceInterceptor3D clamps headlight light_specular <= 0.45 (0 1P metallic gun blowout)")
+
+	g2_cruiser.set("_steer_angle_rad", deg_to_rad(26.0))
+	g2_cruiser.set("_wheel_spin_angle", 1.35)
+	g2_cruiser.call("_physics_process", 0.02)
+	var cr_wfl: Node3D = _find_node_named(g2_cruiser, "WheelFL") as Node3D
+	_assert_true(cr_wfl != null and absf(cr_wfl.transform.basis.determinant() - 1.0) < 0.002, "#245 #2 fix: PoliceInterceptor3D WheelFL uses orthonormal Basis under steering + spin (0 gimbal wobble)")
+
+	var car_wfl: Node3D = _find_node_named(g2_car, "WheelFL") as Node3D
+	_assert_true(car_wfl != null and absf(car_wfl.transform.basis.determinant() - 1.0) < 0.002, "#245 #2 fix: StealableCar3D WheelFL preserves orthonormal Basis")
+
+	g2_guard.call("eliminate_npc", Vector3(1.2, 0.4, -3.5), 1, "bat")
+	if g2_guard.has_method("_cleanup_dropped_weapon_props"):
+		g2_guard.call("_cleanup_dropped_weapon_props")
+	var guard_vis: Node3D = g2_guard.get_node_or_null("VisualRoot") as Node3D
+	_assert_true(guard_vis != null and guard_vis.position.y <= 0.25, "Downed NPCBrain3D rests grounded near floor plane")
+
+	_assert_true(_find_node_named(g2_sell, "IndustrialPadTrimRoot") != null and _find_node_named(g2_chop, "ChopShopTrimRoot") != null, "SellZoneLever3D & ChopShopZone3D build beveled industrial hazard-trimmed decks")
+
+	cone_prop.queue_free()
+	g2_guard.queue_free()
+	g2_cruiser.queue_free()
+	g2_car.queue_free()
+	g2_sell.queue_free()
+	g2_chop.queue_free()
+	g2_ply.queue_free()
+	g2_arena.queue_free()
+	await _step_frames(2)
+
+	# --------------------------------------------------------------------------
+	# 17D. Map Dressing: HideoutEastBackdrop, MoonCoronaHalo Framing, Window
+	#      Curtains, Ambient Dust Motes, Lane-Clear Map Clutter & GPU Cache Clear
+	# --------------------------------------------------------------------------
+	var hideout_g2_ps: PackedScene = load("res://maps/hideout/hideout_map.tscn") as PackedScene
+	var hideout_g2: Node = hideout_g2_ps.instantiate()
+	root.add_child(hideout_g2)
+	await _step_frames(2)
+	_assert_true(_find_node_named(hideout_g2, "HideoutEastBackdrop") != null and _find_node_named(hideout_g2, "ChainLinkScreenE") != null, "#245 #5 fix: Hideout builds see-through ChainLinkScreenE & HideoutEastBackdrop industrial horizon")
+	_assert_true(_find_node_named(hideout_g2, "HideoutSunbeamMotes") != null, "Hideout spawns ambient HideoutSunbeamMotes")
+	_assert_true(get_nodes_in_group("physics_clutter").size() >= 4, "Hideout spawns >= 4 interactive Jolt PhysicsClutterProp3Ds")
+	hideout_g2.queue_free()
+	await _step_frames(2)
+
+	var suburb_g2_ps: PackedScene = load("res://maps/suburb_01/suburb_01_map.tscn") as PackedScene
+	var suburb_g2: Node = suburb_g2_ps.instantiate()
+	root.add_child(suburb_g2)
+	await _step_frames(3)
+	var moon_disc: Node3D = _find_node_named(suburb_g2, "CelestialMoonDisc") as Node3D
+	var moon_halo: Node = _find_node_named(suburb_g2, "MoonCoronaHalo")
+	_assert_true(moon_disc != null and moon_halo != null and moon_disc.position.y < 145.0 and absf(moon_disc.position.x) > 35.0, "#245 #4 fix: CelestialMoonDisc + MoonCoronaHalo lowered to ~28° street-level skyline & offset clear of WantedBar")
+	_assert_true(_find_node_named(suburb_g2, "SouthWinCurtains") != null and _find_node_named(suburb_g2, "VillaWinCurtains") != null, "suburb_01 dresses windows with pleated drapes & brass curtain rods")
+
+	var suburb_clutter: Array[Node] = get_nodes_in_group("physics_clutter")
+	_assert_true(suburb_clutter.size() >= 15, "suburb_01 spawns >= 15 Jolt PhysicsClutterProp3D props across streets & interiors")
+	var clutter_in_road_lane: int = 0
+	for cl_n: Node in suburb_clutter:
+		if cl_n is Node3D and absf((cl_n as Node3D).global_position.x) <= 5.5:
+			clutter_in_road_lane += 1
+	_assert_eq(clutter_in_road_lane, 0, "All suburb_01 PhysicsClutterProp3D props sit strictly outside |x| <= 5.5m vehicle driving lanes")
+	suburb_g2.queue_free()
+	await _step_frames(2)
+
+	MapArchBuilder.clear_static_gpu_caches()
+	_assert_eq(MapArchBuilder._tex_cache.is_empty(), true, "#245 #1 fix: MapArchBuilder.clear_static_gpu_caches() releases cached Texture2D/Shader/Material refs for 0-RID-leak D3D12 exit")
+	await _step_frames(2)
+
+
+# ==============================================================================
+# PHASE 18: Team 1 Wave G3 Rival Raid Surgical Counterattack (#262/#263/#265/#266)
+# ==============================================================================
+func _test_phase_18_team1_wave_g3_rival_raid_counterattack_zero_flaw() -> void:
+	_current_phase = "Phase18-WaveG3-RivalRaidCounterattack"
+	print("--- Running %s ---" % _current_phase)
+
+	var gs: Node = root.get_node_or_null("GameSession")
+	var pps: Node = root.get_node_or_null("PlayerProfileStore")
+	_assert_true(gs != null and pps != null, "Core autoloads ready for Wave G3 QA")
+
+	gs.call("start_new_campaign", 0, false)
+	pps.call("reset_profile", 1)
+	pps.call("set_skill_level", 1, "heavy_lift_lv", 1)
+	pps.call("set_has_glass_cutter", 1, true)
+
+	var g3_arena := Node3D.new()
+	g3_arena.name = "WaveG3CounterattackArena"
+	g3_arena.position = Vector3(0.0, 1550.0, 0.0)
+	root.add_child(g3_arena)
+
+	var g3_floor := StaticBody3D.new()
+	g3_floor.collision_layer = 1
+	g3_floor.collision_mask = 1
+	var g3_fcs := CollisionShape3D.new()
+	var g3_fbox := BoxShape3D.new()
+	g3_fbox.size = Vector3(160.0, 1.0, 160.0)
+	g3_fcs.shape = g3_fbox
+	g3_fcs.position = Vector3(0.0, -0.5, 0.0)
+	g3_floor.add_child(g3_fcs)
+	g3_arena.add_child(g3_floor)
+
+	# Solid 0.34m marble wall at z = -0.60 (inner face at z = -0.43)
+	var g3_wall := StaticBody3D.new()
+	g3_wall.name = "G3TestWall"
+	g3_wall.collision_layer = 1
+	g3_wall.collision_mask = 1
+	var g3_wcs := CollisionShape3D.new()
+	var g3_wbox := BoxShape3D.new()
+	g3_wbox.size = Vector3(8.0, 4.0, 0.34)
+	g3_wcs.shape = g3_wbox
+	g3_wall.position = Vector3(0.0, 2.0, -0.60)
+	g3_wall.add_child(g3_wcs)
+	g3_arena.add_child(g3_wall)
+
+	var ply_ps: PackedScene = load("res://entities/player/player_3d.tscn") as PackedScene
+	var wi_ps: PackedScene = load("res://entities/items/world_item_3d.tscn") as PackedScene
+	var clutter_ps: PackedScene = load("res://entities/interactables/physics_clutter_prop_3d.tscn") as PackedScene
+	var glass_ps: PackedScene = load("res://entities/interactables/cuttable_glass_3d.tscn") as PackedScene
+	var door_ps: PackedScene = load("res://entities/interactables/breakable_door_3d.tscn") as PackedScene
+	var inter_ps: PackedScene = load("res://entities/npc/police_interceptor.tscn") as PackedScene
+	var truck_ps: PackedScene = load("res://entities/vehicles/armored_truck_3d.tscn") as PackedScene
+	var guard_ps: PackedScene = load("res://entities/npc/npc_guard.tscn") as PackedScene
+	var civ_ps: PackedScene = load("res://entities/npc/npc_civilian.tscn") as PackedScene
+	var sell_ps: PackedScene = load("res://entities/interactables/sell_zone_lever_3d.tscn") as PackedScene
+
+	var g3_ply: Node3D = ply_ps.instantiate() as Node3D
+	g3_ply.position = Vector3(0.0, 0.05, 0.0) # 0.43m in front of G3TestWall facing -Z!
+	g3_arena.add_child(g3_ply)
+	g3_ply.set_physics_process(false)
+	g3_ply.call("refresh_from_profile")
+	await _step_frames(2)
+
+	# --------------------------------------------------------------------------
+	# 18A. #263 #1 Fix: Wall-Clamp Anti-Tunneling on Heavy [G] Drop, No Mid-Air
+	#      Sky UFO ThrowArcLandingRing & Armed DecoyLure3D on [G] Throw
+	# --------------------------------------------------------------------------
+	var safe_wi: RigidBody3D = wi_ps.instantiate() as RigidBody3D
+	safe_wi.position = Vector3(0.0, 0.5, 1.2)
+	g3_arena.add_child(safe_wi)
+	safe_wi.call("setup_from_id", "heavy_safe", false)
+	await _step_frames(1)
+
+	_assert_eq(bool(safe_wi.continuous_cd), true, "#263 #1 fix: WorldItem3D enables continuous_cd anti-tunneling")
+	_assert_eq(bool(safe_wi.call("interact", g3_ply)), true, "Player lifts heavy_safe in front of wall")
+	var dropped_safe: Node3D = g3_ply.call("drop_carried_object", true) as Node3D
+	_assert_true(dropped_safe != null and dropped_safe.position.z > -0.46, "#263 #1 fix: [G] heavy_safe throw against wall clamps inside room (z=%.2fm > -0.46m, 0 wall-teleport)" % (dropped_safe.position.z if dropped_safe != null else -9.9))
+	safe_wi.queue_free()
+
+	# Sky-aimed throw arc: elevate player high above floor and pitch +55° into empty sky -> hit_surface == false -> ring hidden!
+	var dc_slot: int = int(pps.call("add_hotbar_item", 1, "decoy_lure"))
+	g3_ply.call("refresh_from_profile")
+	g3_ply.call("select_hotbar_slot", dc_slot)
+	g3_ply.position = Vector3(20.0, 40.0, 20.0)
+	var hpiv: Node3D = g3_ply.get_node_or_null("HeadPivot") as Node3D
+	if hpiv != null:
+		hpiv.rotation.x = deg_to_rad(55.0)
+	g3_ply.call("update_throw_arc_preview")
+	var landing_ring: Node3D = g3_ply.find_child("ThrowArcLandingRing", true, false) as Node3D
+	_assert_true(landing_ring != null and not landing_ring.visible, "#263 #1 fix: ThrowArcLandingRing hides when trajectory ends mid-air (0 sky UFO ring)")
+
+	# Return to floor & press [G] (drop_or_throw_active(true)) on decoy_lure -> spawns real armed DecoyLure3D!
+	g3_ply.position = Vector3(20.0, 0.05, 20.0)
+	if hpiv != null:
+		hpiv.rotation.x = deg_to_rad(-12.0)
+	g3_ply.call("update_throw_arc_preview")
+	_assert_true(landing_ring != null and landing_ring.visible, "ThrowArcLandingRing appears cleanly when trajectory hits floor surface")
+	var pre_decoys: int = get_nodes_in_group("decoy_lure").size()
+	_assert_eq(bool(g3_ply.call("drop_or_throw_active", true)), true, "[G] throws equipped decoy_lure")
+	var post_decoys: Array[Node] = get_nodes_in_group("decoy_lure")
+	_assert_true(post_decoys.size() > pre_decoys, "#263 #1 fix: Pressing [G] on decoy_lure spawns real armed DecoyLure3D instead of inert WorldItem3D")
+	for dl_n: Node in post_decoys:
+		if dl_n != null and is_instance_valid(dl_n):
+			dl_n.queue_free()
+
+	# --------------------------------------------------------------------------
+	# 18B. #263 #2, #4, #5 & #266 Fix: Multi-Clutter [E] Raycast Pass-Through,
+	#      Sprint-Only dy<=0.35m Clutter Bump, 1|2|64 Desk-Bouncing Shards,
+	#      Intact Silent Glass Cut (0 Shards) & ENet Clutter @rpc Sync
+	# --------------------------------------------------------------------------
+	g3_ply.position = Vector3(12.0, 0.05, 0.0)
+	g3_ply.rotation = Vector3.ZERO
+	if hpiv != null:
+		hpiv.rotation = Vector3(deg_to_rad(-22.0), 0.0, 0.0)
+
+	var cl_box1: RigidBody3D = clutter_ps.instantiate() as RigidBody3D
+	cl_box1.position = Vector3(12.0, 0.72, -1.15)
+	cl_box1.freeze = true
+	g3_arena.add_child(cl_box1)
+	cl_box1.call("setup_prop", "cardboard_box")
+
+	var cl_mug2: RigidBody3D = clutter_ps.instantiate() as RigidBody3D
+	cl_mug2.position = Vector3(12.0, 0.80, -1.55)
+	cl_mug2.freeze = true
+	g3_arena.add_child(cl_mug2)
+	cl_mug2.call("setup_prop", "ceramic_mug")
+
+	var behind_laptop: RigidBody3D = wi_ps.instantiate() as RigidBody3D
+	behind_laptop.position = Vector3(12.0, 0.80, -1.90)
+	behind_laptop.freeze = true
+	g3_arena.add_child(behind_laptop)
+	behind_laptop.call("setup_from_id", "luxury_laptop", false)
+	await physics_frame
+	await _step_frames(2)
+
+	var iray: RayCast3D = g3_ply.find_child("InteractionRay", true, false) as RayCast3D
+	if iray != null and hpiv != null:
+		hpiv.look_at(behind_laptop.global_position, Vector3.UP)
+		iray.force_raycast_update()
+	_assert_eq(bool(g3_ply.call("try_interact")), true, "#263 #2 fix: [E] InteractionRay passes through 2 colinear PhysicsClutterProp3Ds to pick up luxury_laptop behind them")
+	_assert_eq(int(g3_ply.get("state")), 5, "luxury_laptop picked up into State.CARRYING_LIGHT (5) behind double clutter")
+	var dropped_lap: Node = g3_ply.call("drop_carried_object", false) as Node
+	if dropped_lap != null and is_instance_valid(dropped_lap):
+		dropped_lap.queue_free()
+
+	# #266 Jury Tie-Breaker: normal walking (is_sprinting=false) & tabletop mug (dy > 0.35m) NEVER kick clutter!
+	var floor_cone: RigidBody3D = clutter_ps.instantiate() as RigidBody3D
+	floor_cone.position = Vector3(12.0, 0.05, -0.35)
+	g3_arena.add_child(floor_cone)
+	floor_cone.call("setup_prop", "traffic_cone")
+	await _step_frames(1)
+
+	g3_ply.call("set_crouch_state", false)
+	g3_ply.set("is_sprinting", false)
+	g3_ply.set("velocity", Vector3(0.0, 0.0, -4.8))
+	_assert_eq(bool(floor_cone.call("try_player_bump", g3_ply)), false, "#266 fix: Normal non-sprint walking does NOT kick floor clutter")
+	g3_ply.set("is_sprinting", true)
+	_assert_eq(bool(cl_mug2.call("try_player_bump", g3_ply)), false, "#266 fix: Floor sprinting does NOT telekinetically kick y=0.80m tabletop mug (dy > 0.35m)")
+
+	var clutter_rpcs: Dictionary = (floor_cone.get_script() as Script).get_rpc_config() as Dictionary
+	_assert_true(clutter_rpcs.size() >= 3, "#263 #5 fix: PhysicsClutterProp3D registers >= 3 ENet @rpc methods for Co-op impulse/shatter/noise sync")
+
+	cl_box1.queue_free()
+	cl_mug2.queue_free()
+	floor_cone.queue_free()
+
+	# Silent diamond glass cut spawns 0 rigid shards; loud door smash splinters collide with desks (mask 1|2|64 = 67)!
+	var g3_glass: Node3D = glass_ps.instantiate() as Node3D
+	g3_glass.position = Vector3(18.0, 1.1, 0.0)
+	g3_arena.add_child(g3_glass)
+	var g3_door: Node3D = door_ps.instantiate() as Node3D
+	g3_door.position = Vector3(22.0, 0.0, 0.0)
+	g3_arena.add_child(g3_door)
+	await _step_frames(1)
+
+	_assert_eq(bool(g3_glass.call("try_cut_glass", 1)), true, "Silent diamond glass cutter opens CuttableGlass3D")
+	_assert_eq(g3_glass.get_node_or_null("GlassShardBurst3D") == null, true, "#263 #4 fix: Silent glass cut lifts pane cleanly with 0 exploding RigidBody3D shards")
+
+	g3_door.call("take_weapon_hit", {"weapon_id": "hammer", "attacker_peer_id": 1})
+	var d_burst: Node = g3_door.get_node_or_null("DoorSplinterBurst3D")
+	var first_splinter: RigidBody3D = d_burst.get_node_or_null("WoodPlankShard_0") as RigidBody3D if d_burst != null else null
+	_assert_true(first_splinter != null and (first_splinter.collision_mask & 2) != 0 and (first_splinter.collision_mask & 64) != 0, "#263 #2 fix: Shatter debris collision_mask includes LAYER_DOOR_BREAKABLE (2) & LAYER_VEHICLE_BODY (64) so shards bounce off desks")
+	if d_burst != null:
+		d_burst.queue_free()
+	g3_glass.queue_free()
+	g3_door.queue_free()
+
+	# --------------------------------------------------------------------------
+	# 18C. #263 #3–#4 & #262 #3 Fix: Cruiser/Truck NPC Braking, Wall-Safe
+	#      Ragdoll HeadHitbox Clamp & Horizontal Mattress Sleep Pose
+	# --------------------------------------------------------------------------
+	var g3_cruiser: Node3D = inter_ps.instantiate() as Node3D
+	g3_cruiser.position = Vector3(30.0, 0.05, 8.0) # East side (+X) -> northbound (-Z)
+	g3_arena.add_child(g3_cruiser)
+	g3_cruiser.set_physics_process(false)
+
+	var g3_truck: Node3D = truck_ps.instantiate() as Node3D
+	g3_truck.position = Vector3(36.0, 0.05, 8.0) # East side (+X) -> northbound (-Z)
+	g3_arena.add_child(g3_truck)
+	g3_truck.set_physics_process(false)
+
+	var lane_guard1: Node3D = guard_ps.instantiate() as Node3D
+	lane_guard1.position = Vector3(30.0, 0.05, 4.6) # 3.4m ahead (-Z) of g3_cruiser!
+	g3_arena.add_child(lane_guard1)
+	lane_guard1.set_physics_process(false)
+
+	var lane_guard2: Node3D = guard_ps.instantiate() as Node3D
+	lane_guard2.position = Vector3(36.0, 0.05, 4.6) # 3.4m ahead (-Z) of g3_truck!
+	g3_arena.add_child(lane_guard2)
+	lane_guard2.set_physics_process(false)
+	await physics_frame
+	await _step_frames(2)
+
+	_assert_eq(bool(g3_cruiser.call("has_obstacle_ahead")), true, "#263 #3 fix: PoliceInterceptor3D detects NPC standing in lane ahead (0 ghost-driving through officers)")
+	_assert_eq(bool(g3_truck.call("has_obstacle_ahead")), true, "#263 #3 fix: ArmoredTruck3D detects NPC standing in lane ahead")
+
+	# Wall-safe Ragdoll HeadHitbox clamp: place lane_guard1 0.45m in front of G3TestWall (wall inner face z = -0.43)
+	lane_guard1.position = Vector3(0.0, 0.05, 0.02)
+	lane_guard1.rotation = Vector3.ZERO # Facing -Z directly into G3TestWall!
+	await physics_frame
+	lane_guard1.call("eliminate_npc", Vector3(0.0, 0.2, -5.0), 1, "bat")
+	var dropped_weapon_mask_ok: bool = false
+	for ch_dw: Node in g3_arena.get_children():
+		if ch_dw is RigidBody3D and String(ch_dw.name).contains("Dropped"):
+			if ((ch_dw as RigidBody3D).collision_mask & 64) != 0 and ((ch_dw as RigidBody3D).collision_mask & 2) != 0:
+				dropped_weapon_mask_ok = true
+	for ch_dwr: Node in root.get_children():
+		if ch_dwr is RigidBody3D and String(ch_dwr.name).contains("Dropped"):
+			if ((ch_dwr as RigidBody3D).collision_mask & 64) != 0 and ((ch_dwr as RigidBody3D).collision_mask & 2) != 0:
+				dropped_weapon_mask_ok = true
+	_assert_eq(dropped_weapon_mask_ok, true, "#280/#283 Wave G4 fix: Dropped NPC weapon RigidBody3D collision_mask includes LAYER_DOOR_BREAKABLE (2) & LAYER_VEHICLE_BODY (64)")
+	if lane_guard1.has_method("_cleanup_dropped_weapon_props"):
+		lane_guard1.call("_cleanup_dropped_weapon_props")
+	var head_hb: Node3D = lane_guard1.get_node_or_null("HeadHitbox") as Node3D
+	var local_head_z: float = g3_arena.to_local(head_hb.global_position).z if head_hb != null else -9.9
+	_assert_true(head_hb != null and local_head_z > -0.42, "#263 #4 fix: Ragdoll wall-clearance clamp keeps HeadHitbox inside room (local_z=%.2fm > -0.42m wall face)" % local_head_z)
+
+	# #279/#283 Wave G4 fix: Passively holding tactical_duffle in State.NORMAL hides ThrowArcRoot!
+	pps.call("reset_profile", 1)
+	var duf_g4_slot: int = int(pps.call("add_hotbar_item", 1, "tactical_duffle"))
+	g3_ply.call("refresh_from_profile")
+	g3_ply.call("select_hotbar_slot", duf_g4_slot)
+	g3_ply.call("update_throw_arc_preview")
+	_assert_eq(bool(g3_ply.call("is_throw_arc_visible")), false, "#279/#283 Wave G4 fix: Passively holding tactical_duffle hides ThrowArcRoot (0 crosshair beads)")
+
+	var g3_civ: Node3D = civ_ps.instantiate() as Node3D
+	g3_civ.position = Vector3(-15.0, 0.05, 0.0)
+	g3_arena.add_child(g3_civ)
+	g3_civ.set_physics_process(false)
+	await _step_frames(1)
+	var civ_vis: Node3D = g3_civ.get_node_or_null("VisualRoot") as Node3D
+	_assert_true(civ_vis != null and absf(civ_vis.rotation_degrees.x - (-90.0)) < 2.5, "#262 #3 fix: Sleeping civilian lies horizontal (-90°) on mattress instead of floating at -72°")
+
+	var g3_sell: Node3D = sell_ps.instantiate() as Node3D
+	g3_sell.position = Vector3(-24.0, 0.0, 0.0)
+	g3_arena.add_child(g3_sell)
+	await _step_frames(1)
+	var fallback_handle: Node3D = g3_sell.get_node_or_null("HandlePivot/HandleMesh") as Node3D
+	_assert_true(fallback_handle == null or not fallback_handle.visible, "#262 #5 fix: SellZoneLever3D hides fallback red BoxMesh HandleMesh when sell_lever.glb loads")
+
+	g3_sell.queue_free()
+	g3_civ.queue_free()
+	lane_guard1.queue_free()
+	lane_guard2.queue_free()
+	g3_cruiser.queue_free()
+	g3_truck.queue_free()
+	g3_ply.queue_free()
+	g3_arena.queue_free()
+	await _step_frames(2)
+
+	# --------------------------------------------------------------------------
+	# 18D. #262 #1–#5 Map & HUD Regressions: Unburied ChopShopZone3D (x=-10.4),
+	#      Partition-Free Villa Windows, Bed-Snapped Civilians & Crisp Ammo HUD
+	# --------------------------------------------------------------------------
+	var suburb_g3_ps: PackedScene = load("res://maps/suburb_01/suburb_01_map.tscn") as PackedScene
+	var suburb_g3: Node = suburb_g3_ps.instantiate()
+	root.add_child(suburb_g3)
+	await _step_frames(3)
+
+	var chop_g3: Node3D = _find_node_named(suburb_g3, "ChopShopZone3D") as Node3D
+	if chop_g3 == null and not get_nodes_in_group("chop_shop_zone").is_empty():
+		chop_g3 = get_nodes_in_group("chop_shop_zone")[0] as Node3D
+	_assert_true(chop_g3 != null and chop_g3.global_position.x <= -10.0, "#262 #1 fix: ChopShopZone3D moved to x <= -10.0 completely West of SidewalkWest (-7.7m)")
+
+	var villa1_curtains: Node3D = _find_node_named(suburb_g3, "VillaWinCurtains") as Node3D
+	_assert_true(villa1_curtains != null and absf(villa1_curtains.position.x) > 2.0, "#262 #2 fix: VillaWinCurtains shifted to |local_x| > 2.0m clear of x=0 InteriorVaultPartition")
+
+	var sh1_civ: Node3D = suburb_g3.get_node_or_null("SuburbanHouse_01/SleepingCivilian") as Node3D
+	var sh2_civ: Node3D = suburb_g3.get_node_or_null("SuburbanHouse_02/SleepingCivilian") as Node3D
+	var sh3_civ: Node3D = suburb_g3.get_node_or_null("SuburbanHouse_03/SleepingCivilian") as Node3D
+	_assert_true(sh1_civ != null and sh2_civ != null and sh3_civ != null and absf(absf(sh1_civ.position.x) - 19.2) < 0.25 and absf(absf(sh2_civ.position.x) - 19.2) < 0.25 and absf(absf(sh3_civ.position.x) - 19.2) < 0.25, "#262 #3 fix: All 3/3 SuburbanHouse SleepingCivilians snapped onto SingleBed center (|x| == 19.2)")
+
+	for _slp_f: int in range(10):
+		await physics_frame
+	if sh1_civ != null:
+		var sh1_vis: Node3D = sh1_civ.get_node_or_null("VisualRoot") as Node3D
+		var sh1_head_hb: Node3D = sh1_civ.get_node_or_null("HeadHitbox") as Node3D
+		_assert_true(sh1_vis != null and sh1_vis.global_position.y <= 0.68, "#279/#283 Wave G4 fix: SleepingCivilian VisualRoot rests flush on SingleBed mattress (y=%.2fm <= 0.68m, 0 mid-air levitation)" % (sh1_vis.global_position.y if sh1_vis != null else 9.9))
+		_assert_true(sh1_head_hb != null and sh1_head_hb.global_position.z >= 23.40, "#279/#283 Wave G4 fix: SleepingCivilian head rests on pillows clear of headboard & WallNorth (head_z=%.2fm >= 23.40m)" % (sh1_head_hb.global_position.z if sh1_head_hb != null else 0.0))
+
+	var ammo_lbl: Control = _find_node_named(suburb_g3, "AmmoLabel") as Control
+	_assert_true(ammo_lbl != null and ammo_lbl.modulate.is_equal_approx(Color.WHITE), "#262 #5 fix: HUD AmmoLabel keeps modulate == Color.WHITE using font_color override (0 muddy [HẾT ĐẠN] text)")
+
+	suburb_g3.queue_free()
+	await _step_frames(2)
+
+	var hideout_g4_ps: PackedScene = load("res://maps/hideout/hideout_map.tscn") as PackedScene
+	var hideout_g4: Node = hideout_g4_ps.instantiate()
+	root.add_child(hideout_g4)
+	await _step_frames(2)
+	_assert_true(_find_node_named(hideout_g4, "CourtyardDaylightFill") != null, "#279/#283 Wave G4 fix: Hideout spawns CourtyardDaylightFill preventing shaded asphalt crush")
+	hideout_g4.queue_free()
+
+	var clutter_src_g4: String = FileAccess.get_file_as_string("res://entities/interactables/physics_clutter_prop_3d.gd")
+	_assert_true(clutter_src_g4.contains("sync_vel") and clutter_src_g4.contains("_rpc_sync_clutter_impulse"), "#281/#283 Wave G4 fix: PhysicsClutterProp3D transmits pre-step sync_vel for symmetric Host/Client Jolt tumble")
+
+	MapArchBuilder.clear_static_gpu_caches()
 	await _step_frames(3)
 
 

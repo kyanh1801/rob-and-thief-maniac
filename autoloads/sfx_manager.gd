@@ -522,6 +522,78 @@ func _synthesize_fallback_stream(sfx_id: String) -> AudioStreamWAV:
 		end_freq = 2780.0
 		noise_mix = 0.04
 		gain = 0.48
+	elif sfx_id == "wood_splinter_crack" or sfx_id == "wood_splinter":
+		duration = 0.21
+		base_freq = 320.0
+		end_freq = 92.0
+		noise_mix = 0.74
+		gain = 0.54
+	elif sfx_id == "metallic_safe_thud" or sfx_id == "metal_thud":
+		duration = 0.28
+		base_freq = 135.0
+		end_freq = 42.0
+		noise_mix = 0.46
+		gain = 0.64
+	elif sfx_id == "glass_shard_tinkle" or sfx_id == "glass_tinkle":
+		duration = 0.18
+		base_freq = 2840.0
+		end_freq = 1620.0
+		noise_mix = 0.36
+		gain = 0.40
+	elif sfx_id == "clutter_rattle" or sfx_id == "metal_clatter":
+		duration = 0.15
+		base_freq = 780.0
+		end_freq = 310.0
+		noise_mix = 0.48
+		gain = 0.42
+	elif sfx_id == "jewelry_clink":
+		duration = 0.16
+		base_freq = 2150.0
+		end_freq = 2480.0
+		noise_mix = 0.08
+		gain = 0.38
+	elif sfx_id == "fabric_duffle_thud" or sfx_id == "duffle_thud":
+		duration = 0.17
+		base_freq = 165.0
+		end_freq = 64.0
+		noise_mix = 0.56
+		gain = 0.45
+	elif sfx_id == "bullet_spark" or sfx_id == "ricochet_spark":
+		duration = 0.11
+		base_freq = 2420.0
+		end_freq = 860.0
+		noise_mix = 0.44
+		gain = 0.42
+	elif sfx_id == "ragdoll_body_thud":
+		duration = 0.22
+		base_freq = 120.0
+		end_freq = 46.0
+		noise_mix = 0.52
+		gain = 0.50
+	elif sfx_id == "cardboard_thud":
+		duration = 0.16
+		base_freq = 155.0
+		end_freq = 68.0
+		noise_mix = 0.62
+		gain = 0.44
+	elif sfx_id == "ceramic_clink":
+		duration = 0.14
+		base_freq = 1680.0
+		end_freq = 1240.0
+		noise_mix = 0.18
+		gain = 0.42
+	elif sfx_id == "rubber_cone_thud":
+		duration = 0.15
+		base_freq = 180.0
+		end_freq = 95.0
+		noise_mix = 0.40
+		gain = 0.40
+	elif sfx_id == "trash_bin_clang":
+		duration = 0.24
+		base_freq = 620.0
+		end_freq = 240.0
+		noise_mix = 0.50
+		gain = 0.50
 	elif sfx_id.contains("glass") or sfx_id.contains("door") or sfx_id == "heavy_thud":
 		duration = 0.22
 		base_freq = 220.0

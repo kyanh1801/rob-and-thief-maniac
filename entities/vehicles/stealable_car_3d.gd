@@ -49,6 +49,26 @@ var _trunk_cargo_visuals: Node3D = null
 var _trunk_tween: Tween = null
 var _unload_seq_counter: int = 0
 
+var _susp_pitch: float = 0.0
+var _susp_pitch_vel: float = 0.0
+var _susp_roll: float = 0.0
+var _susp_roll_vel: float = 0.0
+var _susp_heave: float = 0.0
+var _susp_heave_vel: float = 0.0
+var _prev_speed_for_susp: float = 0.0
+var _engine_vib_phase: float = 0.0
+var _wheel_spin_angle: float = 0.0
+var _wheel_steer_yaw: float = 0.0
+var _is_braking_visual: bool = false
+var _wheel_fl: Node3D = null
+var _wheel_fr: Node3D = null
+var _wheel_rl: Node3D = null
+var _wheel_rr: Node3D = null
+var _wheel_rest_basis: Dictionary = {}
+var _brake_glow_l: MeshInstance3D = null
+var _brake_glow_r: MeshInstance3D = null
+var _brake_mat: StandardMaterial3D = null
+
 @onready var driver_seat_marker: Marker3D = get_node_or_null("DriverSeatMarker") as Marker3D
 @onready var exit_marker: Marker3D = get_node_or_null("ExitMarker") as Marker3D
 @onready var visual_root: Node3D = get_node_or_null("VisualRoot") as Node3D
@@ -92,9 +112,12 @@ func _physics_process(delta: float) -> void:
 
 @rpc("any_peer", "call_remote", "unreliable_ordered")
 func _rpc_sync_car_pose(pos: Vector3, yaw: float, spd: float) -> void:
+	var prev_yaw: float = rotation.y
 	global_position = global_position.lerp(pos, 0.55)
 	rotation.y = lerp_angle(rotation.y, yaw, 0.55)
 	current_speed = spd
+	var est_steer: float = clampf(wrapf(rotation.y - prev_yaw, -PI, PI) * 8.0, -1.0, 1.0)
+	_update_chassis_suspension_visuals(0.0, est_steer, 0.05)
 	_sync_driver_transform()
 
 
@@ -428,6 +451,7 @@ func try_catch_world_item_in_trunk(wi: WorldItem3D) -> bool:
 			wi.position = bounce_pos
 		wi.linear_velocity = Vector3.ZERO
 		ModelLoaderHelper.play_sfx_3d(self, "duffle_zip", get_trunk_catch_world_position(), 0.0, 0.05, true)
+		trigger_suspension_jolt(-0.30, 0.26)
 		_apply_trunk_visual_state(false)
 		_rebuild_trunk_cargo_visuals()
 		if ModelLoaderHelper.is_online_multiplayer(self) and ModelLoaderHelper.is_host_authority(self) and is_inside_tree():
@@ -443,11 +467,14 @@ func try_catch_world_item_in_trunk(wi: WorldItem3D) -> bool:
 	var item_id_str: String = wi.item_id
 	var by_pid: int = wi.carrier_peer_id if wi.carrier_peer_id > 0 else 1
 
+	var item_mass_jolt: float = wi.mass
 	trunk_loot_manifest.append(snap)
 	wi.consume_and_despawn_authoritative(by_pid, not wi.special_clue_id.is_empty())
 
 	var pos: Vector3 = get_trunk_catch_world_position()
 	ModelLoaderHelper.play_sfx_3d(self, "item_pickup", pos, 0.0, 0.05, true)
+	var w_ratio: float = clampf(item_mass_jolt / 28.0, 0.12, 1.35)
+	trigger_suspension_jolt(-0.18 - 0.36 * w_ratio, 0.16 + 0.34 * w_ratio)
 	_apply_trunk_visual_state(false)
 	_rebuild_trunk_cargo_visuals()
 	if ModelLoaderHelper.is_online_multiplayer(self) and ModelLoaderHelper.is_host_authority(self):
@@ -468,7 +495,7 @@ func _apply_trunk_visual_state(animate: bool) -> void:
 	if animate and is_inside_tree() and is_trunk_open:
 		_trunk_lid_pivot.rotation.x = 0.0
 		_trunk_tween = create_tween()
-		_trunk_tween.tween_property(_trunk_lid_pivot, "rotation:x", target_rx, 0.20).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+		_trunk_tween.tween_property(_trunk_lid_pivot, "rotation:x", target_rx, 0.24).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
 	else:
 		_trunk_lid_pivot.rotation.x = target_rx
 	if _trunk_cargo_visuals != null:
@@ -742,11 +769,27 @@ func _rpc_despawn_sold() -> void:
 
 
 func drive_step(throttle: float, steer: float, delta: float) -> void:
+	var dt: float = clampf(delta, 0.0, 0.1)
+	var prev_spd: float = current_speed
 	if absf(throttle) > 0.01:
 		var target_spd: float = max_forward_speed * throttle if throttle > 0.0 else max_reverse_speed * throttle
 		current_speed = move_toward(current_speed, target_spd, acceleration * delta)
 	else:
 		current_speed = move_toward(current_speed, 0.0, brake_deceleration * delta)
+
+	# Parked Zero-Drift Invariant: unoccupied stopped cars hold exact 0.00 m/s
+	var is_parked_idle: bool = (driver == null and absf(throttle) <= 0.01 and absf(current_speed) < 0.05)
+	if is_parked_idle:
+		current_speed = 0.0
+		velocity.x = 0.0
+		velocity.z = 0.0
+		if not is_on_floor():
+			velocity.y -= _gravity * delta
+			move_and_slide()
+		else:
+			velocity.y = 0.0
+		_update_chassis_suspension_visuals(0.0, 0.0, dt, prev_spd)
+		return
 
 	if absf(current_speed) > 0.35 and absf(steer) > 0.01:
 		var dir_sign: float = 1.0 if current_speed >= 0.0 else -1.0
@@ -762,6 +805,7 @@ func drive_step(throttle: float, steer: float, delta: float) -> void:
 		velocity.y = -0.1
 
 	move_and_slide()
+	_update_chassis_suspension_visuals(throttle, steer, dt, prev_spd)
 
 	if driver != null and is_instance_valid(driver):
 		_sync_driver_transform()
@@ -771,6 +815,91 @@ func drive_step(throttle: float, steer: float, delta: float) -> void:
 				_engine_noise_timer = 0.70
 				ModelLoaderHelper.emit_world_noise(self, global_position, 18.0, "car_engine", driver_peer_id)
 				ModelLoaderHelper.play_sfx_3d(self, "car_engine", global_position, -4.0, 0.08, false)
+
+
+func trigger_suspension_jolt(heave_impulse: float = -0.32, pitch_impulse: float = 0.25) -> void:
+	_susp_heave_vel += heave_impulse
+	_susp_pitch_vel += pitch_impulse
+
+
+func get_suspension_state() -> Dictionary:
+	return {
+		"pitch_rad": _susp_pitch,
+		"roll_rad": _susp_roll,
+		"heave_m": _susp_heave,
+		"steer_yaw_rad": _wheel_steer_yaw,
+		"wheel_spin_rad": _wheel_spin_angle,
+		"braking": _is_braking_visual,
+	}
+
+
+func _update_chassis_suspension_visuals(
+	throttle: float,
+	steer: float,
+	dt: float,
+	prev_spd_override: float = INF
+) -> void:
+	if dt <= 0.0001 or visual_root == null:
+		return
+	var prev_s: float = _prev_speed_for_susp if is_inf(prev_spd_override) else prev_spd_override
+	var long_accel: float = clampf((current_speed - prev_s) / maxf(dt, 0.004), -24.0, 24.0)
+	_prev_speed_for_susp = current_speed
+
+	# Longitudinal weight transfer: accel > 0 -> rear squat (+pitch); braking (accel < 0) -> nose dive (-pitch)
+	var target_pitch: float = clampf(long_accel / 18.0, -1.0, 1.0) * deg_to_rad(3.4)
+	var turn_intensity: float = clampf(absf(current_speed) / 9.5, 0.0, 1.0)
+	var dir_sign: float = 1.0 if current_speed >= -0.05 else -1.0
+	var target_roll: float = -clampf(steer, -1.0, 1.0) * dir_sign * turn_intensity * deg_to_rad(4.6)
+
+	var stiffness: float = 105.0
+	var damping: float = 14.5
+	_susp_pitch_vel += ((target_pitch - _susp_pitch) * stiffness - _susp_pitch_vel * damping) * dt
+	_susp_pitch = clampf(_susp_pitch + _susp_pitch_vel * dt, -deg_to_rad(5.5), deg_to_rad(5.5))
+
+	_susp_roll_vel += ((target_roll - _susp_roll) * stiffness - _susp_roll_vel * damping) * dt
+	_susp_roll = clampf(_susp_roll + _susp_roll_vel * dt, -deg_to_rad(6.8), deg_to_rad(6.8))
+
+	_susp_heave_vel += ((-_susp_heave) * 120.0 - _susp_heave_vel * 16.0) * dt
+	_susp_heave = clampf(_susp_heave + _susp_heave_vel * dt, -0.08, 0.06)
+
+	var idle_vib: float = 0.0
+	if driver != null and is_hotwired:
+		_engine_vib_phase = fmod(_engine_vib_phase + dt * (38.0 + absf(current_speed) * 2.5), TAU)
+		idle_vib = sin(_engine_vib_phase) * 0.0028
+
+	visual_root.rotation = Vector3(_susp_pitch, 0.0, _susp_roll)
+	visual_root.position.y = _susp_heave + idle_vib
+
+	# Wheel steering yaw & rolling spin
+	var desired_steer_yaw: float = clampf(steer, -1.0, 1.0) * deg_to_rad(26.0)
+	_wheel_steer_yaw = move_toward(_wheel_steer_yaw, desired_steer_yaw, dt * 5.2)
+	if absf(current_speed) > 0.02:
+		_wheel_spin_angle = fmod(_wheel_spin_angle - (current_speed / 0.34) * dt, TAU)
+
+	var spin_rot := Basis(Vector3.RIGHT, _wheel_spin_angle)
+	var steer_rot := Basis(Vector3.UP, _wheel_steer_yaw)
+	for fw: Node3D in [_wheel_fl, _wheel_fr]:
+		if fw != null and is_instance_valid(fw):
+			var rest_f: Basis = _wheel_rest_basis.get(fw.get_instance_id(), Basis.IDENTITY) as Basis
+			fw.transform.basis = (steer_rot * spin_rot * rest_f).orthonormalized()
+	for rw: Node3D in [_wheel_rl, _wheel_rr]:
+		if rw != null and is_instance_valid(rw):
+			var rest_r: Basis = _wheel_rest_basis.get(rw.get_instance_id(), Basis.IDENTITY) as Basis
+			rw.transform.basis = (spin_rot * rest_r).orthonormalized()
+
+	# Live brake-light emissive surge
+	var actively_braking: bool = (
+		(current_speed > 0.4 and (throttle < -0.05 or long_accel < -3.5))
+		or (current_speed < -0.4 and throttle > 0.05)
+		or (driver != null and absf(current_speed) <= 0.4 and absf(throttle) <= 0.05)
+	)
+	if actively_braking != _is_braking_visual and _brake_mat != null:
+		_is_braking_visual = actively_braking
+		_brake_mat.albedo_color = (
+			Color(1.0, 0.16, 0.14, 0.96)
+			if actively_braking
+			else Color(0.45, 0.05, 0.06, 0.55)
+		)
 
 
 func _sync_driver_transform() -> void:
@@ -891,4 +1020,35 @@ func _ensure_nodes() -> void:
 			_trunk_cargo_visuals = Node3D.new()
 			_trunk_cargo_visuals.name = "TrunkCargoVisuals"
 			visual_root.add_child(_trunk_cargo_visuals)
+
+	_wheel_fl = visual_root.find_child("WheelFL", true, false) as Node3D
+	_wheel_fr = visual_root.find_child("WheelFR", true, false) as Node3D
+	_wheel_rl = visual_root.find_child("WheelRL", true, false) as Node3D
+	_wheel_rr = visual_root.find_child("WheelRR", true, false) as Node3D
+	for wn_ref: Node3D in [_wheel_fl, _wheel_fr, _wheel_rl, _wheel_rr]:
+		if wn_ref != null and not _wheel_rest_basis.has(wn_ref.get_instance_id()):
+			_wheel_rest_basis[wn_ref.get_instance_id()] = wn_ref.transform.basis.orthonormalized()
+
+	if _brake_mat == null:
+		_brake_mat = StandardMaterial3D.new()
+		_brake_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		_brake_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		_brake_mat.albedo_color = Color(0.45, 0.05, 0.06, 0.55)
+	for side_idx: int in [-1, 1]:
+		var b_name: String = "BrakeLightGlowL" if side_idx < 0 else "BrakeLightGlowR"
+		var existing_b: MeshInstance3D = visual_root.get_node_or_null(b_name) as MeshInstance3D
+		if existing_b == null:
+			existing_b = MeshInstance3D.new()
+			existing_b.name = b_name
+			var b_box := BoxMesh.new()
+			b_box.size = Vector3(0.32, 0.09, 0.04)
+			existing_b.mesh = b_box
+			existing_b.position = Vector3(float(side_idx) * 0.62, 0.72, 2.06)
+			existing_b.material_override = _brake_mat
+			visual_root.add_child(existing_b)
+		if side_idx < 0:
+			_brake_glow_l = existing_b
+		else:
+			_brake_glow_r = existing_b
+
 	_apply_trunk_visual_state(false)

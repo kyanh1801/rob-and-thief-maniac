@@ -24,7 +24,7 @@ transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 45)
 is_in_hideout = false
 
 [node name="ChopShopZone3D" parent="." instance=ExtResource("3_chop")]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -7.5, 0, 45)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -10.4, 0, 45)
 
 [node name="PoliceStation" parent="." instance=ExtResource("13_station")]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -46)
@@ -43,7 +43,7 @@ transform = Transform3D(0, 0, 1, 0, 1, 0, -1, 0, 0, -11, 0, 27)
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -16, 1.125, 31.5)
 
 [node name="SleepingCivilian" parent="SuburbanHouse_01" instance=ExtResource("9_civ")]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -17.8, 0, 24.6)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -19.2, 0, 24.4)
 
 [node name="InteriorCloset" parent="SuburbanHouse_01" instance=ExtResource("12_hide")]
 transform = Transform3D(-1, 0, 0, 0, 1, 0, 0, 0, -1, -13.2, 0, 23.6)
@@ -83,7 +83,7 @@ transform = Transform3D(0, 0, -1, 0, 1, 0, 1, 0, 0, 11, 0, 27)
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 16, 1.125, 31.5)
 
 [node name="SleepingCivilian" parent="SuburbanHouse_02" instance=ExtResource("9_civ")]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 17.8, 0, 24.6)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 19.2, 0, 24.4)
 
 [node name="InteriorCloset" parent="SuburbanHouse_02" instance=ExtResource("12_hide")]
 transform = Transform3D(-1, 0, 0, 0, 1, 0, 0, 0, -1, 13.2, 0, 23.6)
@@ -119,7 +119,7 @@ transform = Transform3D(0, 0, 1, 0, 1, 0, -1, 0, 0, -11, 0, 8)
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -16, 1.125, 12.5)
 
 [node name="SleepingCivilian" parent="SuburbanHouse_03" instance=ExtResource("9_civ")]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -17.8, 0, 5.6)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -19.2, 0, 5.4)
 
 [node name="InteriorCloset" parent="SuburbanHouse_03" instance=ExtResource("12_hide")]
 transform = Transform3D(-1, 0, 0, 0, 1, 0, 0, 0, -1, -13.2, 0, 4.6)
@@ -152,7 +152,7 @@ item_id = "microwave"
 transform = Transform3D(0, 0, -1, 0, 1, 0, 1, 0, 0, 12.5, 0, 6)
 
 [node name="VillaGlassWindow" parent="RichHouse_01" instance=ExtResource("6_glass")]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 19, 1.125, 11.5)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 15.9, 1.125, 11.5)
 
 [node name="SecurityCamera" parent="RichHouse_01" instance=ExtResource("7_cam")]
 transform = Transform3D(0, 0, -1, 0, 1, 0, 1, 0, 0, 12.86, 3.25, 6)
@@ -201,7 +201,7 @@ item_id = "secret_dossier_1"
 transform = Transform3D(0, 0, 1, 0, 1, 0, -1, 0, 0, -12.5, 0, -14)
 
 [node name="VillaGlassWindow" parent="RichHouse_02" instance=ExtResource("6_glass")]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -19, 1.125, -8.5)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -15.9, 1.125, -8.5)
 
 [node name="SecurityCamera" parent="RichHouse_02" instance=ExtResource("7_cam")]
 transform = Transform3D(0, 0, 1, 0, 1, 0, -1, 0, 0, -12.86, 3.25, -14)

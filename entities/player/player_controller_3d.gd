@@ -63,9 +63,9 @@ const STAMINA_REGEN_DELAY_EXHAUSTED: float = 1.35
 const SPRINT_RECOVERY_HYSTERESIS: float = 15.0
 const SPRINT_NOISE_RADIUS: float = 9.0
 
-const FP_HANDS_REST_POS: Vector3 = Vector3(0.0, -0.20, -0.42)
-const FP_HANDS_LIGHT_CRADLE_POS: Vector3 = Vector3(0.0, -0.18, -0.48)
-const LIGHT_CARRY_CAM_LOCAL: Vector3 = Vector3(0.0, -0.22, -0.68)
+const FP_HANDS_REST_POS: Vector3 = Vector3(0.0, -0.185, -0.42)
+const FP_HANDS_LIGHT_CRADLE_POS: Vector3 = Vector3(0.0, -0.165, -0.48)
+const LIGHT_CARRY_CAM_LOCAL: Vector3 = Vector3(0.0, -0.195, -0.68)
 const LIGHT_LOOT_HOTBAR_ANCHOR_POS: Vector3 = Vector3(0.0, 0.03, -0.24)
 const DAMAGE_PUNCH_DURATION: float = 0.22
 const LOW_HP_THRESHOLD: float = 35.0
@@ -134,10 +134,27 @@ var _vm_animating: bool = false
 
 var _carry_sway_offset: Vector3 = Vector3.ZERO
 var _carry_sway_vel: Vector3 = Vector3.ZERO
+var _heavy_sway_offset: Vector3 = Vector3.ZERO
+var _heavy_sway_vel: Vector3 = Vector3.ZERO
+var _recoil_spring_pos: Vector3 = Vector3.ZERO
+var _recoil_spring_vel: Vector3 = Vector3.ZERO
+var _recoil_spring_pitch: float = 0.0
+var _recoil_spring_pitch_vel: float = 0.0
+var _landing_dip_offset: float = 0.0
+var _landing_dip_vel: float = 0.0
+var _landing_pitch_offset: float = 0.0
+var _landing_pitch_vel: float = 0.0
+var _was_on_floor_prev: bool = true
 var _prev_sway_yaw: float = 0.0
 var _prev_sway_pitch: float = 0.0
 var _sway_initialized: bool = false
 var _light_pickup_lerp_t: float = 1.0
+
+var throw_arc_root: Node3D = null
+var _throw_arc_beads: Array[MeshInstance3D] = []
+var _throw_arc_landing_ring: MeshInstance3D = null
+var _throw_arc_mat: StandardMaterial3D = null
+var _throw_arc_points_cache: Array[Vector3] = []
 
 var _damage_punch_timer: float = 0.0
 var _damage_punch_pitch: float = 0.0
@@ -311,6 +328,7 @@ func _unhandled_input(event: InputEvent) -> void:
 func _process(delta: float) -> void:
 	_update_carried_condition_cache()
 	_update_3p_coop_character_pose(delta)
+	update_throw_arc_preview()
 
 
 func _physics_process(delta: float) -> void:
@@ -364,6 +382,7 @@ func _physics_process(delta: float) -> void:
 		_handle_continuous_auto_fire()
 		_physics_move_local(delta)
 		_update_visceral_camera_trauma_and_low_hp(delta)
+		update_throw_arc_preview()
 
 
 func _physics_move_local(delta: float) -> void:
@@ -490,16 +509,23 @@ func _physics_move_local(delta: float) -> void:
 		velocity.x = move_toward(velocity.x, 0.0, 24.0 * delta)
 		velocity.z = move_toward(velocity.z, 0.0, 24.0 * delta)
 
+	var was_airborne_before_slide: bool = not is_on_floor()
 	if not is_on_floor():
 		velocity.y -= _gravity * delta
 	elif state in [State.NORMAL, State.CARRYING_LIGHT] and jump_input:
 		velocity.y = JUMP_VELOCITY * (0.85 if is_crouching else 1.0)
+	var pre_slide_vy: float = velocity.y
 
 	move_and_slide()
+	var on_floor_now: bool = is_on_floor()
+	if (was_airborne_before_slide or not _was_on_floor_prev) and on_floor_now and pre_slide_vy < -2.2:
+		trigger_landing_camera_dip(-pre_slide_vy)
+	_was_on_floor_prev = on_floor_now
+
 	if wish_dir.length_squared() > 0.01 and is_on_wall():
 		try_step_up_low_sill(wish_dir)
 	_update_head_height(delta)
-	_update_viewmodel_walk_bob(delta, wish_dir.length_squared() > 0.04 and is_on_floor())
+	_update_viewmodel_walk_bob(delta, wish_dir.length_squared() > 0.04 and on_floor_now)
 
 	# Footstep noise & SFX: sprinting emits 9.0m NoiseBus + step_sprint SFX; walking plays quiet SFX; crouching is silent!
 	if is_on_floor() and wish_dir.length_squared() > 0.05:
@@ -609,20 +635,70 @@ func _update_head_height(delta: float) -> void:
 	head_pivot.position.y = lerpf(head_pivot.position.y, target_y, minf(1.0, delta * 14.0))
 
 
+func _get_equipped_weight_inertia_scale() -> float:
+	if state == State.CARRYING_HEAVY:
+		return 1.95
+	if state == State.CARRYING_LIGHT or _equipped_is_light_loot:
+		return 0.95
+	var eq_id: String = get_equipped_item_id()
+	if eq_id in ["barrett_50cal", "hammer", "axe"]:
+		return 1.80
+	if eq_id in ["ak47", "crowbar", "bat", "blowtorch", "tactical_duffle", "spike_strip"]:
+		return 1.35
+	if eq_id in ["knife", "silenced_pistol", "fists", ""]:
+		return 0.82
+	return 1.05
+
+
 func _update_viewmodel_walk_bob(delta: float, is_moving: bool) -> void:
-	if fp_hands_root == null or _vm_animating:
+	if fp_hands_root == null:
 		return
-	var base_rest: Vector3 = FP_HANDS_LIGHT_CRADLE_POS if (state == State.CARRYING_LIGHT or _equipped_is_light_loot) else FP_HANDS_REST_POS
+	var dt: float = clampf(delta, 0.0, 0.05)
+	if dt > 0.0:
+		_recoil_spring_vel += (-_recoil_spring_pos * 185.0 - _recoil_spring_vel * 18.5) * dt
+		_recoil_spring_pos = (_recoil_spring_pos + _recoil_spring_vel * dt).limit_length(0.18)
+		_recoil_spring_pitch_vel += (-_recoil_spring_pitch * 195.0 - _recoil_spring_pitch_vel * 19.0) * dt
+		_recoil_spring_pitch = clampf(_recoil_spring_pitch + _recoil_spring_pitch_vel * dt, -deg_to_rad(14.0), deg_to_rad(22.0))
+
+	if _vm_animating:
+		return
+
+	var base_rest: Vector3 = FP_HANDS_REST_POS
+	if state == State.CARRYING_LIGHT or _equipped_is_light_loot:
+		base_rest = FP_HANDS_LIGHT_CRADLE_POS
+	elif state == State.CARRYING_HEAVY:
+		base_rest = FP_HANDS_REST_POS + Vector3(0.0, -0.14, -0.05)
+
+	var weight_scale: float = _get_equipped_weight_inertia_scale()
+	var inertia_pos: Vector3 = (
+		_heavy_sway_offset * 0.90
+		if state == State.CARRYING_HEAVY
+		else (_carry_sway_offset * (0.58 * weight_scale))
+	)
+	inertia_pos.y += _landing_dip_offset * 0.46
+
 	if is_moving and state in [State.NORMAL, State.CARRYING_LIGHT, State.CARRYING_HEAVY]:
-		var freq: float = 11.5 if is_sprinting else 7.2
+		var freq: float = (8.4 if state == State.CARRYING_HEAVY else 11.5) if is_sprinting else (5.6 if state == State.CARRYING_HEAVY else 7.2)
 		_bob_accum += delta * freq
-		var bob_x: float = sin(_bob_accum * 0.5) * 0.012
-		var bob_y: float = absf(cos(_bob_accum)) * 0.014
-		fp_hands_root.position = fp_hands_root.position.lerp(base_rest + Vector3(bob_x, -bob_y, 0.0), minf(1.0, delta * 12.0))
+		var amp_scale: float = 1.28 if state == State.CARRYING_HEAVY else (1.15 if is_sprinting else 1.0)
+		var bob_x: float = sin(_bob_accum * 0.5) * 0.013 * amp_scale
+		var bob_y: float = absf(cos(_bob_accum)) * 0.015 * amp_scale
+		var target_pos: Vector3 = base_rest + Vector3(bob_x, -bob_y, 0.0) + inertia_pos + _recoil_spring_pos
+		fp_hands_root.position = fp_hands_root.position.lerp(target_pos, minf(1.0, delta * 14.0))
 	else:
 		_bob_accum += delta * 2.2
 		var breath_y: float = sin(_bob_accum) * 0.004
-		fp_hands_root.position = fp_hands_root.position.lerp(base_rest + Vector3(0.0, breath_y, 0.0), minf(1.0, delta * 10.0))
+		var target_idle_pos: Vector3 = base_rest + Vector3(0.0, breath_y, 0.0) + inertia_pos + _recoil_spring_pos
+		fp_hands_root.position = fp_hands_root.position.lerp(target_idle_pos, minf(1.0, delta * 12.0))
+
+	var target_hands_rot := Vector3(
+		_recoil_spring_pitch + _carry_sway_offset.y * (0.85 * weight_scale) + _landing_pitch_offset * 0.55,
+		_carry_sway_offset.x * (0.75 * weight_scale),
+		-_carry_sway_offset.x * (1.10 * weight_scale)
+	)
+	if state == State.CARRYING_HEAVY:
+		target_hands_rot.x += deg_to_rad(12.0)
+	fp_hands_root.rotation = fp_hands_root.rotation.lerp(target_hands_rot, minf(1.0, delta * 14.0))
 
 	if light_loot_cradle_anchor != null and _equipped_is_light_loot and state == State.NORMAL:
 		light_loot_cradle_anchor.position = LIGHT_LOOT_HOTBAR_ANCHOR_POS + _carry_sway_offset * 0.85
@@ -680,10 +756,13 @@ func play_viewmodel_attack_anim(weapon_id: String, is_ranged: bool) -> void:
 			if head_pivot != null:
 				head_pivot.rotation.x = head_pitch
 
-		_vm_tween.tween_property(fp_hands_root, "position", FP_HANDS_REST_POS + Vector3(0.0, 0.02, kick_z), 0.045)
-		_vm_tween.parallel().tween_property(fp_hands_root, "rotation", Vector3(deg_to_rad(kick_pitch_deg), 0.0, 0.0), 0.045)
-		_vm_tween.tween_property(fp_hands_root, "position", FP_HANDS_REST_POS, 0.14)
-		_vm_tween.parallel().tween_property(fp_hands_root, "rotation", Vector3.ZERO, 0.14)
+		_recoil_spring_vel += Vector3(0.0, 0.24, kick_z * 9.5)
+		_recoil_spring_pitch_vel += deg_to_rad(kick_pitch_deg * 7.2)
+
+		_vm_tween.tween_property(fp_hands_root, "position", FP_HANDS_REST_POS + Vector3(0.0, 0.02, kick_z), 0.042).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+		_vm_tween.parallel().tween_property(fp_hands_root, "rotation", Vector3(deg_to_rad(kick_pitch_deg), 0.0, 0.0), 0.042).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+		_vm_tween.tween_property(fp_hands_root, "position", FP_HANDS_REST_POS, 0.16).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+		_vm_tween.parallel().tween_property(fp_hands_root, "rotation", Vector3.ZERO, 0.16).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
 	else:
 		# Crisp windup + forward slash/smash arc
 		var slash_yaw: float = -22.0 if weapon_id in ["katana", "knife", "bat", "pan"] else -8.0
@@ -1357,8 +1436,22 @@ func drop_carried_object(throw_forward: bool = false) -> Node3D:
 		flat_fwd = -global_transform.basis.z
 	flat_fwd = flat_fwd.normalized()
 
-	var drop_pos: Vector3 = global_position + flat_fwd * 1.15 + Vector3(0.0, 0.60, 0.0)
+	var raw_drop_pos: Vector3 = global_position + flat_fwd * 1.15 + Vector3(0.0, 0.60, 0.0)
+	var extra_rids: Array[RID] = []
+	if dropped is CollisionObject3D:
+		extra_rids.append((dropped as CollisionObject3D).get_rid())
+	var clamp_info: Dictionary = _clamp_drop_spawn_against_walls(
+		global_position + Vector3(0.0, 0.65, 0.0),
+		raw_drop_pos,
+		0.42,
+		extra_rids
+	)
+	var drop_pos: Vector3 = clamp_info["pos"] as Vector3
+	var hit_wall_close: bool = bool(clamp_info["hit_wall"])
+	var wall_nrm: Vector3 = clamp_info["normal"] as Vector3
 	var impulse: Vector3 = forward_dir * (6.2 if throw_forward else 1.8) + Vector3(0.0, 1.5, 0.0)
+	if hit_wall_close and impulse.dot(wall_nrm) < 0.0:
+		impulse -= wall_nrm * impulse.dot(wall_nrm)
 
 	if dropped is WorldItem3D:
 		var wi: WorldItem3D = dropped as WorldItem3D
@@ -1368,6 +1461,8 @@ func drop_carried_object(throw_forward: bool = false) -> Node3D:
 			if throw_forward
 			else (forward_dir * 1.4 + Vector3(0.0, 0.35, 0.0))
 		)
+		if hit_wall_close and throw_vel.dot(wall_nrm) < 0.0:
+			throw_vel -= wall_nrm * throw_vel.dot(wall_nrm)
 		wi.global_position = drop_pos
 		wi.arm_throw_or_drop(peer_id, throw_vel * mass_scale)
 	elif dropped.has_method("drop_body"):
@@ -1395,16 +1490,20 @@ func _sync_carried_object_transform() -> void:
 		top_extent = 0.42
 
 	var cam_local_y: float = minf(-0.48, -0.18 - top_extent)
+	var heavy_bob_y: float = -absf(cos(_bob_accum)) * 0.016 if (Vector2(velocity.x, velocity.z).length() > 0.25 and is_on_floor()) else 0.0
+	var heavy_local_off: Vector3 = _heavy_sway_offset + Vector3(0.0, heavy_bob_y + _landing_dip_offset * 0.55, 0.0)
+	var heavy_tilt := Vector3(_heavy_sway_offset.y * 0.85, global_rotation.y - _heavy_sway_offset.x * 0.95, -_heavy_sway_offset.x * 1.15)
 	if fp_camera != null and fp_camera.is_inside_tree():
-		var target_world: Vector3 = fp_camera.to_global(Vector3(0.0, cam_local_y, -0.92))
+		var target_world: Vector3 = fp_camera.to_global(Vector3(0.0, cam_local_y, -0.92) + heavy_local_off)
 		carried_heavy_node.global_position = target_world
-		carried_heavy_node.global_rotation = Vector3(0.0, global_rotation.y, 0.0)
+		carried_heavy_node.global_rotation = heavy_tilt
 	elif heavy_carry_anchor != null:
-		carried_heavy_node.global_position = heavy_carry_anchor.global_position
-		carried_heavy_node.global_rotation = Vector3(0.0, global_rotation.y, 0.0)
+		carried_heavy_node.global_position = heavy_carry_anchor.global_position + heavy_local_off
+		carried_heavy_node.global_rotation = heavy_tilt
 	else:
 		var fwd: Vector3 = -global_transform.basis.z
 		carried_heavy_node.global_position = global_position + Vector3(0.0, 0.92, 0.0) + fwd * 0.90
+		carried_heavy_node.global_rotation = Vector3(0.0, global_rotation.y, 0.0)
 
 
 ## Tactile Full-Speed Light Loot Carry (CARRYING_LIGHT + Spring Sway + [B] Pocket)
@@ -1462,6 +1561,7 @@ func try_start_light_carry(target: Node3D) -> bool:
 	_light_pickup_lerp_t = 1.0
 	_set_state_internal(State.CARRYING_LIGHT)
 	_sync_carried_light_transform(0.0)
+	update_throw_arc_preview()
 	light_item_carried.emit(wi)
 	return true
 
@@ -1505,17 +1605,25 @@ func _update_carry_spring_sway(delta: float) -> void:
 	# Mouse turn & pitch inertia + subtle movement sway
 	_carry_sway_vel.x += clampf(dyaw * 2.4, -1.5, 1.5)
 	_carry_sway_vel.y += clampf(-dpitch * 2.1, -1.3, 1.3)
+	_heavy_sway_vel.x += clampf(dyaw * 1.85, -1.15, 1.15)
+	_heavy_sway_vel.y += clampf(-dpitch * 1.45, -0.95, 0.95)
 
 	if is_inside_tree():
 		var local_vel: Vector3 = global_transform.basis.inverse() * velocity
 		_carry_sway_vel.x += clampf(-local_vel.x * 0.035, -0.25, 0.25) * dt * 16.0
 		_carry_sway_vel.z += clampf(-local_vel.z * 0.030, -0.20, 0.20) * dt * 16.0
+		_heavy_sway_vel.x += clampf(-local_vel.x * 0.042, -0.22, 0.22) * dt * 11.0
+		_heavy_sway_vel.z += clampf(-local_vel.z * 0.036, -0.18, 0.18) * dt * 11.0
 
 	var stiffness: float = 135.0
 	var damping: float = 17.5
 	var spring_acc: Vector3 = -_carry_sway_offset * stiffness - _carry_sway_vel * damping
 	_carry_sway_vel += spring_acc * dt
 	_carry_sway_offset = (_carry_sway_offset + _carry_sway_vel * dt).limit_length(0.085)
+
+	var heavy_acc: Vector3 = -_heavy_sway_offset * 70.0 - _heavy_sway_vel * 10.8
+	_heavy_sway_vel += heavy_acc * dt
+	_heavy_sway_offset = (_heavy_sway_offset + _heavy_sway_vel * dt).limit_length(0.062)
 
 
 func _sync_carried_light_transform(_delta: float = 0.0) -> void:
@@ -1580,14 +1688,14 @@ func drop_carried_light_item(throw_forward: bool = true) -> Node3D:
 			var hit_pt: Vector3 = wall_hit["position"] as Vector3
 			desired_pos = aim_origin.lerp(hit_pt, 0.65)
 
-	var impulse: Vector3 = aim_dir * (5.8 if throw_forward else 1.6) + Vector3(0.0, 1.35, 0.0)
+	var base_impulse: Vector3 = aim_dir * (5.8 if throw_forward else 1.6) + Vector3(0.0, 1.35, 0.0)
 	if dropped is WorldItem3D:
 		var wi: WorldItem3D = dropped as WorldItem3D
 		if wi.is_inside_tree():
 			wi.global_position = desired_pos
 		else:
 			wi.position = desired_pos
-		wi.arm_throw_or_drop(peer_id, impulse)
+		wi.arm_throw_or_drop(peer_id, base_impulse * (wi.mass / 1.2))
 	else:
 		if dropped.is_inside_tree():
 			dropped.global_position = desired_pos
@@ -1779,9 +1887,15 @@ func unpack_one_from_duffle() -> WorldItem3D:
 	var fwd: Vector3 = _get_aim_direction().normalized()
 	if fwd.length_squared() < 0.001:
 		fwd = -global_transform.basis.z if is_inside_tree() else Vector3.FORWARD
-	var spawn_pos: Vector3 = _get_aim_origin() + fwd * 0.78
+	var unpack_origin: Vector3 = _get_aim_origin()
+	var unpack_clamp: Dictionary = _clamp_drop_spawn_against_walls(unpack_origin, unpack_origin + fwd * 0.78, 0.30)
+	var spawn_pos: Vector3 = unpack_clamp["pos"] as Vector3
 	# Gentle < 2.5 m/s toss so fragile electronics unpacked from Duffle suffer 0% impact denting!
 	var gentle_impulse: Vector3 = fwd * 1.6 + Vector3(0.0, 0.85, 0.0)
+	if bool(unpack_clamp["hit_wall"]):
+		var un_nrm: Vector3 = unpack_clamp["normal"] as Vector3
+		if gentle_impulse.dot(un_nrm) < 0.0:
+			gentle_impulse -= un_nrm * gentle_impulse.dot(un_nrm)
 
 	_drop_seq_counter += 1
 	var drop_name: String = "DuffleUnpacked_%d_%d" % [peer_id, _drop_seq_counter]
@@ -1860,6 +1974,14 @@ func drop_or_throw_active(throw_forward: bool = true) -> bool:
 	if state != State.NORMAL:
 		return false
 
+	# Wave G3 (#263 #1): Pressing [G] while holding throwable gadgets throws the real armed gadget matching ThrowArcRoot!
+	if throw_forward and not is_sleep_gassed:
+		var active_eq_id: String = get_equipped_item_id()
+		if active_eq_id == "decoy_lure" and not is_hidden_in_spot:
+			return try_throw_decoy_lure() != null
+		if active_eq_id == "sleep_meat":
+			return try_throw_sleep_meat() != null
+
 	var pps: Node = ModelLoaderHelper.get_autoload(self, "PlayerProfileStore")
 	if pps == null or not pps.has_method("remove_hotbar_item_at"):
 		return false
@@ -1923,8 +2045,14 @@ func drop_or_throw_active(throw_forward: bool = true) -> bool:
 		ModelLoaderHelper.play_sfx_3d(self, "duffle_zip", global_position, -0.5, 0.05, false)
 
 	var fwd: Vector3 = _get_aim_direction()
-	var spawn_pos: Vector3 = _get_aim_origin() + fwd * 0.85
+	var aim_orig: Vector3 = _get_aim_origin()
+	var drop_clamp: Dictionary = _clamp_drop_spawn_against_walls(aim_orig, aim_orig + fwd * 0.85, 0.34)
+	var spawn_pos: Vector3 = drop_clamp["pos"] as Vector3
 	var impulse: Vector3 = fwd * (5.5 if throw_forward else 1.5) + Vector3(0.0, 1.5, 0.0)
+	if bool(drop_clamp["hit_wall"]):
+		var dc_nrm: Vector3 = drop_clamp["normal"] as Vector3
+		if impulse.dot(dc_nrm) < 0.0:
+			impulse -= dc_nrm * impulse.dot(dc_nrm)
 
 	_drop_seq_counter += 1
 	var drop_node_name: String = "DroppedItem_%d_%d" % [peer_id, _drop_seq_counter]
@@ -2009,7 +2137,7 @@ func _spawn_dropped_item_local_return(
 	target_parent.add_child(wi)
 	wi.global_position = spawn_pos
 	wi.configure_from_slot_dict(slot_meta)
-	wi.arm_throw_or_drop(by_peer_id, impulse)
+	wi.arm_throw_or_drop(by_peer_id, impulse * (wi.mass / 1.2))
 	return wi
 
 
@@ -2026,8 +2154,13 @@ func try_throw_decoy_lure() -> Node3D:
 	var aim_dir: Vector3 = _get_aim_direction().normalized()
 	if aim_dir.length_squared() < 0.001:
 		aim_dir = -global_transform.basis.z if is_inside_tree() else Vector3.FORWARD
-	var spawn_pos: Vector3 = aim_origin + aim_dir * 0.72
+	var lure_clamp: Dictionary = _clamp_drop_spawn_against_walls(aim_origin, aim_origin + aim_dir * 0.72, 0.28)
+	var spawn_pos: Vector3 = lure_clamp["pos"] as Vector3
 	var impulse: Vector3 = aim_dir * 7.8 + Vector3(0.0, 2.2, 0.0)
+	if bool(lure_clamp["hit_wall"]):
+		var ln: Vector3 = lure_clamp["normal"] as Vector3
+		if impulse.dot(ln) < 0.0:
+			impulse -= ln * impulse.dot(ln)
 
 	_drop_seq_counter += 1
 	var lure_name: String = "DecoyLure_%d_%d" % [peer_id, _drop_seq_counter]
@@ -2106,8 +2239,13 @@ func try_throw_sleep_meat() -> Node3D:
 	var aim_dir: Vector3 = _get_aim_direction().normalized()
 	if aim_dir.length_squared() < 0.001:
 		aim_dir = -global_transform.basis.z if is_inside_tree() else Vector3.FORWARD
-	var spawn_pos: Vector3 = aim_origin + aim_dir * 0.72
+	var bait_clamp: Dictionary = _clamp_drop_spawn_against_walls(aim_origin, aim_origin + aim_dir * 0.72, 0.28)
+	var spawn_pos: Vector3 = bait_clamp["pos"] as Vector3
 	var impulse: Vector3 = aim_dir * 7.2 + Vector3(0.0, 2.0, 0.0)
+	if bool(bait_clamp["hit_wall"]):
+		var bn: Vector3 = bait_clamp["normal"] as Vector3
+		if impulse.dot(bn) < 0.0:
+			impulse -= bn * impulse.dot(bn)
 
 	_drop_seq_counter += 1
 	var bait_name: String = "SleepMeatBait_%d_%d" % [peer_id, _drop_seq_counter]
@@ -2411,8 +2549,40 @@ func _trigger_camera_damage_punch(final_dmg: float, hit_angle_rad: float, has_di
 		fp_camera.rotation.z = _damage_punch_roll
 
 
+func trigger_landing_camera_dip(downward_speed: float) -> void:
+	if downward_speed <= 1.8 or state in [State.DRIVING_CAR, State.CUFFED_JAILED]:
+		return
+	var weight_mult: float = 1.32 if state == State.CARRYING_HEAVY else 1.0
+	var norm_spd: float = clampf((downward_speed - 1.8) / 8.5, 0.15, 1.45) * weight_mult
+	_landing_dip_vel -= 0.72 + 1.55 * norm_spd
+	_landing_pitch_vel -= deg_to_rad(14.0 + 26.0 * norm_spd)
+	_heavy_sway_vel.y -= 0.36 * norm_spd
+	_carry_sway_vel.y -= 0.28 * norm_spd
+	if is_inside_tree():
+		var thud_vol: float = clampf(lerpf(-8.0, -1.8, norm_spd), -8.5, -1.2)
+		ModelLoaderHelper.play_sfx_3d(self, "step_walk", global_position, thud_vol, 0.06, false)
+
+
+func get_landing_dip_offset() -> float:
+	return _landing_dip_offset
+
+
 func _update_visceral_camera_trauma_and_low_hp(delta: float) -> void:
-	var target_cam_pitch: float = 0.0
+	var dt: float = clampf(delta, 0.0, 0.05)
+	if dt > 0.0:
+		_landing_dip_vel += (-_landing_dip_offset * 148.0 - _landing_dip_vel * 16.8) * dt
+		_landing_dip_offset = clampf(_landing_dip_offset + _landing_dip_vel * dt, -0.14, 0.03)
+		if absf(_landing_dip_offset) < 0.0004 and absf(_landing_dip_vel) < 0.004:
+			_landing_dip_offset = 0.0
+			_landing_dip_vel = 0.0
+
+		_landing_pitch_vel += (-_landing_pitch_offset * 136.0 - _landing_pitch_vel * 15.8) * dt
+		_landing_pitch_offset = clampf(_landing_pitch_offset + _landing_pitch_vel * dt, -deg_to_rad(5.5), deg_to_rad(2.2))
+		if absf(_landing_pitch_offset) < 0.0004 and absf(_landing_pitch_vel) < 0.004:
+			_landing_pitch_offset = 0.0
+			_landing_pitch_vel = 0.0
+
+	var target_cam_pitch: float = _landing_pitch_offset
 	var target_cam_roll: float = 0.0
 
 	if _damage_punch_timer > 0.0:
@@ -2437,12 +2607,268 @@ func _update_visceral_camera_trauma_and_low_hp(delta: float) -> void:
 		_low_hp_heartbeat_timer = 0.0
 
 	if fp_camera != null:
-		if _damage_punch_timer > 0.0 or (hp > 0.0 and hp <= LOW_HP_THRESHOLD):
+		fp_camera.position.y = 0.0 if state == State.DRIVING_CAR else _landing_dip_offset
+		if _damage_punch_timer > 0.0 or (hp > 0.0 and hp <= LOW_HP_THRESHOLD) or absf(_landing_pitch_offset) > 0.0005:
 			fp_camera.rotation.x = target_cam_pitch
 			fp_camera.rotation.z = target_cam_roll
 		else:
 			fp_camera.rotation.x = move_toward(fp_camera.rotation.x, 0.0, delta * 3.5)
 			fp_camera.rotation.z = move_toward(fp_camera.rotation.z, 0.0, delta * 3.5)
+
+
+## Wave G1: 1st-Person Parabolic Throw Arc Preview (ThrowArcRoot)
+
+func should_show_throw_arc_preview() -> bool:
+	if not is_local_player_authority() or is_third_person or is_hidden_in_spot or is_sleep_gassed:
+		return false
+	if state == State.CARRYING_HEAVY:
+		return carried_heavy_node != null and is_instance_valid(carried_heavy_node)
+	if state == State.CARRYING_LIGHT:
+		return carried_light_item != null and is_instance_valid(carried_light_item)
+	if state == State.NORMAL:
+		var eq_id: String = get_equipped_item_id()
+		if eq_id in ["sleep_meat", "decoy_lure"]:
+			return true
+	return false
+
+
+func is_throw_arc_visible() -> bool:
+	return throw_arc_root != null and is_instance_valid(throw_arc_root) and throw_arc_root.visible
+
+
+func get_throw_arc_preview_points() -> Array[Vector3]:
+	return _throw_arc_points_cache.duplicate()
+
+
+func _clamp_drop_spawn_against_walls(
+	from_pt: Vector3,
+	desired_pt: Vector3,
+	pull_back_margin: float = 0.34,
+	extra_excluded: Array[RID] = []
+) -> Dictionary:
+	if not is_inside_tree() or get_world_3d() == null:
+		return {"pos": desired_pt, "hit_wall": false, "wall_pos": desired_pt, "normal": Vector3.UP}
+	var excl: Array[RID] = [get_rid()]
+	for r: RID in extra_excluded:
+		if r.is_valid() and not excl.has(r):
+			excl.append(r)
+	var q := PhysicsRayQueryParameters3D.create(
+		from_pt,
+		desired_pt,
+		LAYER_WORLD_WALL | LAYER_DOOR_BREAKABLE
+	)
+	q.exclude = excl
+	q.collide_with_bodies = true
+	q.collide_with_areas = false
+	var hit: Dictionary = get_world_3d().direct_space_state.intersect_ray(q)
+	if hit.is_empty():
+		return {"pos": desired_pt, "hit_wall": false, "wall_pos": desired_pt, "normal": Vector3.UP}
+	var hit_pt: Vector3 = hit["position"] as Vector3
+	var seg: Vector3 = desired_pt - from_pt
+	var seg_len: float = seg.length()
+	var nrm: Vector3 = (hit.get("normal", Vector3.ZERO) as Vector3)
+	if nrm.length_squared() < 0.001:
+		nrm = (-seg / maxf(seg_len, 0.001)) if seg_len > 0.001 else Vector3.UP
+	else:
+		nrm = nrm.normalized()
+	var dist_to_wall: float = from_pt.distance_to(hit_pt)
+	var safe_pos: Vector3
+	if dist_to_wall > pull_back_margin + 0.04:
+		safe_pos = hit_pt + nrm * pull_back_margin
+	else:
+		safe_pos = from_pt.lerp(hit_pt, 0.25)
+	return {
+		"pos": safe_pos,
+		"hit_wall": true,
+		"wall_pos": hit_pt,
+		"normal": nrm,
+	}
+
+
+func compute_throw_arc_ballistics(max_steps: int = 36, step_dt: float = 0.055) -> Dictionary:
+	var aim_origin: Vector3 = _get_aim_origin()
+	var aim_dir: Vector3 = _get_aim_direction().normalized()
+	if aim_dir.length_squared() < 0.001:
+		aim_dir = -global_transform.basis.z if is_inside_tree() else Vector3.FORWARD
+
+	var ray_from: Vector3 = aim_origin
+	var desired_p0: Vector3 = aim_origin + aim_dir * 0.78
+	var pull_margin: float = 0.30
+	var v0: Vector3 = (aim_dir * 5.8 + Vector3(0.0, 1.35, 0.0)) / 1.2
+	var lin_damp_k: float = 0.12
+	var arc_color := Color(0.56, 0.90, 1.0, 0.56)
+
+	if state == State.CARRYING_HEAVY:
+		var flat_fwd := Vector3(aim_dir.x, 0.0, aim_dir.z)
+		if flat_fwd.length_squared() < 0.001:
+			flat_fwd = -global_transform.basis.z if is_inside_tree() else Vector3.FORWARD
+		flat_fwd = flat_fwd.normalized()
+		var base_origin: Vector3 = global_position if is_inside_tree() else position
+		ray_from = base_origin + Vector3(0.0, 0.65, 0.0)
+		desired_p0 = base_origin + flat_fwd * 1.15 + Vector3(0.0, 0.60, 0.0)
+		pull_margin = 0.42
+		if carried_heavy_node is WorldItem3D:
+			v0 = aim_dir * 6.8 + Vector3(0.0, 2.0, 0.0)
+			lin_damp_k = (carried_heavy_node as WorldItem3D).linear_damp
+		else:
+			v0 = aim_dir * 6.2 + Vector3(0.0, 1.5, 0.0)
+	elif state == State.CARRYING_LIGHT:
+		desired_p0 = aim_origin + aim_dir * 0.78
+		v0 = (aim_dir * 5.8 + Vector3(0.0, 1.35, 0.0)) / 1.2
+		if carried_light_item is WorldItem3D:
+			lin_damp_k = (carried_light_item as WorldItem3D).linear_damp
+	elif state == State.NORMAL:
+		var eq_id: String = get_equipped_item_id()
+		if ModelLoaderHelper.is_duffle_bag_item(eq_id):
+			desired_p0 = aim_origin + aim_dir * 0.85
+			pull_margin = 0.34
+			v0 = (aim_dir * 5.5 + Vector3(0.0, 1.5, 0.0)) / 1.2
+			lin_damp_k = 0.18
+		elif eq_id == "decoy_lure":
+			desired_p0 = aim_origin + aim_dir * 0.72
+			pull_margin = 0.28
+			v0 = (aim_dir * 7.8 + Vector3(0.0, 2.2, 0.0)) / 0.85
+			lin_damp_k = 0.14
+			arc_color = Color(0.36, 0.96, 0.68, 0.60)
+		elif eq_id == "sleep_meat":
+			desired_p0 = aim_origin + aim_dir * 0.72
+			pull_margin = 0.28
+			v0 = (aim_dir * 7.2 + Vector3(0.0, 2.0, 0.0)) / 0.65
+			lin_damp_k = 1.8
+			arc_color = Color(0.36, 0.96, 0.68, 0.60)
+
+	if is_carrying_fragile_item():
+		arc_color = Color(1.0, 0.78, 0.28, 0.62)
+
+	var excl: Array[RID] = []
+	if is_inside_tree():
+		excl.append(get_rid())
+	if carried_heavy_node is CollisionObject3D and is_instance_valid(carried_heavy_node):
+		excl.append((carried_heavy_node as CollisionObject3D).get_rid())
+	if carried_light_item is CollisionObject3D and is_instance_valid(carried_light_item):
+		excl.append((carried_light_item as CollisionObject3D).get_rid())
+
+	var p0_clamp: Dictionary = _clamp_drop_spawn_against_walls(ray_from, desired_p0, pull_margin, excl)
+	var p0: Vector3 = p0_clamp["pos"] as Vector3
+	if bool(p0_clamp["hit_wall"]):
+		var w_pos: Vector3 = p0_clamp["wall_pos"] as Vector3
+		var w_nrm: Vector3 = p0_clamp["normal"] as Vector3
+		return {
+			"origin": p0,
+			"velocity": v0,
+			"points": [p0, w_pos] as Array[Vector3],
+			"hit_surface": true,
+			"landing_pos": w_pos,
+			"landing_normal": w_nrm,
+			"color": arc_color,
+		}
+
+	var points: Array[Vector3] = []
+	var hit_surface: bool = false
+	var hit_pos: Vector3 = p0
+	var hit_normal: Vector3 = Vector3.UP
+	var cur_pt: Vector3 = p0
+	var cur_vel: Vector3 = v0
+	var space_state: PhysicsDirectSpaceState3D = (
+		get_world_3d().direct_space_state
+		if (is_inside_tree() and get_world_3d() != null)
+		else null
+	)
+
+	var steps: int = maxi(max_steps, 2)
+	for _idx: int in range(steps):
+		cur_vel.y -= _gravity * step_dt
+		cur_vel *= maxf(0.0, 1.0 - lin_damp_k * step_dt)
+		var next_pt: Vector3 = cur_pt + cur_vel * step_dt
+		if space_state != null:
+			var rq := PhysicsRayQueryParameters3D.create(
+				cur_pt,
+				next_pt,
+				LAYER_WORLD_WALL | LAYER_DOOR_BREAKABLE | LAYER_VEHICLE_BODY
+			)
+			rq.exclude = excl
+			rq.collide_with_bodies = true
+			rq.collide_with_areas = false
+			var hit_res: Dictionary = space_state.intersect_ray(rq)
+			if not hit_res.is_empty():
+				hit_surface = true
+				hit_pos = hit_res["position"] as Vector3
+				hit_normal = (hit_res.get("normal", Vector3.UP) as Vector3).normalized()
+				points.append(hit_pos)
+				break
+		points.append(next_pt)
+		cur_pt = next_pt
+		hit_pos = next_pt
+
+	return {
+		"origin": p0,
+		"velocity": v0,
+		"points": points,
+		"hit_surface": hit_surface,
+		"landing_pos": hit_pos,
+		"landing_normal": hit_normal,
+		"color": arc_color,
+	}
+
+
+func update_throw_arc_preview() -> void:
+	if throw_arc_root == null:
+		return
+	if not should_show_throw_arc_preview():
+		throw_arc_root.visible = false
+		if _throw_arc_landing_ring != null and is_instance_valid(_throw_arc_landing_ring):
+			_throw_arc_landing_ring.visible = false
+		_throw_arc_points_cache.clear()
+		return
+
+	var arc_data: Dictionary = compute_throw_arc_ballistics(36, 0.055)
+	var pts: Array[Vector3] = arc_data["points"] as Array[Vector3]
+	_throw_arc_points_cache = pts
+	if pts.is_empty():
+		throw_arc_root.visible = false
+		return
+
+	throw_arc_root.visible = true
+	if _throw_arc_mat != null:
+		_throw_arc_mat.albedo_color = arc_data["color"] as Color
+
+	var bead_cnt: int = _throw_arc_beads.size()
+	var use_cnt: int = mini(bead_cnt, pts.size())
+	for i: int in range(bead_cnt):
+		var bead: MeshInstance3D = _throw_arc_beads[i]
+		if bead == null or not is_instance_valid(bead):
+			continue
+		if i < use_cnt:
+			var pt_idx: int = i
+			if pts.size() > bead_cnt and use_cnt > 1:
+				pt_idx = clampi(roundi(float(i) * float(pts.size() - 1) / float(use_cnt - 1)), 0, pts.size() - 1)
+			bead.visible = true
+			if bead.is_inside_tree():
+				bead.global_position = pts[pt_idx]
+			else:
+				bead.position = pts[pt_idx]
+			var taper: float = lerpf(1.0, 0.58, float(i) / float(maxi(use_cnt - 1, 1)))
+			bead.scale = Vector3.ONE * taper
+		else:
+			bead.visible = false
+
+	if _throw_arc_landing_ring != null and is_instance_valid(_throw_arc_landing_ring):
+		var did_hit_surf: bool = bool(arc_data.get("hit_surface", false))
+		_throw_arc_landing_ring.visible = did_hit_surf
+		if did_hit_surf:
+			var land_pt: Vector3 = arc_data["landing_pos"] as Vector3
+			var land_nrm: Vector3 = arc_data["landing_normal"] as Vector3
+			var ring_pos: Vector3 = land_pt + land_nrm * 0.02
+			if _throw_arc_landing_ring.is_inside_tree():
+				_throw_arc_landing_ring.global_position = ring_pos
+			else:
+				_throw_arc_landing_ring.position = ring_pos
+			if land_nrm.length_squared() > 0.01 and absf(land_nrm.dot(Vector3.UP)) < 0.995:
+				var ring_x: Vector3 = Vector3.UP.cross(land_nrm).normalized()
+				var ring_z: Vector3 = ring_x.cross(land_nrm).normalized()
+				_throw_arc_landing_ring.transform.basis = Basis(ring_x, land_nrm, ring_z)
+			else:
+				_throw_arc_landing_ring.transform.basis = Basis.IDENTITY
 
 
 func take_damage(raw_dmg: float, attacker: Node = null, attacker_pos: Vector3 = Vector3.INF) -> float:
@@ -2942,9 +3368,13 @@ func _refresh_equipped_viewmodel() -> void:
 			inst.rotation = Vector3.ZERO
 			inst.scale = Vector3.ONE * 0.72
 		elif ModelLoaderHelper.is_duffle_bag_item(eq_id):
-			inst.position = Vector3(0.03, -0.055, -0.03)
+			inst.position = Vector3(0.015, -0.088, -0.045)
 			inst.rotation = Vector3(0.0, deg_to_rad(-16.0), 0.0)
-			inst.scale = Vector3.ONE * 0.48
+			inst.scale = Vector3.ONE * 0.42
+		elif eq_id == "silenced_pistol":
+			inst.position = Vector3(0.0, 0.022, -0.028)
+			inst.rotation = Vector3.ZERO
+			inst.scale = Vector3(0.86, 0.86, 0.86)
 		else:
 			inst.position = Vector3.ZERO
 			inst.rotation = Vector3.ZERO
@@ -3023,6 +3453,7 @@ func _set_state_internal(new_state: int) -> void:
 		_apply_camera_mode_visuals()
 	if old_state != new_state:
 		state_changed.emit(old_state, new_state)
+	update_throw_arc_preview()
 
 
 func _sync_collision_for_state() -> void:
@@ -3049,6 +3480,14 @@ func _get_aim_direction() -> Vector3:
 	return -global_transform.basis.z
 
 
+func _unwrap_forward_interact_owner(n: Node) -> Node:
+	if n != null and n.has_meta("forward_interact_owner"):
+		var owner_ref: Variant = n.get_meta("forward_interact_owner")
+		if owner_ref is Node and is_instance_valid(owner_ref):
+			return owner_ref as Node
+	return n
+
+
 func _get_raw_raycast_collider_node() -> Node:
 	if interaction_ray == null:
 		return null
@@ -3058,12 +3497,44 @@ func _get_raw_raycast_collider_node() -> Node:
 	var col: Object = interaction_ray.get_collider()
 	if not (col is Node):
 		return null
-	var n: Node = col as Node
-	if n.has_meta("forward_interact_owner"):
-		var owner_ref: Variant = n.get_meta("forward_interact_owner")
-		if owner_ref is Node and is_instance_valid(owner_ref):
-			return owner_ref as Node
-	return n
+	var n: Node = _unwrap_forward_interact_owner(col as Node)
+	if not n.is_in_group("physics_clutter"):
+		return n
+
+	# Wave G3 (#263 #2): Loop up to 6 passes piercing ALL non-interactable PhysicsClutterProp3Ds so mugs/boxes never block [E] loot!
+	if not is_inside_tree() or get_world_3d() == null:
+		return null
+	var aim_orig: Vector3 = _get_aim_origin()
+	var aim_dir: Vector3 = _get_aim_direction().normalized()
+	if aim_dir.length_squared() < 0.0001:
+		return null
+	var reach: float = maxf(interaction_ray.target_position.length(), 3.45)
+	var excl: Array[RID] = [get_rid()]
+	if col is CollisionObject3D:
+		excl.append((col as CollisionObject3D).get_rid())
+	var mask: int = interaction_ray.collision_mask | LAYER_WORLD_WALL
+	for _pass_idx: int in range(6):
+		var q := PhysicsRayQueryParameters3D.create(aim_orig, aim_orig + aim_dir * reach, mask)
+		q.collide_with_areas = true
+		q.collide_with_bodies = true
+		q.exclude = excl
+		var hit: Dictionary = get_world_3d().direct_space_state.intersect_ray(q)
+		if hit.is_empty():
+			return null
+		var h_col: Variant = hit.get("collider")
+		if not (h_col is Node):
+			return null
+		var h_node: Node = _unwrap_forward_interact_owner(h_col as Node)
+		if h_node.is_in_group("physics_clutter"):
+			if h_col is CollisionObject3D:
+				excl.append((h_col as CollisionObject3D).get_rid())
+				continue
+			return null
+		# Stop if a solid non-interactable wall blocks line-of-sight behind clutter
+		if h_col is CollisionObject3D and (((h_col as CollisionObject3D).collision_layer & interaction_ray.collision_mask) == 0):
+			return null
+		return h_node
+	return null
 
 
 func _is_open_loot_enclosure(n: Node) -> bool:
@@ -3095,21 +3566,27 @@ func _resolve_open_container_inner_item(container_node: Node) -> WorldItem3D:
 		if container_node is CollisionObject3D:
 			excl.append((container_node as CollisionObject3D).get_rid())
 		var reach: float = maxf(interaction_ray.target_position.length(), 3.45)
-		var q := PhysicsRayQueryParameters3D.create(
-			aim_origin,
-			aim_origin + aim_dir * reach,
-			interaction_ray.collision_mask
-		)
-		q.collide_with_areas = true
-		q.collide_with_bodies = true
-		q.exclude = excl
-		var pass_hit: Dictionary = get_world_3d().direct_space_state.intersect_ray(q)
-		if not pass_hit.is_empty():
+		for _pass_c: int in range(6):
+			var q := PhysicsRayQueryParameters3D.create(
+				aim_origin,
+				aim_origin + aim_dir * reach,
+				interaction_ray.collision_mask | LAYER_WORLD_WALL
+			)
+			q.collide_with_areas = true
+			q.collide_with_bodies = true
+			q.exclude = excl
+			var pass_hit: Dictionary = get_world_3d().direct_space_state.intersect_ray(q)
+			if pass_hit.is_empty():
+				break
 			var inner_col: Variant = pass_hit.get("collider")
+			if inner_col is Node and (inner_col as Node).is_in_group("physics_clutter") and inner_col is CollisionObject3D:
+				excl.append((inner_col as CollisionObject3D).get_rid())
+				continue
 			if inner_col is WorldItem3D:
 				var wi_hit: WorldItem3D = inner_col as WorldItem3D
 				if not wi_hit.is_sold_or_consumed and not wi_hit.is_being_carried and not wi_hit._pickup_locked:
 					return wi_hit
+			break
 
 	# 2. Perpendicular ray distance match (<= 0.48m) against unpicked items in get_spawned_items()
 	if container_node.has_method("find_aimed_contained_item"):
@@ -3265,6 +3742,7 @@ func select_hotbar_slot(slot_index: int) -> void:
 			selected_slot = int(pps.call("get_selected_hotbar_slot", peer_id))
 	ModelLoaderHelper.play_sfx_ui(self, "ui_click", -7.0)
 	_refresh_equipped_viewmodel()
+	update_throw_arc_preview()
 
 
 func _update_voice_speaker_position() -> void:
@@ -3436,6 +3914,54 @@ func _ensure_hierarchy() -> void:
 	else:
 		weapon_system.owner_player = self
 
+	_ensure_throw_arc_preview_nodes()
+
+
+func _ensure_throw_arc_preview_nodes() -> void:
+	if throw_arc_root == null:
+		throw_arc_root = get_node_or_null("ThrowArcRoot") as Node3D
+	if throw_arc_root == null:
+		throw_arc_root = Node3D.new()
+		throw_arc_root.name = "ThrowArcRoot"
+		throw_arc_root.top_level = true
+		throw_arc_root.visible = false
+		add_child(throw_arc_root)
+
+	if _throw_arc_mat == null:
+		_throw_arc_mat = StandardMaterial3D.new()
+		_throw_arc_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		_throw_arc_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		_throw_arc_mat.no_depth_test = false
+		_throw_arc_mat.albedo_color = Color(0.56, 0.90, 1.0, 0.56)
+
+	if _throw_arc_beads.is_empty():
+		var bead_mesh := SphereMesh.new()
+		bead_mesh.radius = 0.026
+		bead_mesh.height = 0.052
+		bead_mesh.radial_segments = 8
+		bead_mesh.rings = 4
+		for idx: int in range(12):
+			var bead := MeshInstance3D.new()
+			bead.name = "ThrowArcBead_%d" % idx
+			bead.mesh = bead_mesh
+			bead.material_override = _throw_arc_mat
+			bead.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			throw_arc_root.add_child(bead)
+			_throw_arc_beads.append(bead)
+
+	if _throw_arc_landing_ring == null:
+		_throw_arc_landing_ring = MeshInstance3D.new()
+		_throw_arc_landing_ring.name = "ThrowArcLandingRing"
+		var ring_mesh := CylinderMesh.new()
+		ring_mesh.top_radius = 0.16
+		ring_mesh.bottom_radius = 0.16
+		ring_mesh.height = 0.012
+		ring_mesh.radial_segments = 16
+		_throw_arc_landing_ring.mesh = ring_mesh
+		_throw_arc_landing_ring.material_override = _throw_arc_mat
+		_throw_arc_landing_ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		throw_arc_root.add_child(_throw_arc_landing_ring)
+
 
 func _setup_character_models() -> void:
 	if visual_root_3p != null and visual_root_3p.get_child_count() == 0:
@@ -3458,16 +3984,55 @@ func _setup_character_models() -> void:
 		else:
 			var fallback_hands := Node3D.new()
 			fallback_hands.name = "HandsModel"
+			var glove_mat: StandardMaterial3D = ModelLoaderHelper.make_flat_material(Color(0.18, 0.20, 0.23), 0.12, 0.82)
+			var sleeve_mat: StandardMaterial3D = ModelLoaderHelper.make_flat_material(Color(0.11, 0.13, 0.16), 0.06, 0.88)
+			var watch_mat: StandardMaterial3D = ModelLoaderHelper.make_flat_material(Color(0.16, 0.82, 0.68), 0.45, 0.32)
 			for side_idx: int in [-1, 1]:
 				var h := MeshInstance3D.new()
 				h.name = "LeftHand" if side_idx < 0 else "RightHand"
 				var bm := BoxMesh.new()
-				bm.size = Vector3(0.10, 0.07, 0.20)
+				bm.size = Vector3(0.095, 0.068, 0.18)
 				h.mesh = bm
 				h.position = Vector3(float(side_idx) * 0.16, -0.04, 0.0)
-				h.material_override = ModelLoaderHelper.make_flat_material(Color(0.20, 0.22, 0.25), 0.05, 0.9)
+				h.material_override = glove_mat
+				var forearm := MeshInstance3D.new()
+				forearm.name = "ForearmSleeve"
+				var fm := BoxMesh.new()
+				fm.size = Vector3(0.088, 0.082, 0.26)
+				forearm.mesh = fm
+				forearm.position = Vector3(float(side_idx) * 0.02, -0.015, 0.20)
+				forearm.material_override = sleeve_mat
+				h.add_child(forearm)
+				if side_idx < 0:
+					var watch := MeshInstance3D.new()
+					watch.name = "HeistWristWatch"
+					var wm := BoxMesh.new()
+					wm.size = Vector3(0.096, 0.022, 0.036)
+					watch.mesh = wm
+					watch.position = Vector3(0.0, 0.036, 0.085)
+					watch.material_override = watch_mat
+					h.add_child(watch)
 				fallback_hands.add_child(h)
 			fp_hands_root.add_child(fallback_hands)
+
+	# Ensure articulated forearm sleeves extend cleanly behind both gloved hands so steep recoil/sway never clips wrists
+	if fp_hands_root != null:
+		var cuff_mat: StandardMaterial3D = ModelLoaderHelper.make_flat_material(Color(0.11, 0.13, 0.16), 0.06, 0.88)
+		for hand_nm: String in ["LeftHand", "RightHand"]:
+			var hand_n: Node3D = fp_hands_root.find_child(hand_nm, true, false) as Node3D
+			if hand_n != null and hand_n.get_node_or_null("TacticalForearmCuff") == null and hand_n.find_child("Forearm*", true, false) == null:
+				var cuff := MeshInstance3D.new()
+				cuff.name = "TacticalForearmCuff"
+				var cm := CylinderMesh.new()
+				cm.top_radius = 0.044
+				cm.bottom_radius = 0.052
+				cm.height = 0.24
+				cm.radial_segments = 10
+				cuff.mesh = cm
+				cuff.rotation.x = deg_to_rad(86.0)
+				cuff.position = Vector3(0.0, -0.015, 0.19)
+				cuff.material_override = cuff_mat
+				hand_n.add_child(cuff)
 
 	# Attach EquippedModelAnchor directly to RightHand so grip pocket (0,0,0) aligns 1:1 with weapon handle!
 	if fp_hands_root != null and equipped_model_anchor != null:

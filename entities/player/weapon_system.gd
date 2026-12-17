@@ -468,7 +468,8 @@ func fire_penetrating_ray_with_weapon(
 	var remaining: float = max_dist
 	var steps: int = 0
 	var max_steps: int = clampi(max_penetrations + 16, 4, 128)
-	var ray_mask: int = LAYER_WORLD_WALL | LAYER_DOOR_BREAKABLE | LAYER_NPC_HITBOX | LAYER_CARRYABLE_HEAVY
+	var ray_mask: int = LAYER_WORLD_WALL | LAYER_DOOR_BREAKABLE | LAYER_NPC_HITBOX | LAYER_CARRYABLE_HEAVY | LAYER_LOOT_LIGHT
+	var hit_brains: Array[Node] = []
 
 	while remaining > 0.08 and steps < max_steps:
 		steps += 1
@@ -499,6 +500,8 @@ func fire_penetrating_ray_with_weapon(
 				var hit_info: Dictionary = build_weapon_hit_info(weapon_id, is_head, hit_pos, norm_dir, shot_id)
 				var hit_ret_var: Variant = collider.call("take_weapon_hit", hit_info)
 				if npc_brain != null:
+					if not hit_brains.has(npc_brain):
+						hit_brains.append(npc_brain)
 					_process_npc_hitbox_hit_feedback(
 						collider as Node,
 						npc_brain,
@@ -510,13 +513,62 @@ func fire_penetrating_ray_with_weapon(
 						hit_ret_var
 					)
 				else:
-					spawn_impact_spark_burst(hit_pos, hit_normal, false, false, false, true)
+					var surf_kind: String = _infer_collider_surface_kind(collider)
+					spawn_impact_spark_burst(hit_pos, hit_normal, false, false, false, true, surf_kind)
 				hits.append(res)
 			else:
-				spawn_impact_spark_burst(hit_pos, hit_normal, false, false, false, true)
+				var wall_surf: String = _infer_collider_surface_kind(collider)
+				if collider is WorldItem3D:
+					_try_apply_weapon_impulse_to_world_item(collider as WorldItem3D, weapon_id, hit_pos, norm_dir)
+					hits.append(res)
+				spawn_impact_spark_burst(hit_pos, hit_normal, false, false, false, true, wall_surf)
+				ModelLoaderHelper.play_sfx_3d(self, "bullet_spark", hit_pos, -4.0, 0.08, false)
 
 		cursor = hit_pos + norm_dir * 0.03
 		remaining = max_dist - origin.distance_to(cursor)
+
+	# .50 BMG anti-materiel shockwave envelope catches prone/horizontal sleeping targets within 15cm of bore axis
+	if weapon_id == "barrett_50cal":
+		for off_y: float in [-0.16, 0.12]:
+			var sw_orig: Vector3 = origin + Vector3(0.0, off_y, 0.0)
+			var sw_cursor: Vector3 = sw_orig
+			var sw_rem: float = max_dist
+			var sw_excl: Array[RID] = excluded.duplicate()
+			var sw_steps: int = 0
+			while sw_rem > 0.08 and sw_steps < 24:
+				sw_steps += 1
+				var sw_q := PhysicsRayQueryParameters3D.create(sw_cursor, sw_cursor + norm_dir * sw_rem, LAYER_NPC_HITBOX)
+				sw_q.collide_with_areas = true
+				sw_q.collide_with_bodies = false
+				sw_q.exclude = sw_excl
+				var sw_res: Dictionary = world.direct_space_state.intersect_ray(sw_q)
+				if sw_res.is_empty():
+					break
+				sw_excl.append(sw_res["rid"] as RID)
+				var sw_pos: Vector3 = sw_res["position"] as Vector3
+				var sw_nrm: Vector3 = sw_res.get("normal", -norm_dir) as Vector3
+				var sw_col: Object = sw_res.get("collider")
+				if sw_col != null and sw_col != owner_player and sw_col.has_method("take_weapon_hit"):
+					var sw_brain: Node = _extract_hitbox_npc_brain(sw_col)
+					if sw_brain != null and not hit_brains.has(sw_brain):
+						hit_brains.append(sw_brain)
+						var sw_head: bool = bool(sw_col.get("is_head")) if ("is_head" in sw_col) else false
+						var sw_was_incap: bool = _is_npc_brain_incapacitated(sw_brain)
+						var sw_info: Dictionary = build_weapon_hit_info(weapon_id, sw_head, sw_pos, norm_dir, shot_id)
+						var sw_ret: Variant = sw_col.call("take_weapon_hit", sw_info)
+						_process_npc_hitbox_hit_feedback(
+							sw_col as Node,
+							sw_brain,
+							weapon_id,
+							sw_head,
+							sw_was_incap,
+							sw_pos,
+							sw_nrm,
+							sw_ret
+						)
+						hits.append(sw_res)
+				sw_cursor = sw_pos + norm_dir * 0.03
+				sw_rem = max_dist - sw_orig.distance_to(sw_cursor)
 
 	return hits
 
@@ -543,7 +595,7 @@ func _fire_standard_weapon_ray(
 	if owner_player is CollisionObject3D:
 		excluded.append((owner_player as CollisionObject3D).get_rid())
 
-	var ray_mask: int = LAYER_WORLD_WALL | LAYER_DOOR_BREAKABLE | LAYER_NPC_HITBOX | LAYER_CARRYABLE_HEAVY
+	var ray_mask: int = LAYER_WORLD_WALL | LAYER_DOOR_BREAKABLE | LAYER_NPC_HITBOX | LAYER_CARRYABLE_HEAVY | LAYER_LOOT_LIGHT
 	var query := PhysicsRayQueryParameters3D.create(origin, origin + norm_dir * max_dist, ray_mask)
 	query.collide_with_areas = true
 	query.collide_with_bodies = true
@@ -555,6 +607,18 @@ func _fire_standard_weapon_ray(
 
 	var collider: Object = res.get("collider")
 	var hit_pos: Vector3 = res["position"]
+
+	# Pass through frozen container/shelf WorldItem3Ds so shooting past open drawers/safes never blocks combat rays
+	var guard_iters: int = 0
+	while collider is WorldItem3D and ((collider as WorldItem3D).freeze or (collider as WorldItem3D).is_being_carried) and guard_iters < 6:
+		guard_iters += 1
+		excluded.append((collider as WorldItem3D).get_rid())
+		query.exclude = excluded
+		res = world.direct_space_state.intersect_ray(query)
+		if res.is_empty():
+			return hits
+		collider = res.get("collider")
+		hit_pos = res["position"]
 
 	if collider is CharacterBody3D and not ("is_head" in collider):
 		var char_body: CharacterBody3D = collider as CharacterBody3D
@@ -607,11 +671,25 @@ func _fire_standard_weapon_ray(
 				hit_ret_var
 			)
 		else:
-			spawn_impact_spark_burst(hit_pos, hit_normal, false, false, false, true)
+			var prop_surf: String = _infer_collider_surface_kind(collider)
+			spawn_impact_spark_burst(hit_pos, hit_normal, false, false, false, true, prop_surf)
 		hits.append(res)
-	elif collider != null and collider != owner_player and bool(get_weapon_stats(weapon_id).get("is_ranged", false)):
+	elif collider is WorldItem3D and collider != owner_player:
+		var wi_hit: WorldItem3D = collider as WorldItem3D
+		var wi_normal: Vector3 = res.get("normal", -norm_dir) as Vector3
+		if _try_apply_weapon_impulse_to_world_item(wi_hit, weapon_id, hit_pos, norm_dir):
+			hits.append(res)
+		spawn_impact_spark_burst(hit_pos, wi_normal, false, false, false, true, _infer_collider_surface_kind(wi_hit))
+	elif collider != null and collider != owner_player:
 		var wall_normal: Vector3 = res.get("normal", -norm_dir) as Vector3
-		spawn_impact_spark_burst(hit_pos, wall_normal, false, false, false, true)
+		var wall_surf2: String = _infer_collider_surface_kind(collider)
+		var is_ranged_w: bool = bool(get_weapon_stats(weapon_id).get("is_ranged", false))
+		if is_ranged_w or weapon_id != "fists":
+			spawn_impact_spark_burst(hit_pos, wall_normal, false, false, false, true, wall_surf2)
+			if is_ranged_w:
+				ModelLoaderHelper.play_sfx_3d(self, "bullet_spark", hit_pos, -3.5, 0.08, false)
+			elif weapon_id in ["crowbar", "hammer", "axe", "katana", "pan", "knife"]:
+				ModelLoaderHelper.play_sfx_3d(self, "ricochet_spark", hit_pos, -5.0, 0.08, false)
 
 	return hits
 
@@ -668,65 +746,81 @@ func _spawn_attack_fx_and_sfx(
 			ModelLoaderHelper.play_sfx_3d(self, "hit_blade" if is_sharp else "hit_ko_thud", end_pos, 0.0, 0.07, false)
 
 
+func _try_apply_weapon_impulse_to_world_item(
+	wi: WorldItem3D,
+	weapon_id: String,
+	hit_pos: Vector3,
+	norm_dir: Vector3
+) -> bool:
+	if wi == null or not is_instance_valid(wi) or wi.freeze or wi.is_being_carried or wi.is_sold_or_consumed:
+		return false
+	wi.sleeping = false
+	var stats: Dictionary = get_weapon_stats(weapon_id)
+	var is_ranged: bool = bool(stats.get("is_ranged", false))
+	var launch_spd: float = 4.2
+	if weapon_id == "barrett_50cal":
+		launch_spd = 7.6
+	elif weapon_id in ["hammer", "axe", "bat"]:
+		launch_spd = 5.8
+	elif weapon_id in ["ak47", "crowbar", "katana", "pan"]:
+		launch_spd = 4.8
+	if wi.is_heavy_two_handed:
+		launch_spd *= 0.28
+	var push_dir: Vector3 = (norm_dir + Vector3(0.0, 0.24, 0.0)).normalized()
+	var imp: Vector3 = push_dir * clampf(wi.mass * launch_spd, 0.6, 36.0)
+	var rel: Vector3 = (hit_pos - wi.global_position).limit_length(0.35)
+	wi.apply_impulse(imp, rel)
+	var spin_ax: Vector3 = push_dir.cross(Vector3.UP)
+	if spin_ax.length_squared() < 0.001:
+		spin_ax = Vector3.RIGHT
+	wi.apply_torque_impulse(spin_ax.normalized() * clampf(wi.mass * 0.08 * launch_spd, 0.02, 1.2))
+	if is_ranged and wi.is_fragile and wi.has_method("apply_impact_dent"):
+		wi.apply_impact_dent(6.8)
+	ModelLoaderHelper.play_sfx_3d(self, "clutter_rattle", hit_pos, -2.5, 0.08, false)
+	return true
+
+
+func _infer_collider_surface_kind(collider: Object) -> String:
+	if collider == null:
+		return "concrete"
+	if collider is BreakableDoor3D:
+		return "wood"
+	if collider is CuttableGlass3D:
+		return "glass"
+	if collider is Node and (collider as Node).is_in_group("physics_clutter"):
+		var pk: String = str(collider.get("prop_kind")) if ("prop_kind" in collider) else ""
+		if pk == "glass_bottle":
+			return "glass"
+		if pk == "cardboard_box":
+			return "wood"
+		if pk == "trash_bin":
+			return "metal"
+		return "concrete"
+	if collider is WorldItem3D:
+		var mc: String = (collider as WorldItem3D).material_physics_class
+		if mc == "wood":
+			return "wood"
+		if mc == "glass_electronics":
+			return "glass"
+		return "metal"
+	if collider is Node:
+		var nm: String = (collider as Node).name.to_lower()
+		if nm.contains("wood") or nm.contains("door") or nm.contains("desk") or nm.contains("cabinet"):
+			return "wood"
+		if nm.contains("car") or nm.contains("van") or nm.contains("truck") or nm.contains("safe") or nm.contains("metal") or nm.contains("cam"):
+			return "metal"
+	return "concrete"
+
+
 func _spawn_transient_muzzle_and_tracer(weapon_id: String, start_pos: Vector3, end_pos: Vector3) -> void:
-	if DisplayServer.get_name() == "headless" or not is_inside_tree() or get_tree() == null:
+	if not is_inside_tree():
 		return
-	var scene_parent: Node = get_tree().current_scene if get_tree().current_scene != null else get_tree().root
-	if scene_parent == null:
-		return
-
-	var fx_root := Node3D.new()
+	var fx_root := _MuzzleAndTracerFX3D.new()
 	fx_root.name = "ShotFX"
-	scene_parent.add_child(fx_root)
+	fx_root.top_level = true
+	add_child(fx_root)
 	fx_root.global_position = start_pos
-
-	# 1. Muzzle Flash OmniLight3D + small burst mesh
-	var flash_light := OmniLight3D.new()
-	flash_light.light_color = Color(1.0, 0.76, 0.30)
-	flash_light.light_energy = 0.6 if weapon_id == "silenced_pistol" else (3.6 if weapon_id == "barrett_50cal" else 2.2)
-	flash_light.omni_range = 2.2 if weapon_id == "silenced_pistol" else (6.5 if weapon_id == "barrett_50cal" else 4.2)
-	fx_root.add_child(flash_light)
-
-	if weapon_id != "silenced_pistol":
-		var flash_mesh := MeshInstance3D.new()
-		var fm := SphereMesh.new()
-		var rad: float = 0.13 if weapon_id == "barrett_50cal" else 0.075
-		fm.radius = rad
-		fm.height = rad * 2.0
-		fm.radial_segments = 6
-		fm.rings = 3
-		flash_mesh.mesh = fm
-		var fmat := StandardMaterial3D.new()
-		fmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-		fmat.albedo_color = Color(1.0, 0.85, 0.35, 0.92)
-		fmat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-		flash_mesh.material_override = fmat
-		fx_root.add_child(flash_mesh)
-
-	# 2. Crisp Bullet Tracer Beam
-	var dist: float = start_pos.distance_to(end_pos)
-	if dist > 0.35:
-		var tracer := MeshInstance3D.new()
-		var bm := BoxMesh.new()
-		var thick: float = 0.038 if weapon_id == "barrett_50cal" else 0.016
-		bm.size = Vector3(thick, thick, minf(dist, 55.0))
-		tracer.mesh = bm
-		var tmat := StandardMaterial3D.new()
-		tmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-		tmat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-		tmat.albedo_color = Color(1.0, 0.55, 0.16, 0.88) if weapon_id == "barrett_50cal" else Color(1.0, 0.90, 0.45, 0.72)
-		tracer.material_override = tmat
-		fx_root.add_child(tracer)
-		var mid_pt: Vector3 = start_pos + (end_pos - start_pos).normalized() * (minf(dist, 55.0) * 0.5)
-		tracer.global_position = mid_pt
-		tracer.look_at(end_pos, Vector3.UP)
-
-	var weak_fx: WeakRef = weakref(fx_root)
-	get_tree().create_timer(0.075).timeout.connect(func() -> void:
-		var obj: Object = weak_fx.get_ref()
-		if obj is Node and is_instance_valid(obj):
-			(obj as Node).queue_free()
-	)
+	fx_root.setup_shot(weapon_id, start_pos, end_pos)
 
 
 ## Wave 3: Crisp Combat Hitmarkers, Confirmation SFX, & 3D Impact Spark / Dust Bursts
@@ -846,7 +940,8 @@ func spawn_impact_spark_burst(
 	is_headshot: bool = false,
 	is_kill_or_ko: bool = false,
 	was_blocked: bool = false,
-	dust_only: bool = false
+	dust_only: bool = false,
+	surface_kind: String = "default"
 ) -> Node3D:
 	if not is_inside_tree():
 		return null
@@ -855,7 +950,7 @@ func spawn_impact_spark_burst(
 	var burst := _ImpactSparkBurst3D.new()
 	burst.name = "ImpactSparkFX_%d" % impact_spark_spawn_count
 	burst.top_level = true
-	burst.setup_burst(hit_normal, is_headshot, is_kill_or_ko, was_blocked, dust_only)
+	burst.setup_burst(hit_normal, is_headshot, is_kill_or_ko, was_blocked, dust_only, surface_kind)
 	add_child(burst)
 	burst.global_position = hit_pos + (hit_normal.normalized() if hit_normal.length_squared() > 0.0004 else Vector3.UP) * 0.025
 	return burst
@@ -1356,8 +1451,67 @@ func _apply_overlay_to_meshes(node: Node, mat: Material) -> void:
 		_apply_overlay_to_meshes(child, mat)
 
 
+class _MuzzleAndTracerFX3D extends Node3D:
+	const LIFETIME_SEC: float = 0.075
+	var _elapsed: float = 0.0
+	var _flash_light: OmniLight3D = null
+	var _base_energy: float = 2.0
+
+	func setup_shot(weapon_id: String, start_pos: Vector3, end_pos: Vector3) -> void:
+		_base_energy = 0.65 if weapon_id == "silenced_pistol" else (3.8 if weapon_id == "barrett_50cal" else 2.4)
+		if DisplayServer.get_name() != "headless":
+			_flash_light = OmniLight3D.new()
+			_flash_light.shadow_enabled = false
+			_flash_light.light_color = Color(1.0, 0.76, 0.30)
+			_flash_light.light_energy = _base_energy
+			_flash_light.omni_range = 2.2 if weapon_id == "silenced_pistol" else (6.8 if weapon_id == "barrett_50cal" else 4.4)
+			add_child(_flash_light)
+
+		if weapon_id != "silenced_pistol":
+			var flash_mesh := MeshInstance3D.new()
+			var fm := SphereMesh.new()
+			var rad: float = 0.13 if weapon_id == "barrett_50cal" else 0.075
+			fm.radius = rad
+			fm.height = rad * 2.0
+			fm.radial_segments = 6
+			fm.rings = 3
+			flash_mesh.mesh = fm
+			var fmat := StandardMaterial3D.new()
+			fmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+			fmat.albedo_color = Color(1.0, 0.85, 0.35, 0.92)
+			fmat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+			flash_mesh.material_override = fmat
+			add_child(flash_mesh)
+
+		var dist: float = start_pos.distance_to(end_pos)
+		if dist > 0.35:
+			var tracer := MeshInstance3D.new()
+			var bm := BoxMesh.new()
+			var thick: float = 0.038 if weapon_id == "barrett_50cal" else 0.016
+			bm.size = Vector3(thick, thick, minf(dist, 55.0))
+			tracer.mesh = bm
+			var tmat := StandardMaterial3D.new()
+			tmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+			tmat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+			tmat.albedo_color = Color(1.0, 0.55, 0.16, 0.88) if weapon_id == "barrett_50cal" else Color(1.0, 0.90, 0.45, 0.72)
+			tracer.material_override = tmat
+			add_child(tracer)
+			var mid_pt: Vector3 = start_pos + (end_pos - start_pos).normalized() * (minf(dist, 55.0) * 0.5)
+			tracer.global_position = mid_pt
+			if absf((end_pos - start_pos).normalized().dot(Vector3.UP)) < 0.99:
+				tracer.look_at(end_pos, Vector3.UP)
+
+	func _process(delta: float) -> void:
+		_elapsed += delta
+		if _flash_light != null and is_instance_valid(_flash_light):
+			var fade: float = clampf(1.0 - (_elapsed / LIFETIME_SEC), 0.0, 1.0)
+			_flash_light.light_energy = _base_energy * fade
+		if _elapsed >= LIFETIME_SEC:
+			queue_free()
+
+
 class _ImpactSparkBurst3D extends Node3D:
-	var lifetime: float = 0.18
+	var lifetime: float = 0.22
 	var _elapsed: float = 0.0
 	var _particles: Array[Dictionary] = []
 	var _flash_light: OmniLight3D = null
@@ -1370,7 +1524,8 @@ class _ImpactSparkBurst3D extends Node3D:
 		is_headshot: bool,
 		is_kill_or_ko: bool,
 		was_blocked: bool,
-		dust_only: bool
+		dust_only: bool,
+		surface_kind: String = "default"
 	) -> void:
 		var nrm: Vector3 = hit_normal.normalized() if hit_normal.length_squared() > 0.0004 else Vector3.UP
 		var ref_up: Vector3 = Vector3.UP if absf(nrm.dot(Vector3.UP)) < 0.92 else Vector3.RIGHT
@@ -1387,8 +1542,18 @@ class _ImpactSparkBurst3D extends Node3D:
 			dust_color = Color(1.0, 0.76, 0.30, 0.82)
 		elif is_kill_or_ko:
 			spark_color = Color(1.0, 0.88, 0.32, 0.98)
+		elif surface_kind == "wood":
+			spark_color = Color(0.72, 0.48, 0.24, 0.94)
+			dust_color = Color(0.64, 0.48, 0.32, 0.72)
+		elif surface_kind == "metal":
+			spark_color = Color(1.0, 0.88, 0.44, 0.98)
+			dust_color = Color(0.72, 0.74, 0.78, 0.58)
+		elif surface_kind == "glass":
+			spark_color = Color(0.62, 0.92, 1.0, 0.95)
+			dust_color = Color(0.78, 0.94, 1.0, 0.65)
 		elif dust_only:
-			spark_color = Color(0.95, 0.82, 0.52, 0.82)
+			spark_color = Color(0.95, 0.80, 0.48, 0.88)
+			dust_color = Color(0.74, 0.71, 0.66, 0.72)
 
 		var spark_mat := StandardMaterial3D.new()
 		spark_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED

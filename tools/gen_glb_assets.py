@@ -496,6 +496,62 @@ MATERIAL_PALETTE: Dict[str, Dict[str, object]] = {
         "emissive": [0.12, 0.42, 1.00],
         "emissiveStrength": 2.5,
     },
+    # Wave G2 Matte Galvanized Steel & Interactive World Physics Clutter Palette
+    "galvanized_matte": {
+        "baseColor": [0.46, 0.49, 0.53, 1.0],
+        "metallic": 0.48,
+        "roughness": 0.58,
+    },
+    "galvanized_rib": {
+        "baseColor": [0.34, 0.37, 0.41, 1.0],
+        "metallic": 0.52,
+        "roughness": 0.58,
+    },
+    "safety_orange": {
+        "baseColor": [0.96, 0.36, 0.05, 1.0],
+        "metallic": 0.0,
+        "roughness": 0.56,
+    },
+    "retroreflective_white": {
+        "baseColor": [0.95, 0.96, 0.98, 1.0],
+        "metallic": 0.08,
+        "roughness": 0.32,
+    },
+    "cardboard_kraft": {
+        "baseColor": [0.67, 0.49, 0.30, 1.0],
+        "metallic": 0.0,
+        "roughness": 0.88,
+    },
+    "cardboard_dark": {
+        "baseColor": [0.52, 0.37, 0.21, 1.0],
+        "metallic": 0.0,
+        "roughness": 0.90,
+    },
+    "packing_tape": {
+        "baseColor": [0.80, 0.66, 0.42, 1.0],
+        "metallic": 0.04,
+        "roughness": 0.36,
+    },
+    "bottle_emerald": {
+        "baseColor": [0.07, 0.26, 0.14, 1.0],
+        "metallic": 0.14,
+        "roughness": 0.14,
+    },
+    "cork_tan": {
+        "baseColor": [0.72, 0.55, 0.34, 1.0],
+        "metallic": 0.0,
+        "roughness": 0.86,
+    },
+    "ceramic_glaze": {
+        "baseColor": [0.92, 0.90, 0.85, 1.0],
+        "metallic": 0.04,
+        "roughness": 0.24,
+    },
+    "coffee_dark": {
+        "baseColor": [0.16, 0.09, 0.05, 1.0],
+        "metallic": 0.06,
+        "roughness": 0.16,
+    },
 }
 
 
@@ -1271,26 +1327,31 @@ def _build_chunky_leg(
             scale_xz=(1.05, 0.85),
         )
 
-    # Sculpted rounded chunky boot (ankle collar + rounded toe dome + lugged sole at y=-0.72)
-    mb.add_cylinder(0.068, 0.064, 0.09, boot_mat, segments=8, base_center=(0.0, -0.62, 0.0))
+    # Sculpted tactical/casual boot (laced ankle collar + tongue + heel counter + toe bumper + lugged sole at y=-0.72)
+    mb.add_cylinder(0.068, 0.064, 0.09, boot_mat, segments=10, base_center=(0.0, -0.62, 0.0))
+    mb.add_torus(0.065, 0.011, "rubber_black", center=(0.0, -0.535, 0.0), major_segs=10, minor_segs=5)
+    for ly in (-0.56, -0.585, -0.61):
+        mb.add_box((0.056, 0.008, 0.014), "steel_bright", center=(0.0, ly, -0.064))
     mb.add_pill_capsule(
         radius=0.072,
         cyl_height=0.09,
         mat=boot_mat,
-        segments=10,
+        segments=12,
         cap_rings=3,
         base_center=(0.0, 0.0, 0.0),
         scale_xz=(1.04, 0.72),
         xform=mat4_trs(pos=(0.0, -0.655, +0.055), rot_deg=(-90.0, 0.0, 0.0)),
     )
+    # Reinforced toe cap & heel guard + lugged tread sole resting flush at y=-0.72
+    mb.add_cylinder(0.076, 0.070, 0.032, "cast_iron", segments=10, base_center=(0.0, -0.695, -0.095), scale_xz=(0.94, 0.78))
     mb.add_cylinder(
-        0.082,
+        0.083,
         0.080,
         0.042,
         "rubber_black",
-        segments=10,
+        segments=12,
         base_center=(0.0, -0.72, -0.042),
-        scale_xz=(0.98, 1.62),
+        scale_xz=(0.98, 1.64),
     )
     return mb
 
@@ -1343,13 +1404,23 @@ def gen_burglar_player(out_path: Path) -> int:
     # 1. Sculpted 10-sided Torso (center at Y=0.96, spans Y=0.72..1.30)
     torso_mb = MeshBuilder("TorsoMesh")
     _add_sculpted_torso(torso_mb, "cloth_dark", width_scale=1.0, depth_scale=1.0)
-    # Rolled hoodie collar + front kangaroo pouch + sculpted utility belt & pouches
-    torso_mb.add_torus(0.125, 0.026, "cloth_pants", center=(0.0, 0.31, 0.01), major_segs=10, minor_segs=6)
-    torso_mb.add_cylinder(0.115, 0.095, 0.14, "cloth_pants", segments=8, base_center=(0.0, -0.15, -0.055), scale_xz=(1.15, 0.68))
-    torso_mb.add_cylinder(0.174, 0.174, 0.062, "rubber_black", segments=10, base_center=(0.0, -0.22, 0.0), scale_xz=(1.02, 0.68))
-    torso_mb.add_box((0.075, 0.068, 0.028), "gold_shiny", center=(0.0, -0.19, -0.122))
+    # Rolled hoodie collar + draped hood + front zipper seam + kangaroo pouch + tactical belt, radio & carabiner
+    torso_mb.add_torus(0.128, 0.028, "cloth_pants", center=(0.0, 0.31, 0.01), major_segs=12, minor_segs=6)
+    torso_mb.add_tapered_box((0.21, 0.08), (0.15, 0.06), 0.14, "cloth_pants", base_center=(0.0, 0.17, +0.115))
+    torso_mb.add_box((0.016, 0.34, 0.012), "gunmetal", center=(0.0, 0.12, -0.128))  # Front hoodie zipper track
     for sx in (-1, +1):
-        torso_mb.add_box((0.055, 0.085, 0.048), "kevlar_olive", center=(0.155 * sx, -0.19, -0.065))
+        torso_mb.add_cylinder(0.006, 0.006, 0.11, "paper_white", segments=6, base_center=(0.042 * sx, 0.19, -0.130))
+        torso_mb.add_tapered_box((0.065, 0.22), (0.055, 0.20), 0.018, "cloth_pants", base_center=(0.145 * sx, 0.285, 0.0))
+    torso_mb.add_cylinder(0.118, 0.098, 0.14, "cloth_pants", segments=10, base_center=(0.0, -0.15, -0.055), scale_xz=(1.16, 0.68))
+    torso_mb.add_cylinder(0.176, 0.176, 0.064, "rubber_black", segments=12, base_center=(0.0, -0.22, 0.0), scale_xz=(1.03, 0.69))
+    torso_mb.add_box((0.078, 0.068, 0.030), "gold_shiny", center=(0.0, -0.19, -0.124))
+    # Belt-clipped walkie radio (-X), lockpick roll (+X), and rear climbing carabiner (+Z)
+    torso_mb.add_box((0.048, 0.092, 0.036), "gunmetal", center=(-0.168, -0.18, -0.045))
+    torso_mb.add_cylinder(0.004, 0.003, 0.075, "rubber_black", segments=6, base_center=(-0.175, -0.135, -0.045))
+    for sx in (-1, +1):
+        torso_mb.add_box((0.058, 0.088, 0.050), "kevlar_olive", center=(0.155 * sx, -0.19, -0.068))
+    torso_mb.add_torus(0.026, 0.006, "steel_bright", center=(+0.09, -0.19, +0.122), major_segs=8, minor_segs=5,
+                       xform=mat4_trs(pos=(+0.09, -0.19, +0.122), rot_deg=(90.0, 0.0, 0.0)))
     torso_idx = scene.add_node("Torso", mesh=torso_mb, translation=(0.0, 0.96, 0.0))
 
     # Child Armor_Lv1: Sculpted Wrap-Around Kevlar Vest (15% DR)
@@ -1424,24 +1495,34 @@ def gen_fp_hands(out_path: Path) -> int:
         cuff_xf = mat4_trs(pos=(0.018 * side, -0.042, 0.155), rot_deg=(70.0, -10.0 * side, 0.0))
         mb.add_cylinder(
             r_bot=0.044,
-            r_top=0.056,
-            height=0.21,
+            r_top=0.058,
+            height=0.22,
             mat="cloth_dark",
-            segments=8,
+            segments=10,
             base_center=(0.0, -0.105, 0.0),
-            scale_xz=(1.04, 0.92),
+            scale_xz=(1.05, 0.92),
             xform=cuff_xf,
         )
+        # Ribbed tactical wrist cuff + armored carbon knuckle guard & wrist strap (watch on left wrist!)
         mb.add_cylinder(
-            r_bot=0.046,
-            r_top=0.046,
-            height=0.032,
+            r_bot=0.047,
+            r_top=0.047,
+            height=0.034,
             mat="cloth_pants",
-            segments=8,
-            base_center=(0.0, -0.112, 0.0),
-            scale_xz=(1.06, 0.94),
+            segments=10,
+            base_center=(0.0, -0.114, 0.0),
+            scale_xz=(1.07, 0.95),
             xform=cuff_xf,
         )
+        if side < 0:
+            # Left-wrist tactical digital heist chronometer
+            mb.add_cylinder(0.050, 0.050, 0.018, "rubber_black", segments=10, base_center=(0.0, -0.095, 0.0), scale_xz=(1.08, 0.96), xform=cuff_xf)
+            mb.add_box((0.036, 0.014, 0.028), "gunmetal", center=(0.0, 0.022, 0.042))
+            mb.add_box((0.026, 0.006, 0.018), "phosphor_cyan_soft", center=(0.0, 0.028, 0.042))
+        else:
+            mb.add_box((0.052, 0.012, 0.022), "gunmetal", center=(0.0, 0.018, 0.038))
+        # Molded knuckle armor bar across back of fingerless glove
+        mb.add_box((0.068, 0.010, 0.020), "gunmetal", center=(-0.004 * side, 0.020, -0.036))
         _add_five_finger_hand(
             mb,
             skin_mat="skin_pill",
@@ -1477,11 +1558,11 @@ def _gen_npc_variant(out_path: Path, variant: str) -> int:
         )
         for by in (-0.06, 0.06, 0.18):
             torso_mb.add_uv_sphere(0.016, "wood_warm", center=(0.0, by, -0.128), segments=6, rings_count=4)
-        # Striped curved nightcap + fluffy pom-pom
-        head_mb.add_cylinder(0.158, 0.125, 0.08, "cloth_civ_cream", segments=10, base_center=(0.0, 0.31, 0.01))
-        head_mb.add_cylinder(0.125, 0.075, 0.09, "cloth_civ_teal", segments=10, base_center=(0.0, 0.39, 0.02))
-        head_mb.add_cylinder(0.075, 0.025, 0.09, "cloth_civ_cream", segments=8, base_center=(0.0, 0.48, 0.04))
-        head_mb.add_uv_sphere(0.040, "paper_white", center=(0.0, 0.58, 0.05), segments=8, rings_count=5)
+        # Striped curved nightcap + fluffy pom-pom (12-seg base strictly proud of 0.150 skin_pill dome!)
+        head_mb.add_cylinder(0.164, 0.146, 0.09, "cloth_civ_cream", segments=12, base_center=(0.0, 0.305, 0.008))
+        head_mb.add_cylinder(0.146, 0.092, 0.09, "cloth_civ_teal", segments=12, base_center=(0.0, 0.395, 0.018))
+        head_mb.add_cylinder(0.092, 0.028, 0.09, "cloth_civ_cream", segments=10, base_center=(0.0, 0.485, 0.038))
+        head_mb.add_uv_sphere(0.040, "paper_white", center=(0.0, 0.585, 0.048), segments=8, rings_count=5)
         for sx in (-1, +1):
             head_mb.add_uv_sphere(0.038, "eye_white", center=(0.060 * sx, 0.21, -0.145), segments=8, rings_count=5)
             head_mb.add_uv_sphere(0.018, "eye_pupil", center=(0.060 * sx, 0.21, -0.176), segments=6, rings_count=4)
@@ -1496,45 +1577,66 @@ def _gen_npc_variant(out_path: Path, variant: str) -> int:
         leg_stripe = "cloth_civ_teal"
 
     elif variant == "guard":
-        # Tailored dark security blazer, white collar shirt, crimson tie, gold shield badge & glowing amber visor
-        _add_sculpted_torso(torso_mb, "cloth_guard_suit", width_scale=1.04, depth_scale=1.02)
+        # Tailored dark security blazer, lapels, white collar shirt, crimson tie, shoulder mic, holster & amber visor
+        _add_sculpted_torso(torso_mb, "cloth_guard_suit", width_scale=1.05, depth_scale=1.03)
         torso_mb.add_tapered_box((0.08, 0.02), (0.15, 0.02), 0.18, "paper_white", base_center=(0.0, 0.12, -0.128))
+        for sx in (-1, +1):
+            lap_xf = mat4_trs(pos=(0.068 * sx, 0.18, -0.128), rot_deg=(0.0, 0.0, -16.0 * sx))
+            torso_mb.add_box((0.042, 0.16, 0.018), "cloth_dark", center=(0.0, 0.0, 0.0), xform=lap_xf)
+            torso_mb.add_box((0.085, 0.020, 0.058), "cloth_dark", center=(0.155 * sx, 0.295, 0.0))
         torso_mb.add_tapered_box((0.055, 0.025), (0.035, 0.025), 0.28, "cloth_crimson", base_center=(0.0, -0.02, -0.134))
-        torso_mb.add_cylinder(0.036, 0.036, 0.018, "gold_shiny", segments=6,
-                              xform=mat4_trs(pos=(-0.105, 0.17, -0.132), rot_deg=(90.0, 0.0, 0.0)))
-        torso_mb.add_cylinder(0.178, 0.178, 0.06, "rubber_black", segments=10, base_center=(0.0, -0.22, 0.0), scale_xz=(1.02, 0.68))
-        torso_mb.add_box((0.055, 0.095, 0.048), "rubber_black", center=(-0.175, -0.19, -0.03))
-        # Rounded security cap + curved brim + wrap-around glowing amber visor
-        head_mb.add_cylinder(0.162, 0.154, 0.10, "cloth_guard_suit", segments=10, base_center=(0.0, 0.30, 0.0))
-        head_mb.add_cylinder(0.145, 0.145, 0.022, "rubber_black", segments=10, base_center=(0.0, 0.30, -0.075), scale_xz=(0.95, 0.85))
-        head_mb.add_cylinder(0.158, 0.158, 0.068, "emissive_amber", segments=10, base_center=(0.0, 0.19, -0.028), scale_xz=(0.96, 0.96))
-        head_mb.add_box((0.032, 0.08, 0.05), "gunmetal", center=(0.155, 0.20, 0.0))
+        torso_mb.add_box((0.038, 0.008, 0.028), "gold_shiny", center=(0.0, 0.09, -0.136))  # Gold tie clip
+        torso_mb.add_cylinder(0.038, 0.038, 0.018, "gold_shiny", segments=6,
+                              xform=mat4_trs(pos=(-0.108, 0.17, -0.132), rot_deg=(90.0, 0.0, 0.0)))
+        torso_mb.add_box((0.036, 0.052, 0.026), "rubber_black", center=(+0.125, 0.23, -0.122))  # Shoulder PTT radio mic
+        torso_mb.add_cylinder(0.180, 0.180, 0.064, "rubber_black", segments=12, base_center=(0.0, -0.22, 0.0), scale_xz=(1.03, 0.69))
+        torso_mb.add_box((0.062, 0.048, 0.026), "steel_bright", center=(0.0, -0.19, -0.126))
+        torso_mb.add_box((0.058, 0.105, 0.052), "rubber_black", center=(-0.178, -0.19, -0.03))  # Radio pouch
+        torso_mb.add_box((0.052, 0.125, 0.072), "rubber_black", center=(+0.185, -0.21, +0.01))  # Baton/sidearm holster
+        # Sculpted security cap + patent curved brim + gold cap emblem + wrap-around glowing amber visor + comms earpiece
+        head_mb.add_cylinder(0.166, 0.158, 0.11, "cloth_guard_suit", segments=12, base_center=(0.0, 0.298, 0.0))
+        head_mb.add_cylinder(0.158, 0.122, 0.060, "cloth_guard_suit", segments=12, base_center=(0.0, 0.408, 0.0))
+        g_visor_xf = mat4_trs(pos=(0.0, 0.292, -0.094), rot_deg=(8.0, 0.0, 0.0))
+        head_mb.add_cylinder(0.150, 0.148, 0.020, "rubber_black", segments=12, base_center=(0.0, 0.0, 0.0), scale_xz=(0.94, 0.86), xform=g_visor_xf)
+        head_mb.add_box((0.038, 0.036, 0.014), "gold_shiny", center=(0.0, 0.358, -0.166))
+        head_mb.add_cylinder(0.160, 0.160, 0.068, "emissive_amber", segments=12, base_center=(0.0, 0.19, -0.028), scale_xz=(0.96, 0.96))
+        head_mb.add_box((0.034, 0.085, 0.055), "gunmetal", center=(0.156, 0.20, 0.0))
         sleeve_mat, pant_mat, boot_mat, hand_mat, pad_mat, pauldron_mat = (
             "cloth_guard_suit",
             "cloth_guard_suit",
             "rubber_black",
             "skin_pill",
             None,
-            None,
+            "cloth_dark",
         )
         glove_mat = "rubber_black"
 
     elif variant == "police":
-        # Sculpted Navy Officer uniform + shoulder epaulets + utility belt + peaked octagonal police cap!
-        _add_sculpted_torso(torso_mb, "cloth_police_navy", width_scale=1.03, depth_scale=1.02)
+        # Sculpted Navy Officer uniform + patrol vest + shoulder epaulets + duty belt/holster/cuffs + octagonal police cap!
+        _add_sculpted_torso(torso_mb, "cloth_police_navy", width_scale=1.04, depth_scale=1.03)
+        # Lightweight dark patrol vest over navy uniform shirt + tie + shoulder radio mic
+        torso_mb.add_cylinder(0.202, 0.218, 0.28, "cloth_dark", segments=10, base_center=(0.0, -0.04, 0.0), scale_xz=(1.03, 0.67))
         for sx in (-1, +1):
-            torso_mb.add_box((0.095, 0.022, 0.065), "gold_shiny", center=(0.155 * sx, 0.295, 0.0))
-        torso_mb.add_cylinder(0.038, 0.038, 0.018, "steel_bright", segments=6,
-                              xform=mat4_trs(pos=(-0.105, 0.17, -0.132), rot_deg=(90.0, 0.0, 0.0)))
-        torso_mb.add_cylinder(0.180, 0.180, 0.072, "rubber_black", segments=10, base_center=(0.0, -0.22, 0.0), scale_xz=(1.03, 0.70))
-        torso_mb.add_box((0.068, 0.12, 0.078), "rubber_black", center=(+0.19, -0.22, 0.0))
-        torso_mb.add_box((0.062, 0.09, 0.055), "rubber_black", center=(-0.18, -0.20, -0.04))
-        # Iconic flared octagonal peaked police cap + patent visor + gold badge
-        head_mb.add_cylinder(0.156, 0.158, 0.045, "rubber_black", segments=8, base_center=(0.0, 0.30, 0.0))
-        head_mb.add_cylinder(0.158, 0.205, 0.095, "cloth_police_navy", segments=8, base_center=(0.0, 0.345, -0.01), scale_xz=(0.98, 1.06))
-        head_mb.add_cylinder(0.152, 0.152, 0.022, "rubber_black", segments=8, base_center=(0.0, 0.305, -0.082), scale_xz=(0.92, 0.85))
-        head_mb.add_cylinder(0.034, 0.034, 0.018, "gold_shiny", segments=6,
-                             xform=mat4_trs(pos=(0.0, 0.385, -0.195), rot_deg=(90.0, 0.0, 0.0)))
+            torso_mb.add_box((0.098, 0.024, 0.068), "gold_shiny", center=(0.156 * sx, 0.296, 0.0))
+            torso_mb.add_box((0.072, 0.088, 0.032), "cloth_police_navy", center=(0.092 * sx, 0.12, -0.132))
+        torso_mb.add_cylinder(0.040, 0.040, 0.020, "gold_shiny", segments=6,
+                              xform=mat4_trs(pos=(-0.105, 0.18, -0.138), rot_deg=(90.0, 0.0, 0.0)))
+        torso_mb.add_box((0.056, 0.018, 0.016), "steel_bright", center=(+0.102, 0.18, -0.138))  # Nameplate bar
+        torso_mb.add_box((0.036, 0.055, 0.028), "rubber_black", center=(+0.138, 0.24, -0.118))  # Shoulder radio clip
+        torso_mb.add_cylinder(0.182, 0.182, 0.074, "rubber_black", segments=12, base_center=(0.0, -0.22, 0.0), scale_xz=(1.04, 0.70))
+        torso_mb.add_box((0.068, 0.052, 0.028), "steel_bright", center=(0.0, -0.19, -0.130))
+        torso_mb.add_box((0.070, 0.13, 0.082), "rubber_black", center=(+0.192, -0.22, 0.0))  # Sidearm holster
+        torso_mb.add_box((0.064, 0.095, 0.058), "ziptie_yellow", center=(-0.184, -0.20, -0.04))  # Taser holster
+        torso_mb.add_torus(0.034, 0.007, "steel_bright", center=(+0.095, -0.20, +0.122), major_segs=10, minor_segs=5,
+                           xform=mat4_trs(pos=(+0.095, -0.20, +0.122), rot_deg=(90.0, 0.0, 0.0)))  # Handcuffs on rear belt
+        # Iconic flared peaked police cap (12-seg 0.164..0.166 band + crown strictly clear of 0.150 skin_pill forehead!)
+        head_mb.add_cylinder(0.164, 0.166, 0.048, "rubber_black", segments=12, base_center=(0.0, 0.298, 0.0))
+        head_mb.add_cylinder(0.166, 0.212, 0.098, "cloth_police_navy", segments=12, base_center=(0.0, 0.346, -0.008), scale_xz=(0.99, 1.06))
+        head_mb.add_cylinder(0.212, 0.084, 0.026, "cloth_police_navy", segments=12, base_center=(0.0, 0.444, -0.008), scale_xz=(0.99, 1.06))
+        p_visor_xf = mat4_trs(pos=(0.0, 0.292, -0.095), rot_deg=(8.0, 0.0, 0.0))
+        head_mb.add_cylinder(0.154, 0.152, 0.020, "rubber_black", segments=12, base_center=(0.0, 0.0, 0.0), scale_xz=(0.94, 0.86), xform=p_visor_xf)
+        head_mb.add_cylinder(0.036, 0.036, 0.020, "gold_shiny", segments=6,
+                             xform=mat4_trs(pos=(0.0, 0.392, -0.208), rot_deg=(95.0, 0.0, 0.0)))
         for sx in (-1, +1):
             head_mb.add_uv_sphere(0.036, "eye_white", center=(0.062 * sx, 0.21, -0.145), segments=8, rings_count=5)
             head_mb.add_uv_sphere(0.017, "eye_pupil", center=(0.062 * sx, 0.21, -0.176), segments=6, rings_count=4)
@@ -1543,24 +1645,33 @@ def _gen_npc_variant(out_path: Path, variant: str) -> int:
             "cloth_pants",
             "rubber_black",
             "skin_pill",
-            None,
-            None,
+            "rubber_black",
+            "cloth_police_navy",
         )
+        glove_mat = "rubber_black"
 
     elif variant == "swat":
-        # Heavy 3-Star Armored SWAT Operator: sculpted tactical suit, curved chest rig, rounded helmet & blazing red visor!
-        _add_sculpted_torso(torso_mb, "cloth_swat_olive", width_scale=1.14, depth_scale=1.12)
-        torso_mb.add_cylinder(0.215, 0.235, 0.36, "gunmetal", segments=10, base_center=(0.0, -0.08, 0.0), scale_xz=(1.04, 0.68))
-        torso_mb.add_cylinder(0.175, 0.195, 0.085, "gunmetal", segments=10, base_center=(0.0, 0.26, 0.0), scale_xz=(1.0, 0.82))
+        # Heavy 3-Star Armored SWAT Operator: sculpted ballistic rig, throat collar, dual flashbangs, FAST helmet & quad-tube NVG!
+        _add_sculpted_torso(torso_mb, "cloth_swat_olive", width_scale=1.15, depth_scale=1.13)
+        torso_mb.add_cylinder(0.218, 0.238, 0.37, "gunmetal", segments=12, base_center=(0.0, -0.08, 0.0), scale_xz=(1.05, 0.69))
+        torso_mb.add_cylinder(0.178, 0.198, 0.090, "gunmetal", segments=12, base_center=(0.0, 0.26, 0.0), scale_xz=(1.02, 0.84))
+        torso_mb.add_box((0.16, 0.048, 0.024), "ziptie_yellow", center=(0.0, 0.15, +0.166))  # Rear SWAT ID placard
         for px in (-0.11, 0.0, +0.11):
-            torso_mb.add_box((0.075, 0.125, 0.052), "rubber_black", center=(px, -0.02, -0.178))
-        # Rounded tactical FAST/PASGT SWAT helmet + side rails + NVG shroud + blazing emissive red visor
+            torso_mb.add_box((0.075, 0.125, 0.054), "rubber_black", center=(px, -0.02, -0.180))
+        for fx in (-0.155, +0.155):
+            torso_mb.add_cylinder(0.022, 0.022, 0.078, "steel_bright", segments=8, base_center=(fx, 0.11, -0.155))
+        torso_mb.add_cylinder(0.192, 0.192, 0.070, "rubber_black", segments=12, base_center=(0.0, -0.23, 0.0), scale_xz=(1.05, 0.72))
+        torso_mb.add_box((0.072, 0.135, 0.085), "rubber_black", center=(+0.21, -0.22, 0.0))
+        # Rounded tactical FAST/PASGT SWAT helmet + side ARC rails + twin NVG tubes + blazing emissive red visor
         head_mb.add_pill_capsule(0.162, 0.14, "cloth_dark", segments=12, cap_rings=4, base_center=(0.0, 0.02, 0.0))
-        head_mb.add_pill_capsule(0.186, 0.08, "gunmetal", segments=12, cap_rings=4, base_center=(0.0, 0.19, 0.012), scale_xz=(1.02, 1.05))
-        head_mb.add_cylinder(0.168, 0.168, 0.082, "emissive_red", segments=10, base_center=(0.0, 0.185, -0.032), scale_xz=(0.98, 0.96))
-        head_mb.add_box((0.078, 0.058, 0.065), "steel_bright", center=(0.0, 0.345, -0.172))
+        head_mb.add_pill_capsule(0.188, 0.085, "gunmetal", segments=12, cap_rings=4, base_center=(0.0, 0.19, 0.012), scale_xz=(1.03, 1.06))
+        head_mb.add_cylinder(0.170, 0.170, 0.084, "emissive_red", segments=12, base_center=(0.0, 0.185, -0.032), scale_xz=(0.98, 0.96))
+        head_mb.add_box((0.082, 0.060, 0.068), "steel_bright", center=(0.0, 0.345, -0.174))
         for sx in (-1, +1):
-            head_mb.add_box((0.028, 0.036, 0.14), "rubber_black", center=(0.182 * sx, 0.28, 0.0))
+            head_mb.add_box((0.028, 0.038, 0.15), "rubber_black", center=(0.184 * sx, 0.28, 0.0))
+            nvg_xf = mat4_trs(pos=(0.042 * sx, 0.335, -0.205), rot_deg=(-76.0, 0.0, 0.0))
+            head_mb.add_cylinder(0.018, 0.020, 0.055, "cast_iron", segments=8, base_center=(0.0, 0.0, 0.0), xform=nvg_xf)
+            head_mb.add_cylinder(0.015, 0.015, 0.006, "phosphor_green_soft", segments=8, base_center=(0.0, 0.054, 0.0), xform=nvg_xf)
         sleeve_mat, pant_mat, boot_mat, hand_mat, pad_mat, pauldron_mat = (
             "cloth_swat_olive",
             "cloth_swat_olive",
@@ -1642,20 +1753,24 @@ def gen_weapon_pan(out_path: Path) -> int:
 def gen_weapon_crowbar(out_path: Path) -> int:
     scene = GLTFSceneBuilder("WeaponCrowbar")
     raw = MeshBuilder("CrowbarRaw")
-    # Grip wrap centered right at y=0.0 (-0.08..+0.08), crimson hex bar + gooseneck pry claw
-    raw.add_cylinder(0.017, 0.017, 0.52, "crowbar_red", segments=6, base_center=(0.0, -0.14, 0.0))
-    raw.add_cylinder(0.020, 0.020, 0.16, "rubber_black", segments=6, base_center=(0.0, -0.08, 0.0))
-    raw.add_tapered_box((0.030, 0.006), (0.024, 0.024), 0.065, "steel_bright", base_center=(0.0, -0.205, 0.0))
-    neck_xf = mat4_trs(pos=(0.0, 0.38, -0.018), rot_deg=(42.0, 0.0, 0.0))
-    raw.add_cylinder(0.017, 0.016, 0.10, "crowbar_red", segments=6, base_center=(0.0, 0.0, 0.0), xform=neck_xf)
-    claw_xf = mat4_trs(pos=(0.0, 0.44, -0.085), rot_deg=(112.0, 0.0, 0.0))
+    # Forged octagonal crimson steel bar + ribbed tactical rubber grip centered at y=0.0 + chisel pommel + split nail-puller claw
+    raw.add_cylinder(0.017, 0.017, 0.52, "crowbar_red", segments=8, base_center=(0.0, -0.14, 0.0))
+    raw.add_cylinder(0.0205, 0.0205, 0.16, "rubber_black", segments=8, base_center=(0.0, -0.08, 0.0))
+    for gy in (-0.055, -0.020, +0.015, +0.050):
+        raw.add_torus(0.0205, 0.0028, "cast_iron", center=(0.0, gy, 0.0), major_segs=8, minor_segs=4)
+    raw.add_tapered_box((0.032, 0.005), (0.024, 0.024), 0.070, "steel_bright", base_center=(0.0, -0.210, 0.0))
+    neck1_xf = mat4_trs(pos=(0.0, 0.38, -0.012), rot_deg=(36.0, 0.0, 0.0))
+    raw.add_cylinder(0.017, 0.016, 0.075, "crowbar_red", segments=8, base_center=(0.0, 0.0, 0.0), xform=neck1_xf)
+    neck2_xf = mat4_trs(pos=(0.0, 0.436, -0.054), rot_deg=(76.0, 0.0, 0.0))
+    raw.add_cylinder(0.016, 0.015, 0.055, "crowbar_red", segments=8, base_center=(0.0, 0.0, 0.0), xform=neck2_xf)
+    claw_xf = mat4_trs(pos=(0.0, 0.448, -0.104), rot_deg=(116.0, 0.0, 0.0))
     for sx in (-1, +1):
         raw.add_tapered_box(
-            (0.014, 0.019),
-            (0.010, 0.005),
-            0.09,
+            (0.015, 0.020),
+            (0.010, 0.004),
+            0.096,
             "steel_bright",
-            base_center=(0.011 * sx, 0.0, 0.0),
+            base_center=(0.0115 * sx, 0.0, 0.0),
             xform=claw_xf,
         )
     mb = MeshBuilder("CrowbarMesh")
@@ -1750,23 +1865,39 @@ def gen_weapon_katana(out_path: Path) -> int:
 def gen_weapon_silenced_pistol(out_path: Path) -> int:
     scene = GLTFSceneBuilder("WeaponSilencedPistol")
     body = MeshBuilder("PistolBodyMesh")
-    # Grip palm centered right at (0, 0, 0); slide & suppressor point straight forward along -Z
+    # Ergonomic stippled grip centered at (0,0,0), beveled slide, underbarrel Picatinny tac-laser, 3-dot tritium sights
     grip_xf = mat4_trs(pos=(0.0, 0.0, 0.0), rot_deg=(-16.0, 0.0, 0.0))
-    body.add_box((0.032, 0.115, 0.048), "rubber_black", center=(0.0, 0.0, 0.0), xform=grip_xf)
-    body.add_box((0.034, 0.014, 0.052), "gold_shiny", center=(0.0, -0.062, 0.0), xform=grip_xf)
-    body.add_box((0.034, 0.032, 0.19), "gunmetal", center=(0.0, 0.072, -0.065))
-    body.add_box((0.038, 0.036, 0.20), "gunmetal", center=(0.0, 0.098, -0.065))
-    body.add_box((0.026, 0.016, 0.045), "gold_shiny", center=(0.007, 0.104, -0.040))
-    body.add_box((0.008, 0.024, 0.050), "gunmetal", center=(0.0, 0.046, -0.055))
+    body.add_tapered_box((0.033, 0.050), (0.031, 0.046), 0.116, "rubber_black", base_center=(0.0, -0.058, 0.0), xform=grip_xf)
+    body.add_box((0.035, 0.082, 0.034), "cast_iron", center=(0.0, -0.002, 0.002), xform=grip_xf)  # Grip panels
+    body.add_box((0.036, 0.014, 0.054), "gold_shiny", center=(0.0, -0.064, 0.0), xform=grip_xf)  # Flared magwell baseplate
+    body.add_box((0.034, 0.030, 0.195), "gunmetal", center=(0.0, 0.072, -0.066))  # Lower frame & rail
+    # Chamfered upper slide + rear serration ribs + gold TiN match barrel hood + external hammer
+    body.add_tapered_box((0.038, 0.204), (0.031, 0.198), 0.036, "gunmetal", base_center=(0.0, 0.084, -0.066))
+    for sz in (+0.012, +0.002, -0.008, -0.018):
+        body.add_box((0.0395, 0.024, 0.004), "cast_iron", center=(0.0, 0.100, sz))
+    body.add_box((0.026, 0.017, 0.048), "gold_shiny", center=(0.007, 0.106, -0.042))
+    body.add_box((0.010, 0.018, 0.016), "steel_bright", center=(0.0, 0.098, +0.040))  # Cocked hammer
+    # Trigger guard + curved gold match trigger + underbarrel tactical micro-light/laser module
+    body.add_box((0.008, 0.006, 0.056), "gunmetal", center=(0.0, 0.034, -0.056))
+    body.add_box((0.008, 0.024, 0.007), "gunmetal", center=(0.0, 0.046, -0.082))
     body.add_box((0.006, 0.018, 0.010), "gold_shiny", center=(0.0, 0.050, -0.048))
-    body.add_box((0.014, 0.010, 0.012), "emissive_green", center=(0.0, 0.119, 0.022))
-    body.add_box((0.007, 0.010, 0.010), "emissive_green", center=(0.0, 0.119, -0.155))
+    body.add_box((0.028, 0.022, 0.064), "cast_iron", center=(0.0, 0.052, -0.124))
+    body.add_cylinder(0.007, 0.007, 0.006, "emissive_red", segments=8,
+                      xform=mat4_trs(pos=(0.0, 0.050, -0.157), rot_deg=(-90.0, 0.0, 0.0)))
+    # Suppressor-height 3-dot tritium night sights
+    for sx in (-0.007, +0.007):
+        body.add_box((0.005, 0.011, 0.012), "gunmetal", center=(sx, 0.124, +0.022))
+        body.add_box((0.0035, 0.004, 0.003), "phosphor_green_soft", center=(sx, 0.125, +0.028))
+    body.add_box((0.005, 0.012, 0.012), "phosphor_green_soft", center=(0.0, 0.124, -0.156))
     pistol_idx = scene.add_node("PistolBody", mesh=body)
 
     sup = MeshBuilder("SuppressorMesh")
-    sup_xf = mat4_trs(pos=(0.0, 0.096, -0.165), rot_deg=(-90.0, 0.0, 0.0))
-    sup.add_cylinder(0.019, 0.019, 0.165, "cast_iron", segments=10, base_center=(0.0, 0.0, 0.0), xform=sup_xf)
-    sup.add_cylinder(0.020, 0.020, 0.016, "gold_shiny", segments=10, base_center=(0.0, 0.010, 0.0), xform=sup_xf)
+    sup_xf = mat4_trs(pos=(0.0, 0.099, -0.168), rot_deg=(-90.0, 0.0, 0.0))
+    sup.add_cylinder(0.020, 0.020, 0.018, "gold_shiny", segments=12, base_center=(0.0, 0.0, 0.0), xform=sup_xf)
+    sup.add_cylinder(0.0195, 0.0195, 0.162, "cast_iron", segments=12, base_center=(0.0, 0.018, 0.0), xform=sup_xf)
+    for fy in (0.048, 0.088, 0.128):
+        sup.add_torus(0.0198, 0.0022, "gunmetal", center=(0.0, fy, 0.0), major_segs=12, minor_segs=4, xform=sup_xf)
+    sup.add_cylinder(0.012, 0.008, 0.008, "rubber_black", segments=10, base_center=(0.0, 0.176, 0.0), xform=sup_xf)
     scene.add_node("Suppressor", mesh=sup, parent=pistol_idx)
     return scene.save(out_path)
 
@@ -1774,28 +1905,48 @@ def gen_weapon_silenced_pistol(out_path: Path) -> int:
 def gen_weapon_ak47(out_path: Path) -> int:
     scene = GLTFSceneBuilder("WeaponAK47")
     body = MeshBuilder("AK47BodyMesh")
-    # Pistol grip centered right at (0, 0, 0); receiver & barrel point straight forward along -Z
+    # Sculpted walnut grip at (0,0,0), ribbed dust cover, charging handle, vented handguard, gas block, hooded front sight & slant brake
     grip_xf = mat4_trs(pos=(0.0, 0.0, 0.0), rot_deg=(-18.0, 0.0, 0.0))
-    body.add_box((0.032, 0.115, 0.044), "wood_warm", center=(0.0, 0.0, 0.0), xform=grip_xf)
+    body.add_tapered_box((0.032, 0.046), (0.030, 0.042), 0.116, "wood_warm", base_center=(0.0, -0.058, 0.0), xform=grip_xf)
     stock_xf = mat4_trs(pos=(0.0, 0.070, 0.165), rot_deg=(10.0, 0.0, 0.0))
-    body.add_tapered_box((0.036, 0.095), (0.032, 0.055), 0.24, "wood_warm", base_center=(0.0, -0.12, 0.0),
+    body.add_tapered_box((0.038, 0.098), (0.033, 0.056), 0.24, "wood_warm", base_center=(0.0, -0.12, 0.0),
                          xform=mat4_mul(stock_xf, mat4_rot_x(math.radians(-90.0))))
-    body.add_box((0.042, 0.068, 0.24), "gunmetal", center=(0.0, 0.092, -0.080))
-    body.add_box((0.018, 0.022, 0.075), "gold_shiny", center=(0.022, 0.106, -0.090))
-    body.add_box((0.044, 0.044, 0.19), "wood_warm", center=(0.0, 0.082, -0.295))
-    body.add_box((0.036, 0.026, 0.17), "wood_warm", center=(0.0, 0.118, -0.285))
-    brl_xf = mat4_trs(pos=(0.0, 0.088, -0.390), rot_deg=(-90.0, 0.0, 0.0))
-    body.add_cylinder(0.011, 0.011, 0.23, "gunmetal", segments=8, base_center=(0.0, 0.0, 0.0), xform=brl_xf)
-    body.add_cylinder(0.009, 0.009, 0.12, "gunmetal", segments=8, base_center=(0.0, 0.0, -0.030), xform=brl_xf)
-    body.add_tapered_box((0.014, 0.034), (0.010, 0.014), 0.058, "gunmetal", base_center=(0.0, 0.094, -0.565))
-    body.add_cylinder(0.014, 0.014, 0.035, "gold_shiny", segments=8, base_center=(0.0, 0.22, 0.0), xform=brl_xf)
+    body.add_box((0.040, 0.102, 0.016), "cast_iron", center=(0.0, 0.048, +0.285))  # Steel buttplate
+    # Stamped steel lower receiver + chamfered ribbed top dust cover + gold bolt carrier & charging knob
+    body.add_box((0.043, 0.050, 0.245), "gunmetal", center=(0.0, 0.082, -0.080))
+    body.add_tapered_box((0.042, 0.238), (0.030, 0.230), 0.026, "cast_iron", base_center=(0.0, 0.106, -0.080))
+    body.add_box((0.018, 0.022, 0.080), "gold_shiny", center=(0.022, 0.106, -0.090))
+    body.add_cylinder(0.007, 0.007, 0.026, "gold_shiny", segments=8,
+                      xform=mat4_trs(pos=(0.024, 0.106, -0.115), rot_deg=(0.0, 0.0, -90.0)))
+    # Trigger guard + rear tangent leaf sight + sculpted walnut lower/upper handguards with cooling vents
+    body.add_box((0.008, 0.024, 0.048), "gunmetal", center=(0.0, 0.046, -0.045))
+    body.add_box((0.024, 0.018, 0.055), "steel_bright", center=(0.0, 0.136, -0.175))
+    body.add_tapered_box((0.046, 0.195), (0.042, 0.188), 0.044, "wood_warm", base_center=(0.0, 0.060, -0.298))
+    body.add_tapered_box((0.038, 0.172), (0.030, 0.168), 0.028, "wood_walnut", base_center=(0.0, 0.105, -0.288))
+    for vz in (-0.245, -0.285, -0.325):
+        body.add_box((0.048, 0.010, 0.018), "rubber_black", center=(0.0, 0.104, vz))
+    # Barrel, angled gas block, cleaning rod, protective front sight ears, and slant compensator (-Z)
+    brl_xf = mat4_trs(pos=(0.0, 0.088, -0.392), rot_deg=(-90.0, 0.0, 0.0))
+    body.add_cylinder(0.0115, 0.0115, 0.235, "gunmetal", segments=10, base_center=(0.0, 0.0, 0.0), xform=brl_xf)
+    body.add_cylinder(0.0095, 0.0095, 0.125, "cast_iron", segments=8, base_center=(0.0, 0.0, -0.028), xform=brl_xf)
+    body.add_cylinder(0.004, 0.004, 0.19, "steel_bright", segments=6, base_center=(0.0, 0.01, +0.016), xform=brl_xf)
+    body.add_tapered_box((0.016, 0.032), (0.012, 0.018), 0.038, "cast_iron", base_center=(0.0, 0.092, -0.495))
+    body.add_tapered_box((0.016, 0.034), (0.012, 0.016), 0.056, "gunmetal", base_center=(0.0, 0.094, -0.575))
+    body.add_torus(0.013, 0.003, "gunmetal", center=(0.0, 0.148, -0.575), major_segs=10, minor_segs=4,
+                   xform=mat4_trs(pos=(0.0, 0.148, -0.575), rot_deg=(0.0, 90.0, 0.0)))
+    body.add_cylinder(0.014, 0.013, 0.038, "gold_shiny", segments=10, base_center=(0.0, 0.225, 0.0), xform=brl_xf)
     ak_idx = scene.add_node("RifleBody", mesh=body)
 
     mag = MeshBuilder("AKMagazineMesh")
-    mag_xf1 = mat4_trs(pos=(0.0, 0.010, -0.140), rot_deg=(16.0, 0.0, 0.0))
-    mag.add_box((0.030, 0.11, 0.062), "cast_iron", center=(0.0, 0.0, 0.0), xform=mag_xf1)
-    mag_xf2 = mat4_trs(pos=(0.0, -0.080, -0.175), rot_deg=(34.0, 0.0, 0.0))
-    mag.add_box((0.030, 0.11, 0.060), "cast_iron", center=(0.0, 0.0, 0.0), xform=mag_xf2)
+    # 3-segment curved stamped-ribbed banana magazine
+    for m_pos, m_pitch, m_len in (
+        ((0.0, 0.016, -0.138), 14.0, 0.085),
+        ((0.0, -0.056, -0.160), 26.0, 0.085),
+        ((0.0, -0.122, -0.196), 38.0, 0.075),
+    ):
+        m_xf = mat4_trs(pos=m_pos, rot_deg=(m_pitch, 0.0, 0.0))
+        mag.add_box((0.030, m_len, 0.062), "cast_iron", center=(0.0, 0.0, 0.0), xform=m_xf)
+        mag.add_box((0.033, m_len * 0.72, 0.010), "gunmetal", center=(0.0, 0.0, -0.012), xform=m_xf)
     scene.add_node("Magazine", mesh=mag, parent=ak_idx)
     return scene.save(out_path)
 
@@ -1925,28 +2076,36 @@ def gen_tool_walkie_talkie(out_path: Path) -> int:
 def gen_tool_hacker_deck(out_path: Path) -> int:
     scene = GLTFSceneBuilder("ToolHackerDeck")
     base = MeshBuilder("DeckBaseMesh")
-    base.add_box((0.30, 0.032, 0.21), "gunmetal", center=(0.0, -0.065, 0.0))
-    base.add_box((0.25, 0.008, 0.115), "rubber_black", center=(0.0, -0.047, 0.02))
-    base.add_box((0.085, 0.012, 0.018), "gold_shiny", center=(0.085, -0.045, -0.082))
-    for kx in (-0.09, -0.03, +0.03, +0.09):
-        base.add_box((0.040, 0.006, 0.022), "phosphor_green_soft", center=(kx, -0.042, 0.01))
+    # Ruggedized cyberdeck field case with corner bumpers, trackball, copper RF heatsink & backlit key rows
+    base.add_tapered_box((0.30, 0.21), (0.31, 0.22), 0.032, "gunmetal", base_center=(0.0, -0.081, 0.0))
+    for cx in (-0.150, +0.150):
+        for cz in (-0.104, +0.104):
+            base.add_box((0.028, 0.036, 0.028), "rubber_black", center=(cx, -0.064, cz))
+    base.add_box((0.25, 0.008, 0.115), "rubber_black", center=(0.0, -0.047, +0.022))
+    base.add_box((0.085, 0.012, 0.020), "gold_shiny", center=(0.085, -0.044, -0.082))
+    base.add_box((0.072, 0.010, 0.018), "copper_metallic", center=(-0.085, -0.044, -0.082))
+    base.add_uv_sphere(0.012, "phosphor_amber_soft", center=(+0.112, -0.042, +0.062), segments=8, rings_count=5)
+    for rz in (-0.018, +0.018, +0.052):
+        for kx in (-0.09, -0.035, +0.02, +0.075):
+            base.add_box((0.038, 0.006, 0.020), "phosphor_green_soft", center=(kx, -0.042, rz))
     d_idx = scene.add_node("DeckBase", mesh=base)
 
     lid_xf = mat4_trs(pos=(0.0, -0.049, -0.10), rot_deg=(-22.0, 0.0, 0.0))
     scr = MeshBuilder("DeckScreenMesh")
-    scr.add_box((0.30, 0.18, 0.020), "gunmetal", center=(0.0, 0.09, 0.0), xform=lid_xf)
-    scr.add_box((0.27, 0.15, 0.005), "glass_dark", center=(0.0, 0.091, 0.010), xform=lid_xf)
-    # Controlled non-blooming cyan phosphor screen (~38% lower emission + dark terminal code bands)
+    scr.add_tapered_box((0.305, 0.022), (0.298, 0.018), 0.184, "gunmetal", base_center=(0.0, 0.0, 0.0), xform=lid_xf)
+    scr.add_box((0.274, 0.152, 0.005), "glass_dark", center=(0.0, 0.092, 0.010), xform=lid_xf)
+    # Controlled non-blooming cyan phosphor screen + dark terminal code bands
     scr.add_box((0.252, 0.134, 0.005), "phosphor_cyan_soft", center=(0.0, 0.092, 0.0115), xform=lid_xf)
-    for row_y, row_w in ((0.122, 0.19), (0.094, 0.22), (0.066, 0.16)):
-        scr.add_box((row_w, 0.011, 0.003), "glass_dark", center=(-0.01, row_y, 0.0135), xform=lid_xf)
+    for row_y, row_w in ((0.132, 0.21), (0.108, 0.19), (0.084, 0.22), (0.060, 0.15)):
+        scr.add_box((row_w, 0.010, 0.003), "glass_dark", center=(-0.01, row_y, 0.0135), xform=lid_xf)
     scene.add_node("DeckScreen", mesh=scr, parent=d_idx)
 
     for side, aname in ((-1, "AntennaLeft"), (+1, "AntennaRight")):
         ant = MeshBuilder(f"{aname}Mesh")
         axf = mat4_trs(pos=(0.158 * side, -0.05, -0.075), rot_deg=(0.0, 0.0, -14.0 * side))
-        ant.add_cylinder(0.008, 0.005, 0.16, "rubber_black", segments=6, base_center=(0.0, 0.0, 0.0), xform=axf)
-        ant.add_uv_sphere(0.011, "emissive_amber", center=(0.0, 0.165, 0.0), segments=6, rings_count=4, xform=axf)
+        ant.add_cylinder(0.011, 0.010, 0.026, "gold_shiny", segments=8, base_center=(0.0, 0.0, 0.0), xform=axf)
+        ant.add_cylinder(0.008, 0.005, 0.145, "rubber_black", segments=8, base_center=(0.0, 0.024, 0.0), xform=axf)
+        ant.add_uv_sphere(0.011, "phosphor_amber_soft", center=(0.0, 0.172, 0.0), segments=8, rings_count=5, xform=axf)
         scene.add_node(aname, mesh=ant, parent=d_idx)
     return scene.save(out_path)
 
@@ -2038,23 +2197,30 @@ def gen_loot_secret_dossier(out_path: Path) -> int:
 
 
 def gen_loot_flat_tv(out_path: Path) -> int:
-    """Compact ~0.48m tall widescreen TV centered around (0,0,0) so 2-hand carry never blinds view."""
+    """Compact ~0.48m tall ultra-thin OLED widescreen TV centered around (0,0,0) so 2-hand carry never blinds view."""
     scene = GLTFSceneBuilder("LootFlatTV")
     stand = MeshBuilder("TVStandMesh")
     for sx in (-1, +1):
-        leg_xf = mat4_trs(pos=(0.20 * sx, -0.225, 0.0), rot_deg=(0.0, 28.0 * sx, 0.0))
-        stand.add_box((0.26, 0.024, 0.040), "gunmetal", center=(0.0, 0.0, 0.0), xform=leg_xf)
-    stand.add_box((0.10, 0.10, 0.045), "gunmetal", center=(0.0, -0.185, 0.018))
+        leg_xf = mat4_trs(pos=(0.22 * sx, -0.226, 0.0), rot_deg=(0.0, 28.0 * sx, 0.0))
+        stand.add_tapered_box((0.28, 0.042), (0.24, 0.028), 0.022, "aluminum_sleek", base_center=(0.0, -0.011, 0.0), xform=leg_xf)
+    stand.add_tapered_box((0.12, 0.052), (0.09, 0.040), 0.11, "gunmetal", base_center=(0.0, -0.225, 0.018))
     st_idx = scene.add_node("TVStand", mesh=stand)
 
     frame = MeshBuilder("TVFrameMesh")
-    frame.add_box((0.88, 0.42, 0.042), "rubber_black", center=(0.0, 0.03, 0.0))
-    frame.add_box((0.38, 0.20, 0.030), "gunmetal", center=(0.0, 0.01, 0.032))
-    frame.add_box((0.018, 0.010, 0.008), "emissive_red", center=(0.39, -0.165, -0.022))
+    # Chamfered razor-slim aluminum outer bezel + brushed gunmetal electronics soundbar spine + HDMI/vents
+    frame.add_tapered_box((0.89, 0.036), (0.88, 0.024), 0.425, "aluminum_sleek", base_center=(0.0, -0.182, +0.004))
+    frame.add_box((0.875, 0.415, 0.024), "rubber_black", center=(0.0, 0.03, -0.006))
+    frame.add_tapered_box((0.46, 0.032), (0.42, 0.022), 0.22, "gunmetal", base_center=(0.0, -0.11, +0.030))
+    frame.add_box((0.76, 0.028, 0.036), "cast_iron", center=(0.0, -0.174, -0.008))  # Under-bezel soundbar grille
+    frame.add_box((0.022, 0.008, 0.008), "emissive_red", center=(0.39, -0.174, -0.027))
+    frame.add_box((0.055, 0.010, 0.006), "gold_shiny", center=(0.0, -0.174, -0.027))
     fr_idx = scene.add_node("TVFrame", mesh=frame, parent=st_idx)
 
     scr = MeshBuilder("TVScreenMesh")
-    scr.add_box((0.83, 0.37, 0.008), "glass_dark", center=(0.0, 0.03, -0.021))
+    scr.add_box((0.845, 0.382, 0.008), "glass_dark", center=(0.0, 0.034, -0.020))
+    # Subtle diagonal ambient screen sheen bar
+    sheen_xf = mat4_trs(pos=(-0.14, 0.034, -0.0245), rot_deg=(0.0, 0.0, -24.0))
+    scr.add_box((0.055, 0.34, 0.002), "safe_steel", center=(0.0, 0.0, 0.0), xform=sheen_xf)
     scene.add_node("TVScreen", mesh=scr, parent=fr_idx)
     return scene.save(out_path)
 
@@ -2086,109 +2252,180 @@ def gen_loot_microwave(out_path: Path) -> int:
 
 def gen_loot_heavy_safe(out_path: Path) -> int:
     """
-    Compact ~0.50m height (y = -0.25 .. +0.25) centered heavy safe with brushed steel_safe
-    finish, bright trim bezel, shiny 4-spoke gold vault wheel & glowing amber keypad!
+    Compact ~0.50m height (y = -0.25 .. +0.25) centered heavy safe with chamfered armored steel
+    corner ribs, 3 chrome locking bolts, 5-spoke gold vault wheel & detailed digital keypad!
     """
     scene = GLTFSceneBuilder("LootHeavySafe")
     body = MeshBuilder("SafeBodyMesh")
     for fx in (-0.19, +0.19):
         for fz in (-0.17, +0.17):
-            body.add_box((0.075, 0.030, 0.075), "cast_iron", center=(fx, -0.235, fz))
-    body.add_box((0.50, 0.45, 0.44), "safe_steel", center=(0.0, 0.0, 0.0))
-    body.add_box((0.52, 0.032, 0.46), "steel_bright", center=(0.0, 0.234, 0.0))
-    body.add_box((0.52, 0.028, 0.46), "steel_bright", center=(0.0, -0.215, 0.0))
+            body.add_box((0.080, 0.030, 0.080), "cast_iron", center=(fx, -0.235, fz))
+    body.add_box((0.50, 0.44, 0.44), "safe_steel", center=(0.0, 0.0, 0.0))
+    # Chamfered top/bottom armored crowns + corner reinforcement bands & rivets
+    body.add_tapered_box((0.525, 0.465), (0.495, 0.435), 0.030, "steel_bright", base_center=(0.0, +0.220, 0.0))
+    body.add_tapered_box((0.495, 0.435), (0.525, 0.465), 0.028, "steel_bright", base_center=(0.0, -0.230, 0.0))
+    for sx in (-1, +1):
+        for sz in (-1, +1):
+            body.add_box((0.036, 0.44, 0.036), "gunmetal", center=(0.242 * sx, 0.0, 0.212 * sz))
     s_idx = scene.add_node("SafeBody", mesh=body)
 
     door = MeshBuilder("SafeDoorMesh")
-    door.add_box((0.40, 0.36, 0.036), "gunmetal", center=(0.0, 0.005, -0.225))
-    for hy in (-0.11, +0.12):
-        door.add_cylinder(0.020, 0.020, 0.068, "steel_bright", segments=8, base_center=(+0.205, hy - 0.034, -0.228))
-    door.add_box((0.095, 0.115, 0.020), "rubber_black", center=(+0.105, 0.045, -0.246))
-    door.add_box((0.068, 0.022, 0.008), "emissive_amber", center=(+0.105, 0.082, -0.256))
+    door.add_box((0.41, 0.365, 0.036), "gunmetal", center=(0.0, 0.005, -0.224))
+    door.add_box((0.37, 0.325, 0.016), "safe_steel", center=(0.0, 0.005, -0.244))
+    # Heavy external barrel hinges (+X) + 3 exposed chrome locking deadbolts (-X)
+    for hy in (-0.115, +0.120):
+        door.add_cylinder(0.022, 0.022, 0.072, "steel_bright", segments=10, base_center=(+0.208, hy - 0.036, -0.230))
+    for by in (-0.11, 0.005, +0.12):
+        b_xf = mat4_trs(pos=(-0.208, by, -0.232), rot_deg=(0.0, 0.0, -90.0))
+        door.add_cylinder(0.014, 0.014, 0.032, "steel_bright", segments=8, base_center=(0.0, 0.0, 0.0), xform=b_xf)
+    # Digital keypad housing + amber OLED + 6 tactile mini keys + brass manufacturer plaque
+    door.add_box((0.102, 0.128, 0.022), "rubber_black", center=(+0.108, 0.042, -0.256))
+    door.add_box((0.076, 0.024, 0.008), "phosphor_amber_soft", center=(+0.108, 0.084, -0.268))
+    for ky in (0.048, 0.024, 0.000):
+        for kx in (+0.088, +0.128):
+            door.add_box((0.022, 0.014, 0.008), "aluminum_sleek", center=(kx, ky, -0.268))
+    door.add_box((0.11, 0.026, 0.008), "gold_shiny", center=(-0.068, -0.125, -0.254))
     d_idx = scene.add_node("SafeDoor", mesh=door, parent=s_idx)
 
     wheel = MeshBuilder("SpinWheelMesh")
-    w_xf = mat4_trs(pos=(-0.068, 0.0, -0.248), rot_deg=(-90.0, 0.0, 0.0))
-    wheel.add_cylinder(0.028, 0.028, 0.036, "gold_shiny", segments=10, base_center=(0.0, 0.0, 0.0), xform=w_xf)
-    wheel.add_torus(0.080, 0.012, "gold_shiny", center=(0.0, 0.032, 0.0), major_segs=12, minor_segs=6, xform=w_xf)
-    for ang_deg in (0.0, 90.0, 180.0, 270.0):
-        sp_xf = mat4_mul(w_xf, mat4_trs(pos=(0.0, 0.032, 0.0), rot_deg=(0.0, ang_deg, 90.0)))
-        wheel.add_cylinder(0.009, 0.009, 0.085, "gold_shiny", segments=6, base_center=(0.0, 0.0, 0.0), xform=sp_xf)
+    w_xf = mat4_trs(pos=(-0.070, 0.012, -0.254), rot_deg=(-90.0, 0.0, 0.0))
+    wheel.add_cylinder(0.042, 0.034, 0.018, "gunmetal", segments=14, base_center=(0.0, 0.0, 0.0), xform=w_xf)
+    wheel.add_cylinder(0.028, 0.024, 0.040, "gold_shiny", segments=12, base_center=(0.0, 0.008, 0.0), xform=w_xf)
+    wheel.add_torus(0.084, 0.013, "gold_shiny", center=(0.0, 0.038, 0.0), major_segs=16, minor_segs=6, xform=w_xf)
+    for ang_deg in (0.0, 72.0, 144.0, 216.0, 288.0):
+        sp_xf = mat4_mul(w_xf, mat4_trs(pos=(0.0, 0.038, 0.0), rot_deg=(0.0, ang_deg, 90.0)))
+        wheel.add_cylinder(0.0085, 0.0075, 0.084, "gold_shiny", segments=8, base_center=(0.0, 0.0, 0.0), xform=sp_xf)
     scene.add_node("SpinWheel", mesh=wheel, parent=d_idx)
     return scene.save(out_path)
 
 
 def gen_loot_gold_statue(out_path: Path) -> int:
-    """Compact ~0.52m tall solid-gold idol centered around (0,0,0) (y = -0.26 .. +0.26)."""
+    """Compact ~0.52m tall solid-gold classical winged idol centered around (0,0,0) (y = -0.26 .. +0.26)."""
     scene = GLTFSceneBuilder("LootGoldStatue")
     ped = MeshBuilder("PedestalMesh")
-    ped.add_tapered_box((0.30, 0.30), (0.26, 0.26), 0.055, "marble_dark", base_center=(0.0, -0.26, 0.0))
-    ped.add_tapered_box((0.24, 0.24), (0.21, 0.21), 0.075, "marble_dark", base_center=(0.0, -0.205, 0.0))
-    ped.add_box((0.14, 0.042, 0.014), "gold_shiny", center=(0.0, -0.168, -0.118))
+    ped.add_cylinder(0.168, 0.152, 0.048, "marble_dark", segments=10, base_center=(0.0, -0.26, 0.0))
+    ped.add_torus(0.148, 0.010, "gold_shiny", center=(0.0, -0.212, 0.0), major_segs=10, minor_segs=5)
+    ped.add_cylinder(0.132, 0.116, 0.074, "marble_dark", segments=10, base_center=(0.0, -0.208, 0.0))
+    ped.add_box((0.145, 0.040, 0.016), "gold_shiny", center=(0.0, -0.172, -0.122))
     p_idx = scene.add_node("Pedestal", mesh=ped)
 
     idol = MeshBuilder("GoldIdolMesh")
-    idol.add_cylinder(0.095, 0.095, 0.022, "gold_shiny", segments=10, base_center=(0.0, -0.130, 0.0))
-    idol.add_tapered_box((0.115, 0.095), (0.155, 0.115), 0.165, "gold_shiny", base_center=(0.0, -0.108, 0.0))
-    idol.add_pill_capsule(0.058, 0.045, "gold_shiny", segments=10, cap_rings=3, base_center=(0.0, 0.057, 0.0))
+    # Sculpted 10-sided classical plinth, draped waist->chest torso, winged shoulders, crowned head & emerald-cyan diamond!
+    idol.add_cylinder(0.105, 0.092, 0.026, "gold_shiny", segments=12, base_center=(0.0, -0.134, 0.0))
+    idol.add_cylinder(0.062, 0.052, 0.075, "gold_shiny", segments=10, base_center=(0.0, -0.108, 0.0), scale_xz=(1.05, 0.85))
+    idol.add_cylinder(0.052, 0.088, 0.115, "gold_shiny", segments=10, base_center=(0.0, -0.035, 0.0), scale_xz=(1.12, 0.82))
+    idol.add_pill_capsule(0.050, 0.038, "gold_shiny", segments=12, cap_rings=4, base_center=(0.0, 0.078, 0.0))
+    # Sunburst crown halo behind idol head
+    halo_xf = mat4_trs(pos=(0.0, 0.135, +0.025), rot_deg=(90.0, 0.0, 0.0))
+    idol.add_torus(0.068, 0.008, "gold_shiny", center=(0.0, 0.0, 0.0), major_segs=12, minor_segs=5, xform=halo_xf)
+    # Upheld arms + swept faceted golden wings cradling the levitating diamond gem
     for sx in (-1, +1):
-        arm_xf = mat4_trs(pos=(0.078 * sx, 0.042, 0.0), rot_deg=(0.0, 0.0, -30.0 * sx))
-        idol.add_cylinder(0.022, 0.018, 0.145, "gold_shiny", segments=8, base_center=(0.0, 0.0, 0.0), xform=arm_xf)
-    idol.add_cylinder(0.052, 0.018, 0.050, "emissive_cyan", segments=8, base_center=(0.0, 0.210, 0.0))
-    idol.add_cylinder(0.052, 0.004, 0.042, "emissive_cyan", segments=8, base_center=(0.0, 0.210, 0.0),
-                      xform=mat4_trs(pos=(0.0, 0.420, 0.0), rot_deg=(180.0, 0.0, 0.0)))
+        arm_xf = mat4_trs(pos=(0.076 * sx, 0.055, 0.0), rot_deg=(0.0, 0.0, -28.0 * sx))
+        idol.add_cylinder(0.022, 0.016, 0.145, "gold_shiny", segments=8, base_center=(0.0, 0.0, 0.0), xform=arm_xf)
+        wing_xf = mat4_trs(pos=(0.068 * sx, 0.035, +0.028), rot_deg=(-12.0, -18.0 * sx, -44.0 * sx))
+        idol.add_tapered_box((0.026, 0.055), (0.010, 0.022), 0.165, "gold_shiny", base_center=(0.0, 0.0, 0.0), xform=wing_xf)
+    # Double-pyramid 8-faceted cut cyan diamond (top at y=+0.258 within compact [-0.26..+0.26])
+    idol.add_cylinder(0.054, 0.014, 0.048, "emissive_cyan", segments=8, base_center=(0.0, 0.210, 0.0))
+    idol.add_cylinder(0.054, 0.004, 0.044, "emissive_cyan", segments=8, base_center=(0.0, 0.0, 0.0),
+                      xform=mat4_trs(pos=(0.0, 0.210, 0.0), rot_deg=(180.0, 0.0, 0.0)))
     scene.add_node("GoldIdol", mesh=idol, parent=p_idx)
     return scene.save(out_path)
 
 
 def _build_vehicle_wheel(radius: float, width: float, rim_mat: str = "steel_bright") -> MeshBuilder:
-    """Wheel centered at (0,0,0) with rotation axis along X."""
+    """
+    16-segment sculpted vehicle tire & recessed 5-spoke alloy wheel centered at (0,0,0) with rotation axis along X.
+    Exact bottom point stays at y = -radius so wheel translations at y = +radius kiss world Y = 0.000!
+    """
     mb = MeshBuilder("WheelMesh")
     w_xf = mat4_trs(pos=(-width * 0.5, 0.0, 0.0), rot_deg=(0.0, 0.0, -90.0))
-    mb.add_cylinder(radius, radius, width, "rubber_black", segments=12, base_center=(0.0, 0.0, 0.0), xform=w_xf)
-    mb.add_cylinder(radius * 0.58, radius * 0.58, width + 0.016, rim_mat, segments=8,
-                    base_center=(0.0, -0.008, 0.0), xform=w_xf)
+    # Chamfered sidewall shoulders + 16-segment rubber tire carcass (no penetrates below -radius!)
+    chamfer = min(0.024, width * 0.12)
+    mb.add_cylinder(radius * 0.94, radius, chamfer, "rubber_black", segments=16, base_center=(0.0, 0.0, 0.0), xform=w_xf)
+    mb.add_cylinder(radius, radius, width - 2.0 * chamfer, "rubber_black", segments=16, base_center=(0.0, chamfer, 0.0), xform=w_xf)
+    mb.add_cylinder(radius, radius * 0.94, chamfer, "rubber_black", segments=16, base_center=(0.0, width - chamfer, 0.0), xform=w_xf)
+    # Dark recessed inner brake drum/rotor well
+    mb.add_cylinder(radius * 0.66, radius * 0.66, width + 0.004, "cast_iron", segments=16, base_center=(0.0, -0.002, 0.0), xform=w_xf)
+    # Outer & inner sculpted alloy rim lip rings + center hubcap + 5 radial alloy spokes on both faces
+    for face_y, dir_s in ((0.004, -1.0), (width - 0.004, +1.0)):
+        mb.add_torus(radius * 0.63, radius * 0.062, rim_mat, center=(0.0, face_y, 0.0), major_segs=16, minor_segs=6, xform=w_xf)
+        mb.add_cylinder(
+            radius * 0.22,
+            radius * 0.19,
+            0.020,
+            rim_mat,
+            segments=10,
+            base_center=(0.0, face_y - (0.018 if dir_s < 0 else 0.002), 0.0),
+            xform=w_xf,
+        )
+        for sp_i in range(5):
+            ang = sp_i * 72.0
+            sp_xf = mat4_mul(w_xf, mat4_trs(pos=(0.0, face_y, 0.0), rot_deg=(0.0, ang, 0.0)))
+            mb.add_box((radius * 0.56, 0.016, radius * 0.13), rim_mat, center=(radius * 0.30, 0.0, 0.0), xform=sp_xf)
     return mb
 
 
 def gen_prop_team_van(out_path: Path) -> int:
     """
     props/team_van.glb
-    Full-scale heist cargo van (front cab -Z, open rear cargo bay +Z, wheels touching Y=0).
+    Full-scale sculpted heist cargo van (front cab -Z, open rear cargo bay +Z, 16-seg wheels touching Y=0).
     Nodes: VanChassis, RearDoorLeft, RearDoorRight, WheelFL, WheelFR, WheelRL, WheelRR,
            RetreatButtonBox -> RetreatButton.
     """
     scene = GLTFSceneBuilder("TeamVan")
     chassis = MeshBuilder("VanChassisMesh")
 
-    # Lower frame & cargo floor bed (y=0.36..0.48, z=-2.35..+2.35)
+    # Lower frame & ribbed cargo floor bed (y=0.36..0.48, z=-2.35..+2.35) + molded front/rear bumpers & license plate
     chassis.add_box((2.02, 0.14, 4.70), "cast_iron", center=(0.0, 0.42, 0.0))
-    chassis.add_box((2.10, 0.16, 0.16), "rubber_black", center=(0.0, 0.38, -2.38))  # Front bumper
-    chassis.add_box((2.10, 0.16, 0.16), "rubber_black", center=(0.0, 0.38, +2.38))  # Rear step bumper
+    chassis.add_tapered_box((2.12, 0.20), (2.06, 0.16), 0.18, "rubber_black", base_center=(0.0, 0.30, -2.38))
+    chassis.add_tapered_box((2.12, 0.20), (2.06, 0.16), 0.18, "rubber_black", base_center=(0.0, 0.30, +2.38))
+    chassis.add_box((0.36, 0.12, 0.03), "appliance_white", center=(0.0, 0.39, -2.48))  # Front license plate
+    chassis.add_box((0.32, 0.03, 0.035), "cloth_police_navy", center=(0.0, 0.43, -2.482))
 
-    # Front Cab (-Z: z=-2.35..-0.85)
-    chassis.add_tapered_box((2.00, 0.85), (1.94, 0.75), 0.72, "van_navy", base_center=(0.0, 0.48, -1.92), top_offset=(0.0, 0.08))
-    chassis.add_tapered_box((1.98, 0.90), (1.88, 0.82), 1.66, "van_navy", base_center=(0.0, 0.48, -1.10))
-    # Windshield & cab side windows
-    ws_xf = mat4_trs(pos=(0.0, 1.56, -1.52), rot_deg=(24.0, 0.0, 0.0))
-    chassis.add_box((1.72, 0.62, 0.04), "glass_dark", center=(0.0, 0.0, 0.0), xform=ws_xf)
-    chassis.add_box((1.96, 0.48, 0.56), "glass_dark", center=(0.0, 1.56, -1.08))
-    # Grille + Glowing Headlights + Turn signals
-    chassis.add_box((1.10, 0.34, 0.05), "gunmetal", center=(0.0, 0.78, -2.36))
+    # Sculpted Front Cab (-Z: z=-2.38..-0.72) with beveled hood, A-pillars, sun visor & flared wheel arches
+    chassis.add_tapered_box((2.02, 0.92), (1.92, 0.80), 0.68, "van_navy", base_center=(0.0, 0.48, -1.94), top_offset=(0.0, +0.10))
+    chassis.add_tapered_box((1.62, 0.72), (1.42, 0.62), 0.06, "gunmetal", base_center=(0.0, 1.15, -1.90))  # Hood power bulge
+    chassis.add_tapered_box((2.00, 0.96), (1.88, 0.86), 1.68, "van_navy", base_center=(0.0, 0.48, -1.08))
+    # Recessed framed windshield + wiper blades + cab side windows + side mirrors on arms
+    ws_xf = mat4_trs(pos=(0.0, 1.58, -1.53), rot_deg=(24.0, 0.0, 0.0))
+    chassis.add_box((1.80, 0.68, 0.04), "rubber_black", center=(0.0, 0.0, 0.0), xform=ws_xf)
+    for wx in (-0.43, +0.43):
+        chassis.add_box((0.80, 0.56, 0.048), "glass_dark", center=(wx, 0.0, -0.005), xform=ws_xf)
+    chassis.add_box((1.97, 0.52, 0.62), "rubber_black", center=(0.0, 1.56, -1.08))
+    chassis.add_box((1.99, 0.44, 0.54), "glass_dark", center=(0.0, 1.57, -1.08))
+    # Louvered radiator grille + recessed headlight bezels + glowing headlights & amber fog/turn lamps
+    chassis.add_box((1.16, 0.36, 0.06), "rubber_black", center=(0.0, 0.78, -2.38))
+    for gy in (0.68, 0.76, 0.84, 0.92):
+        chassis.add_box((1.06, 0.032, 0.075), "steel_bright", center=(0.0, gy, -2.39))
     for sx in (-1, +1):
-        chassis.add_box((0.28, 0.18, 0.05), "emissive_headlight", center=(0.74 * sx, 0.84, -2.36))
-        chassis.add_box((0.16, 0.10, 0.05), "emissive_amber", center=(0.82 * sx, 0.62, -2.36))
-        chassis.add_box((0.12, 0.22, 0.08), "rubber_black", center=(1.04 * sx, 1.42, -1.35))  # Mirrors
+        chassis.add_box((0.34, 0.22, 0.06), "gunmetal", center=(0.74 * sx, 0.84, -2.38))
+        chassis.add_box((0.28, 0.16, 0.068), "emissive_headlight", center=(0.74 * sx, 0.84, -2.39))
+        chassis.add_box((0.18, 0.10, 0.065), "emissive_amber", center=(0.82 * sx, 0.61, -2.39))
+        # Mirror arm + mirror housing + reflective glass face
+        chassis.add_box((0.14, 0.04, 0.04), "gunmetal", center=(1.01 * sx, 1.38, -1.36))
+        chassis.add_box((0.10, 0.24, 0.10), "rubber_black", center=(1.09 * sx, 1.44, -1.36))
+        chassis.add_box((0.08, 0.20, 0.02), "safe_steel", center=(1.09 * sx, 1.44, -1.308))
+        # Sculpted front & rear rubber fender flares over wheel wells + side running boards
+        for wz in (-1.55, +1.42):
+            chassis.add_tapered_box((0.12, 0.92), (0.10, 0.72), 0.24, "rubber_black", base_center=(1.01 * sx, 0.58, wz))
+        chassis.add_box((0.12, 0.05, 1.95), "gunmetal", center=(1.02 * sx, 0.34, -0.06))
 
-    # Hollow Open Rear Cargo Bay (z=-0.65..+2.35, open at +Z!)
+    # Hollow Open Rear Cargo Bay (z=-0.65..+2.35, open at +Z!) + roof rack rails
     chassis.add_box((1.94, 1.66, 0.10), "van_navy", center=(0.0, 1.31, -0.68))  # Cab bulkhead wall
     chassis.add_box((0.10, 1.66, 3.05), "van_navy", center=(-0.96, 1.31, +0.82))  # Left cargo wall
     chassis.add_box((0.10, 1.66, 3.05), "van_navy", center=(+0.96, 1.31, +0.82))  # Right cargo wall
-    chassis.add_box((2.02, 0.10, 3.12), "van_navy", center=(0.0, 2.16, +0.80))  # Cargo roof
-    # Interior cargo ceiling lamp + Rear red brake lights
-    chassis.add_box((0.36, 0.04, 0.18), "emissive_headlight", center=(0.0, 2.09, +0.85))
+    chassis.add_tapered_box((2.02, 3.12), (1.92, 3.06), 0.12, "van_navy", base_center=(0.0, 2.14, +0.80))  # Chamfered cargo roof
+    # Tactical roof rack rails & crossbars
     for sx in (-1, +1):
-        chassis.add_box((0.10, 0.34, 0.05), "emissive_red", center=(0.96 * sx, 0.92, +2.36))
+        chassis.add_box((0.05, 0.07, 2.75), "gunmetal", center=(0.86 * sx, 2.29, +0.80))
+    for rz in (-0.35, +0.80, +1.95):
+        chassis.add_box((1.76, 0.04, 0.06), "steel_bright", center=(0.0, 2.31, rz))
+    # Interior cargo ceiling lamp + recessed rear brake/amber/reverse tail clusters
+    chassis.add_box((0.38, 0.04, 0.18), "emissive_headlight", center=(0.0, 2.09, +0.85))
+    for sx in (-1, +1):
+        chassis.add_box((0.12, 0.44, 0.06), "rubber_black", center=(0.96 * sx, 0.94, +2.36))
+        chassis.add_box((0.09, 0.24, 0.068), "emissive_red", center=(0.96 * sx, 1.01, +2.37))
+        chassis.add_box((0.09, 0.10, 0.068), "emissive_amber", center=(0.96 * sx, 0.81, +2.37))
 
     van_idx = scene.add_node("VanChassis", mesh=chassis)
 
@@ -2196,7 +2433,9 @@ def gen_prop_team_van(out_path: Path) -> int:
     for side, dname in ((-1, "RearDoorLeft"), (+1, "RearDoorRight")):
         door_mb = MeshBuilder(f"{dname}Mesh")
         door_mb.add_box((0.92, 1.58, 0.07), "van_navy", center=(0.46 * (-side), 0.0, 0.0))
-        door_mb.add_box((0.64, 0.52, 0.09), "glass_dark", center=(0.46 * (-side), 0.36, 0.0))
+        door_mb.add_box((0.68, 0.56, 0.08), "rubber_black", center=(0.46 * (-side), 0.36, 0.0))
+        door_mb.add_box((0.62, 0.50, 0.092), "glass_dark", center=(0.46 * (-side), 0.36, 0.0))
+        door_mb.add_box((0.04, 0.18, 0.095), "steel_bright", center=(0.80 * (-side), -0.12, 0.0))
         scene.add_node(
             dname,
             mesh=door_mb,
@@ -2205,7 +2444,7 @@ def gen_prop_team_van(out_path: Path) -> int:
             rotation_deg=(0.0, -108.0 * side, 0.0),
         )
 
-    # 4 Wheels (r=0.38 -> center at Y=0.38 so tires kiss Y=0.0)
+    # 4 16-segment sculpted alloy wheels (r=0.38 -> center at Y=0.38 so tires kiss Y=0.0)
     wheel_specs = [
         ("WheelFL", (-0.98, 0.38, -1.55)),
         ("WheelFR", (+0.98, 0.38, -1.55)),
@@ -2223,8 +2462,8 @@ def gen_prop_team_van(out_path: Path) -> int:
 
     btn_mb = MeshBuilder("RetreatButtonMesh")
     btn_xf = mat4_trs(pos=(0.07, -0.02, 0.0), rot_deg=(0.0, 0.0, -90.0))
-    btn_mb.add_cylinder(0.058, 0.058, 0.022, "gunmetal", segments=10, base_center=(0.0, 0.0, 0.0), xform=btn_xf)
-    btn_mb.add_cylinder(0.046, 0.042, 0.042, "emissive_red", segments=10, base_center=(0.0, 0.020, 0.0), xform=btn_xf)
+    btn_mb.add_cylinder(0.058, 0.058, 0.022, "gunmetal", segments=12, base_center=(0.0, 0.0, 0.0), xform=btn_xf)
+    btn_mb.add_cylinder(0.046, 0.042, 0.042, "emissive_red", segments=12, base_center=(0.0, 0.020, 0.0), xform=btn_xf)
     scene.add_node("RetreatButton", mesh=btn_mb, parent=btn_box_idx)
 
     return scene.save(out_path)
@@ -2233,24 +2472,59 @@ def gen_prop_team_van(out_path: Path) -> int:
 def gen_prop_stealable_sedan(out_path: Path) -> int:
     """
     props/stealable_sedan.glb
-    Low-poly rich-house stealable sedan (front -Z, wheels touching Y=0).
+    Sculpted luxury crimson executive coupe-sedan (front -Z, 16-segment gold-spoke wheels touching Y=0).
     Nodes: SedanBody, WheelFL, WheelFR, WheelRL, WheelRR.
     """
     scene = GLTFSceneBuilder("StealableSedan")
     body = MeshBuilder("SedanBodyMesh")
-    # Sleek crimson metallic lower chassis + tapered greenhouse cabin
-    body.add_tapered_box((1.84, 4.30), (1.80, 4.18), 0.54, "crowbar_red", base_center=(0.0, 0.30, 0.0))
-    body.add_tapered_box((1.68, 2.15), (1.42, 1.55), 0.54, "crowbar_red", base_center=(0.0, 0.84, +0.08))
-    # Tinted cabin windows (front/rear/sides)
-    body.add_tapered_box((1.52, 2.18), (1.30, 1.58), 0.44, "glass_dark", base_center=(0.0, 0.86, +0.08))
-    body.add_tapered_box((1.70, 2.02), (1.44, 1.48), 0.44, "glass_dark", base_center=(0.0, 0.86, +0.08))
-    # Bumpers + gold grille trim + glowing headlights & brake lights
-    body.add_box((1.88, 0.16, 0.14), "rubber_black", center=(0.0, 0.34, -2.18))
-    body.add_box((1.88, 0.16, 0.14), "rubber_black", center=(0.0, 0.34, +2.18))
-    body.add_box((0.88, 0.22, 0.05), "gold_shiny", center=(0.0, 0.56, -2.15))
+    # Sculpted 3-volume executive sedan silhouette: sloped nose (-Z), belted cabin waist, sculpted rear deck (+Z)
+    body.add_tapered_box(
+        (1.82, 1.44),
+        (1.72, 1.38),
+        0.50,
+        "crowbar_red",
+        base_center=(0.0, 0.30, -1.42),
+        top_offset=(0.0, +0.06),
+    )
+    body.add_tapered_box((1.50, 1.18), (1.34, 1.08), 0.055, "crowbar_red", base_center=(0.0, 0.80, -1.36))  # Sculpted hood dome
+    body.add_tapered_box((1.86, 1.54), (1.82, 1.52), 0.56, "crowbar_red", base_center=(0.0, 0.30, +0.02))
+    body.add_tapered_box((1.84, 1.36), (1.76, 1.28), 0.53, "crowbar_red", base_center=(0.0, 0.30, +1.44))
+    # Rear subtle lip spoiler + twin chrome exhaust tips + front/rear license plates
+    body.add_box((1.62, 0.05, 0.11), "gunmetal", center=(0.0, 0.85, +2.02))
+    body.add_tapered_box((1.90, 0.18), (1.84, 0.14), 0.17, "rubber_black", base_center=(0.0, 0.26, -2.17))
+    body.add_tapered_box((1.90, 0.18), (1.84, 0.14), 0.17, "rubber_black", base_center=(0.0, 0.26, +2.16))
+    body.add_box((0.36, 0.11, 0.025), "appliance_white", center=(0.0, 0.38, -2.26))
+    body.add_box((0.36, 0.11, 0.025), "ziptie_yellow", center=(0.0, 0.48, +2.15))
+
+    # Aerodynamic greenhouse cabin + framed front/rear windshields + B-pillar side window frames
+    body.add_tapered_box((1.68, 2.16), (1.38, 1.46), 0.54, "crowbar_red", base_center=(0.0, 0.84, +0.06))
+    body.add_tapered_box((1.54, 2.20), (1.28, 1.50), 0.44, "glass_dark", base_center=(0.0, 0.87, +0.06))
+    body.add_tapered_box((1.70, 2.02), (1.40, 1.38), 0.43, "glass_dark", base_center=(0.0, 0.87, +0.06))
+    # B-pillar & door trim + side mirrors + door handles + flared wheel-well arches
     for sx in (-1, +1):
-        body.add_box((0.30, 0.14, 0.05), "emissive_headlight", center=(0.66 * sx, 0.62, -2.15))
-        body.add_box((0.34, 0.14, 0.05), "emissive_red", center=(0.64 * sx, 0.64, +2.15))
+        body.add_box((0.03, 0.44, 0.09), "rubber_black", center=(0.82 * sx, 1.08, +0.08))  # Blacked-out B-pillar
+        body.add_box((0.025, 0.04, 1.52), "gold_shiny", center=(0.93 * sx, 0.56, +0.02))  # Chrome/gold rocker spear
+        body.add_box((0.03, 0.035, 0.13), "gold_shiny", center=(0.93 * sx, 0.74, -0.18))  # Front door handle
+        body.add_box((0.03, 0.035, 0.13), "gold_shiny", center=(0.93 * sx, 0.74, +0.46))  # Rear door handle
+        body.add_box((0.14, 0.09, 0.09), "crowbar_red", center=(0.93 * sx, 0.94, -0.74))  # Side mirror shell
+        body.add_box((0.10, 0.07, 0.02), "safe_steel", center=(0.94 * sx, 0.94, -0.692))
+        for wz in (-1.34, +1.34):
+            body.add_tapered_box((0.10, 0.80), (0.08, 0.62), 0.20, "rubber_black", base_center=(0.91 * sx, 0.48, wz))
+        ex_xf = mat4_trs(pos=(0.56 * sx, 0.25, +2.20), rot_deg=(90.0, 0.0, 0.0))
+        body.add_cylinder(0.034, 0.034, 0.11, "steel_bright", segments=10, base_center=(0.0, 0.0, 0.0), xform=ex_xf)
+
+    # Recessed Luxury Grille + Projector Headlights (-Z) & Full-Width LED Taillight Cluster (+Z)
+    body.add_box((0.92, 0.24, 0.05), "rubber_black", center=(0.0, 0.54, -2.14))
+    body.add_box((0.86, 0.20, 0.056), "gold_shiny", center=(0.0, 0.54, -2.145))
+    for gx in (-0.30, -0.15, 0.0, +0.15, +0.30):
+        body.add_box((0.03, 0.18, 0.062), "gunmetal", center=(gx, 0.54, -2.148))
+    for sx in (-1, +1):
+        body.add_box((0.36, 0.15, 0.05), "gunmetal", center=(0.65 * sx, 0.61, -2.13))
+        body.add_box((0.30, 0.11, 0.058), "emissive_headlight", center=(0.65 * sx, 0.61, -2.14))
+        body.add_box((0.14, 0.06, 0.058), "emissive_amber", center=(0.76 * sx, 0.46, -2.14))
+        body.add_box((0.40, 0.15, 0.05), "rubber_black", center=(0.63 * sx, 0.64, +2.12))
+        body.add_box((0.35, 0.12, 0.058), "emissive_red", center=(0.63 * sx, 0.64, +2.13))
+    body.add_box((0.88, 0.035, 0.055), "emissive_red", center=(0.0, 0.67, +2.125))  # Sleek luxury lightbar strip
     s_idx = scene.add_node("SedanBody", mesh=body)
 
     for wname, wpos in [
@@ -2354,30 +2628,58 @@ def gen_prop_evidence_table(out_path: Path) -> int:
 def gen_prop_bed_single(out_path: Path) -> int:
     """
     props/bed_single.glb
-    Cozy suburban/mansion single bed (base at Y=0, ~1.12m W x 0.80m H x 2.06m L).
+    Hero cozy suburban/mansion single bed with slatted walnut headboard, turned finial posts,
+    piped mattress, twin fluffed pillows & draped quilted duvet (base at Y=0, ~1.14m W x 0.86m H x 2.06m L).
     Nodes: BedFrame, Mattress, Pillow, Blanket.
     """
     scene = GLTFSceneBuilder("BedSingle")
     frame = MeshBuilder("BedFrameMesh")
-    for lx in (-0.51, +0.51):
-        for lz, lh in ((-0.98, 0.80), (+0.98, 0.56)):
-            frame.add_box((0.08, lh, 0.08), "wood_walnut", center=(lx, lh * 0.5, lz))
-    frame.add_box((1.10, 0.14, 2.02), "wood_warm", center=(0.0, 0.25, 0.0))
-    frame.add_box((1.10, 0.44, 0.06), "wood_walnut", center=(0.0, 0.56, -0.98))  # Headboard (-Z)
-    frame.add_box((1.10, 0.24, 0.06), "wood_walnut", center=(0.0, 0.44, +0.98))  # Footboard (+Z)
+    # 4 chamfered walnut corner posts grounded at Y=0.000 + decorative turned top finials
+    for lx in (-0.52, +0.52):
+        for lz, lh in ((-0.98, 0.80), (+0.98, 0.54)):
+            frame.add_tapered_box((0.082, 0.082), (0.072, 0.072), lh, "wood_walnut", base_center=(lx, 0.0, lz))
+            frame.add_cylinder(0.044, 0.032, 0.024, "wood_warm", segments=10, base_center=(lx, lh, lz))
+            frame.add_uv_sphere(0.034, "wood_walnut", center=(lx, lh + 0.042, lz), segments=10, rings_count=5)
+    # Beveled side apron rails & recessed slat deck
+    frame.add_box((1.08, 0.14, 1.98), "wood_warm", center=(0.0, 0.24, 0.0))
+    for sx in (-1, +1):
+        frame.add_box((0.036, 0.16, 1.92), "wood_walnut", center=(0.53 * sx, 0.245, 0.0))
+    # Architectural slatted headboard (-Z, z=-0.98): lower rail, crowned arch top rail & 7 vertical slats
+    frame.add_box((0.98, 0.10, 0.056), "wood_walnut", center=(0.0, 0.37, -0.98))
+    frame.add_tapered_box((1.06, 0.068), (1.02, 0.056), 0.065, "wood_walnut", base_center=(0.0, 0.755, -0.98))
+    for sx_i in range(-3, 4):
+        frame.add_box((0.068, 0.34, 0.032), "wood_warm", center=(sx_i * 0.135, 0.59, -0.98))
+    # Recessed-panel footboard (+Z, z=+0.98)
+    frame.add_box((0.98, 0.065, 0.056), "wood_walnut", center=(0.0, 0.34, +0.98))
+    frame.add_box((1.02, 0.058, 0.062), "wood_walnut", center=(0.0, 0.51, +0.98))
+    frame.add_box((0.88, 0.12, 0.034), "wood_warm", center=(0.0, 0.425, +0.98))
     f_idx = scene.add_node("BedFrame", mesh=frame)
 
     matt = MeshBuilder("MattressMesh")
-    matt.add_tapered_box((1.02, 1.88), (0.98, 1.84), 0.16, "cloth_civ_cream", base_center=(0.0, 0.32, 0.0))
+    matt.add_tapered_box((1.02, 1.88), (1.00, 1.86), 0.14, "cloth_civ_cream", base_center=(0.0, 0.31, 0.0))
+    matt.add_tapered_box((1.00, 1.86), (0.95, 1.81), 0.032, "paper_white", base_center=(0.0, 0.45, 0.0))
     m_idx = scene.add_node("Mattress", mesh=matt, parent=f_idx)
 
+    # Layered fluffed bolster & angled sleeping pillow with rounded capsule lofting
     pil = MeshBuilder("PillowMesh")
-    pil.add_tapered_box((0.68, 0.34), (0.58, 0.26), 0.11, "paper_white", base_center=(0.0, 0.47, -0.68))
+    pil.add_tapered_box((0.76, 0.32), (0.68, 0.25), 0.075, "cloth_civ_cream", base_center=(0.0, 0.478, -0.73))
+    up_pil_xf = mat4_trs(pos=(0.0, 0.545, -0.66), rot_deg=(11.0, 0.0, 0.0))
+    pil.add_tapered_box((0.68, 0.34), (0.56, 0.24), 0.088, "paper_white", base_center=(0.0, -0.02, 0.0), xform=up_pil_xf)
+    pil_cap_xf = mat4_mul(up_pil_xf, mat4_trs(pos=(-0.24, 0.025, 0.0), rot_deg=(0.0, 0.0, -90.0)))
+    pil.add_pill_capsule(0.052, 0.48, "paper_white", segments=10, cap_rings=3, base_center=(0.0, 0.0, 0.0), scale_xz=(1.0, 2.3), xform=pil_cap_xf)
     scene.add_node("Pillow", mesh=pil, parent=m_idx)
 
+    # Draped quilted duvet blanket with overhanging side skirts, baffle quilting & crisp folded sheet cuff
     blk = MeshBuilder("BlanketMesh")
-    blk.add_tapered_box((1.05, 1.28), (1.00, 1.24), 0.18, "cloth_civ_teal", base_center=(0.0, 0.325, +0.28))
-    blk.add_box((1.06, 0.04, 0.18), "paper_white", center=(0.0, 0.495, -0.27))  # Folded sheet cuff
+    blk.add_tapered_box((1.07, 1.28), (1.02, 1.24), 0.185, "cloth_civ_teal", base_center=(0.0, 0.315, +0.28))
+    for sx in (-1, +1):
+        drape_xf = mat4_trs(pos=(0.532 * sx, 0.37, +0.28), rot_deg=(0.0, 0.0, -7.0 * sx))
+        blk.add_box((0.036, 0.21, 1.24), "cloth_civ_teal", center=(0.0, 0.0, 0.0), xform=drape_xf)
+    # Soft quilted top baffle puffs
+    for qz in (-0.06, +0.22, +0.50, +0.76):
+        blk.add_tapered_box((0.96, 0.22), (0.90, 0.18), 0.024, "cloth_civ_teal", base_center=(0.0, 0.498, qz))
+    # Folded white sheet turn-down cuff at head of blanket
+    blk.add_tapered_box((1.08, 0.20), (1.04, 0.17), 0.044, "paper_white", base_center=(0.0, 0.488, -0.26))
     scene.add_node("Blanket", mesh=blk, parent=m_idx)
     return scene.save(out_path)
 
@@ -2435,27 +2737,36 @@ def gen_prop_closet_wardrobe(out_path: Path) -> int:
 def gen_prop_bush_foliage(out_path: Path) -> int:
     """
     props/bush_foliage.glb
-    Lush multi-clustered faceted green shrub for yard corpse HidingSpot3D (base at Y=0, ~1.76m W x 1.24m H).
+    Lush multi-clustered 10-lobed faceted green shrub for yard corpse HidingSpot3D (base at Y=0, ~1.78m W x 1.26m H).
     Nodes: BushStems, FoliageCluster.
     """
     scene = GLTFSceneBuilder("BushFoliage")
     stems = MeshBuilder("BushStemsMesh")
-    for sx, sz, rot_z in ((-0.22, -0.10, 16.0), (+0.24, +0.12, -18.0), (0.0, -0.05, 5.0)):
-        st_xf = mat4_trs(pos=(sx, 0.0, sz), rot_deg=(0.0, 0.0, rot_z))
-        stems.add_cylinder(0.065, 0.040, 0.42, "wood_walnut", segments=6, base_center=(0.0, 0.0, 0.0), xform=st_xf)
+    for sx, sz, rx, rz in (
+        (-0.22, -0.10, 8.0, 16.0),
+        (+0.24, +0.12, -10.0, -18.0),
+        (0.0, -0.05, 12.0, 5.0),
+        (-0.12, +0.18, -14.0, 12.0),
+        (+0.14, -0.16, 14.0, -11.0),
+    ):
+        st_xf = mat4_trs(pos=(sx, 0.0, sz), rot_deg=(rx, 0.0, rz))
+        stems.add_cylinder(0.068, 0.036, 0.46, "wood_walnut", segments=8, base_center=(0.0, 0.0, 0.0), xform=st_xf)
     st_idx = scene.add_node("BushStems", mesh=stems)
 
     leaves = MeshBuilder("FoliageClusterMesh")
     lobe_specs = [
         ((0.0, 0.62, 0.0), 0.62, (1.22, 0.92, 1.15), "foliage_mid"),
-        ((-0.46, 0.48, -0.18), 0.46, (1.05, 0.88, 1.00), "foliage_dark"),
-        ((+0.48, 0.50, -0.14), 0.45, (1.05, 0.90, 1.02), "foliage_bright"),
-        ((-0.34, 0.46, +0.34), 0.44, (1.08, 0.85, 0.98), "foliage_mid"),
-        ((+0.36, 0.44, +0.32), 0.43, (1.04, 0.85, 1.00), "foliage_dark"),
-        ((0.04, 0.88, -0.06), 0.38, (1.12, 0.82, 1.06), "foliage_bright"),
+        ((-0.48, 0.48, -0.18), 0.46, (1.06, 0.88, 1.02), "foliage_dark"),
+        ((+0.50, 0.50, -0.14), 0.45, (1.06, 0.90, 1.02), "foliage_bright"),
+        ((-0.36, 0.45, +0.36), 0.44, (1.08, 0.85, 0.98), "foliage_mid"),
+        ((+0.38, 0.44, +0.34), 0.43, (1.04, 0.85, 1.00), "foliage_dark"),
+        ((0.02, 0.42, -0.44), 0.40, (1.10, 0.84, 0.96), "foliage_mid"),
+        ((-0.24, 0.80, +0.08), 0.36, (1.08, 0.84, 1.02), "foliage_bright"),
+        ((+0.26, 0.78, -0.06), 0.35, (1.04, 0.84, 1.04), "foliage_mid"),
+        ((0.04, 0.92, -0.04), 0.38, (1.12, 0.82, 1.06), "foliage_bright"),
     ]
     for lpos, lrad, lscale, lmat in lobe_specs:
-        leaves.add_uv_sphere(lrad, lmat, center=lpos, segments=7, rings_count=4, scale=lscale)
+        leaves.add_uv_sphere(lrad, lmat, center=lpos, segments=9, rings_count=5, scale=lscale)
     scene.add_node("FoliageCluster", mesh=leaves, parent=st_idx)
     return scene.save(out_path)
 
@@ -2548,19 +2859,27 @@ def gen_weapon_npc_swat_rifle(out_path: Path) -> int:
 
 
 def gen_prop_pine_tree(out_path: Path) -> int:
-    """Muck-style stacked faceted conifer tree (~4.45m tall, base at Y=0)."""
+    """Lush 6-tier sculpted faceted conifer pine tree with root buttresses & boughs (~4.60m tall, base at Y=0)."""
     scene = GLTFSceneBuilder("PineTree")
     trunk = MeshBuilder("TreeTrunkMesh")
-    trunk.add_cylinder(0.26, 0.18, 0.35, "wood_walnut", segments=8, base_center=(0.0, 0.0, 0.0))
-    trunk.add_cylinder(0.18, 0.11, 1.35, "wood_walnut", segments=8, base_center=(0.0, 0.35, 0.0))
+    trunk.add_cylinder(0.30, 0.19, 0.42, "wood_walnut", segments=10, base_center=(0.0, 0.0, 0.0))
+    for r_ang in (0.0, 90.0, 180.0, 270.0):
+        rt_xf = mat4_trs(pos=(0.0, 0.0, 0.0), rot_deg=(0.0, r_ang, 28.0))
+        trunk.add_tapered_box((0.12, 0.10), (0.06, 0.05), 0.38, "wood_walnut", base_center=(0.14, 0.0, 0.0), xform=rt_xf)
+    trunk.add_cylinder(0.19, 0.11, 1.48, "wood_walnut", segments=10, base_center=(0.0, 0.42, 0.0))
+    for by, b_ang in ((0.95, 25.0), (1.32, 145.0), (1.65, 265.0)):
+        b_xf = mat4_trs(pos=(0.0, by, 0.0), rot_deg=(0.0, b_ang, -56.0))
+        trunk.add_cylinder(0.065, 0.032, 0.55, "wood_walnut", segments=6, base_center=(0.0, 0.0, 0.0), xform=b_xf)
     t_idx = scene.add_node("TreeTrunk", mesh=trunk)
 
     canopy = MeshBuilder("PineCanopyMesh")
     tiers = [
-        (0.95, 1.38, 0.22, 1.25, "foliage_dark", 0.0),
-        (1.75, 1.15, 0.18, 1.15, "foliage_mid", 16.0),
-        (2.50, 0.90, 0.12, 1.08, "foliage_mid", 32.0),
-        (3.22, 0.64, 0.02, 1.18, "foliage_bright", 48.0),
+        (0.92, 1.45, 0.34, 1.02, "foliage_dark", 0.0),
+        (1.54, 1.26, 0.28, 0.96, "foliage_dark", 18.0),
+        (2.14, 1.06, 0.22, 0.92, "foliage_mid", 36.0),
+        (2.70, 0.86, 0.16, 0.88, "foliage_mid", 54.0),
+        (3.24, 0.64, 0.10, 0.82, "foliage_bright", 72.0),
+        (3.78, 0.42, 0.015, 0.82, "foliage_bright", 90.0),
     ]
     for y0, r_bot, r_top, h, mat, yaw in tiers:
         canopy.add_cylinder(
@@ -2568,7 +2887,7 @@ def gen_prop_pine_tree(out_path: Path) -> int:
             r_top,
             h,
             mat,
-            segments=7,
+            segments=9,
             base_center=(0.0, 0.0, 0.0),
             xform=mat4_trs(pos=(0.0, y0, 0.0), rot_deg=(0.0, yaw, 0.0)),
         )
@@ -2577,100 +2896,184 @@ def gen_prop_pine_tree(out_path: Path) -> int:
 
 
 def gen_prop_oak_tree(out_path: Path) -> int:
-    """Muck / How-to-Fish broad faceted deciduous yard tree (~4.15m tall, base at Y=0)."""
+    """Broad sculpted deciduous yard oak tree with flared roots, 4 boughs & 8 canopy crowns (~4.20m tall, base at Y=0)."""
     scene = GLTFSceneBuilder("OakTree")
     trunk = MeshBuilder("TreeTrunkMesh")
-    trunk.add_cylinder(0.30, 0.21, 0.45, "wood_walnut", segments=8, base_center=(0.0, 0.0, 0.0))
-    trunk.add_cylinder(0.21, 0.16, 1.35, "wood_walnut", segments=8, base_center=(0.0, 0.45, 0.0))
-    for bx, bz, rx, rz in ((-0.04, 0.0, 12.0, 26.0), (+0.04, -0.03, -18.0, -24.0), (0.0, +0.04, 24.0, -8.0)):
-        b_xf = mat4_trs(pos=(bx, 1.60, bz), rot_deg=(rx, 0.0, rz))
-        trunk.add_cylinder(0.11, 0.06, 0.85, "wood_walnut", segments=6, base_center=(0.0, 0.0, 0.0), xform=b_xf)
+    trunk.add_cylinder(0.34, 0.22, 0.48, "wood_walnut", segments=10, base_center=(0.0, 0.0, 0.0))
+    trunk.add_cylinder(0.22, 0.16, 1.38, "wood_walnut", segments=10, base_center=(0.0, 0.48, 0.0))
+    for bx, bz, rx, rz in (
+        (-0.04, 0.0, 14.0, 28.0),
+        (+0.04, -0.03, -18.0, -26.0),
+        (0.0, +0.04, 26.0, -8.0),
+        (-0.03, -0.04, -22.0, 16.0),
+    ):
+        b_xf = mat4_trs(pos=(bx, 1.62, bz), rot_deg=(rx, 0.0, rz))
+        trunk.add_cylinder(0.115, 0.055, 0.92, "wood_walnut", segments=8, base_center=(0.0, 0.0, 0.0), xform=b_xf)
     t_idx = scene.add_node("TreeTrunk", mesh=trunk)
 
     canopy = MeshBuilder("OakCanopyMesh")
     crowns = [
-        ((0.0, 2.85, 0.0), 1.05, (1.15, 0.95, 1.12), "foliage_mid"),
-        ((-0.72, 2.48, -0.25), 0.76, (1.05, 0.88, 1.00), "foliage_dark"),
-        ((+0.74, 2.55, -0.20), 0.74, (1.02, 0.90, 1.04), "foliage_bright"),
-        ((-0.45, 2.52, +0.58), 0.72, (1.06, 0.86, 0.98), "foliage_mid"),
-        ((+0.48, 2.45, +0.52), 0.70, (1.00, 0.86, 1.02), "foliage_dark"),
-        ((0.05, 3.55, -0.08), 0.66, (1.10, 0.85, 1.05), "foliage_bright"),
+        ((0.0, 2.86, 0.0), 1.06, (1.16, 0.95, 1.12), "foliage_mid"),
+        ((-0.74, 2.48, -0.26), 0.78, (1.06, 0.88, 1.00), "foliage_dark"),
+        ((+0.76, 2.55, -0.22), 0.76, (1.04, 0.90, 1.04), "foliage_bright"),
+        ((-0.46, 2.52, +0.60), 0.74, (1.06, 0.86, 0.98), "foliage_mid"),
+        ((+0.50, 2.45, +0.54), 0.72, (1.02, 0.86, 1.02), "foliage_dark"),
+        ((0.02, 2.46, -0.72), 0.68, (1.04, 0.85, 1.00), "foliage_mid"),
+        ((-0.32, 3.25, -0.18), 0.62, (1.06, 0.84, 1.02), "foliage_bright"),
+        ((0.06, 3.58, -0.06), 0.68, (1.10, 0.85, 1.05), "foliage_bright"),
     ]
     for cpos, crad, cscale, cmat in crowns:
-        canopy.add_uv_sphere(crad, cmat, center=cpos, segments=7, rings_count=4, scale=cscale)
+        canopy.add_uv_sphere(crad, cmat, center=cpos, segments=9, rings_count=5, scale=cscale)
     scene.add_node("OakCanopy", mesh=canopy, parent=t_idx)
     return scene.save(out_path)
 
 
 def gen_prop_street_mailbox(out_path: Path) -> int:
-    """Suburban curbside mailbox (~1.18m tall, base at Y=0)."""
+    """
+    props/street_mailbox.glb
+    Hero suburban curbside rural mailbox with chamfered cedar post, 45-deg timber corbel bracket,
+    14-seg curved dome vault, address plaque, door latch & red signal flag (~1.20m tall, base at Y=0).
+    Nodes: MailboxPost, MailboxVault, SignalFlag.
+    """
     scene = GLTFSceneBuilder("StreetMailbox")
     post = MeshBuilder("MailboxPostMesh")
-    post.add_box((0.10, 0.92, 0.10), "wood_warm", center=(0.0, 0.46, 0.0))
-    post.add_box((0.12, 0.06, 0.44), "wood_walnut", center=(0.0, 0.90, -0.02))
+    # Grounded walnut curb plinth at Y=0.000 + vertical cedar post (z=+0.11) + pyramid cap
+    post.add_tapered_box((0.16, 0.16), (0.13, 0.13), 0.075, "wood_walnut", base_center=(0.0, 0.0, +0.11))
+    post.add_box((0.105, 0.91, 0.105), "wood_warm", center=(0.0, 0.525, +0.11))
+    post.add_tapered_box((0.125, 0.125), (0.035, 0.035), 0.048, "wood_walnut", base_center=(0.0, 0.98, +0.11))
+    # Horizontal cantilever cross-arm + 45-deg diagonal timber support bracket + carriage bolts
+    post.add_box((0.11, 0.062, 0.48), "wood_walnut", center=(0.0, 0.895, -0.04))
+    post.add_tapered_box((0.20, 0.46), (0.22, 0.48), 0.022, "wood_warm", base_center=(0.0, 0.926, -0.02))
+    brace_xf = mat4_trs(pos=(0.0, 0.755, -0.02), rot_deg=(44.0, 0.0, 0.0))
+    post.add_box((0.078, 0.28, 0.062), "wood_walnut", center=(0.0, 0.0, 0.0), xform=brace_xf)
+    for sx in (-1, +1):
+        for by, bz in ((0.895, +0.11), (0.675, +0.11)):
+            b_xf = mat4_trs(pos=(0.056 * sx, by, bz), rot_deg=(0.0, 0.0, -90.0 * sx))
+            post.add_cylinder(0.011, 0.011, 0.010, "cast_iron", segments=6, base_center=(0.0, 0.0, 0.0), xform=b_xf)
     p_idx = scene.add_node("MailboxPost", mesh=post)
 
     vault = MeshBuilder("MailboxVaultMesh")
-    vault.add_box((0.24, 0.13, 0.50), "van_navy", center=(0.0, 0.995, -0.02))
-    arch_xf = mat4_trs(pos=(0.0, 1.06, +0.23), rot_deg=(-90.0, 0.0, 0.0))
-    vault.add_cylinder(0.12, 0.12, 0.50, "van_navy", segments=10, base_center=(0.0, 0.0, 0.0), xform=arch_xf)
-    vault.add_box((0.18, 0.03, 0.02), "steel_bright", center=(0.0, 1.03, -0.275))
+    # Classic curved-dome steel vault (z=-0.27..+0.23) + rolled front/rear arch ribs
+    vault.add_box((0.24, 0.125, 0.50), "van_navy", center=(0.0, 1.01, -0.02))
+    arch_xf = mat4_trs(pos=(0.0, 1.07, +0.23), rot_deg=(-90.0, 0.0, 0.0))
+    vault.add_cylinder(0.12, 0.12, 0.50, "van_navy", segments=14, base_center=(0.0, 0.0, 0.0), xform=arch_xf)
+    for rz in (+0.005, +0.482):
+        vault.add_cylinder(0.125, 0.125, 0.016, "galvanized_matte", segments=14, base_center=(0.0, rz, 0.0), xform=arch_xf)
+    # Front (-Z) recessed mail door seam, brass address plaque, bottom hinge & arched pull handle latch
+    door_xf = mat4_trs(pos=(0.0, 1.07, -0.268), rot_deg=(-90.0, 0.0, 0.0))
+    vault.add_cylinder(0.112, 0.112, 0.010, "galvanized_rib", segments=14, base_center=(0.0, 0.0, 0.0), xform=door_xf)
+    vault.add_box((0.225, 0.115, 0.010), "galvanized_rib", center=(0.0, 1.01, -0.273))
+    vault.add_box((0.15, 0.042, 0.010), "appliance_white", center=(0.0, 1.03, -0.281))
+    vault.add_box((0.13, 0.014, 0.012), "gold_shiny", center=(0.0, 1.03, -0.283))
+    vault.add_box((0.16, 0.016, 0.016), "cast_iron", center=(0.0, 0.952, -0.278))  # Bottom door hinge bar
+    vault.add_box((0.068, 0.018, 0.028), "steel_bright", center=(0.0, 1.158, -0.288))  # Top pull latch
+    # Side embossed address strip
+    for sx in (-1, +1):
+        vault.add_box((0.008, 0.036, 0.24), "appliance_white", center=(0.123 * sx, 1.01, +0.04))
     v_idx = scene.add_node("MailboxVault", mesh=vault, parent=p_idx)
 
     flag = MeshBuilder("SignalFlagMesh")
-    flag.add_box((0.015, 0.18, 0.022), "cloth_crimson", center=(+0.132, 1.07, -0.12))
-    flag.add_box((0.016, 0.055, 0.075), "cloth_crimson", center=(+0.132, 1.145, -0.095))
+    piv_xf = mat4_trs(pos=(+0.125, 1.005, -0.14), rot_deg=(0.0, 0.0, -90.0))
+    flag.add_cylinder(0.018, 0.018, 0.014, "steel_bright", segments=8, base_center=(0.0, 0.0, 0.0), xform=piv_xf)
+    flag.add_box((0.014, 0.195, 0.022), "cloth_crimson", center=(+0.134, 1.092, -0.14))
+    flag.add_box((0.015, 0.058, 0.088), "cloth_crimson", center=(+0.134, 1.162, -0.105))
     scene.add_node("SignalFlag", mesh=flag, parent=v_idx)
     return scene.save(out_path)
 
 
 def gen_prop_trash_bin(out_path: Path) -> int:
-    """Ribbed cylindrical street/alley trash bin (~0.96m tall, base at Y=0)."""
+    """
+    props/trash_bin.glb
+    Matte-galvanized fluted cylindrical street/alley trash can (roughness=0.58 — zero white headlight blowout!,
+    16-seg drum, 12 vertical fluted ribs, rolled hoop beads & stepped beveled lid; ~0.96m tall, base at Y=0).
+    Nodes: BinBody, BinLid.
+    """
     scene = GLTFSceneBuilder("TrashBin")
     body = MeshBuilder("BinBodyMesh")
-    body.add_cylinder(0.25, 0.29, 0.84, "safe_steel", segments=10, base_center=(0.0, 0.0, 0.0))
-    for ry in (0.22, 0.46, 0.70):
-        body.add_torus(0.275, 0.014, "gunmetal", center=(0.0, ry, 0.0), major_segs=10, minor_segs=5)
+    # Heavy rolled bottom chime skirt grounded at Y=0.000 + 16-seg tapered matte-galvanized barrel
+    body.add_cylinder(0.254, 0.258, 0.044, "galvanized_rib", segments=16, base_center=(0.0, 0.0, 0.0))
+    body.add_cylinder(0.248, 0.284, 0.80, "galvanized_matte", segments=16, base_center=(0.0, 0.040, 0.0))
+    # 12 vertical fluted stiffening ribs radiating around the tapered drum
+    for ri in range(12):
+        yaw = ri * 30.0
+        rib_xf = mat4_mul(
+            mat4_rot_y(math.radians(yaw)),
+            mat4_trs(pos=(0.0, 0.44, -0.266), rot_deg=(2.6, 0.0, 0.0)),
+        )
+        body.add_tapered_box((0.026, 0.018), (0.022, 0.016), 0.64, "galvanized_rib", base_center=(0.0, -0.32, 0.0), xform=rib_xf)
+    # 2 horizontal rolled hoop beads + rolled top lip torus
+    for ry, rr in ((0.27, 0.264), (0.61, 0.279), (0.84, 0.288)):
+        body.add_torus(rr, 0.011, "galvanized_rib", center=(0.0, ry, 0.0), major_segs=16, minor_segs=5)
+    # Twin sculpted D-loop side carry handles
     for sx in (-1, +1):
-        body.add_box((0.04, 0.12, 0.08), "gunmetal", center=(0.295 * sx, 0.68, 0.0))
+        body.add_box((0.028, 0.026, 0.10), "galvanized_rib", center=(0.286 * sx, 0.725, 0.0))
+        body.add_box((0.028, 0.026, 0.10), "galvanized_rib", center=(0.280 * sx, 0.635, 0.0))
+        body.add_cylinder(0.011, 0.011, 0.115, "galvanized_rib", segments=8, base_center=(0.304 * sx, 0.622, 0.0))
     b_idx = scene.add_node("BinBody", mesh=body)
 
     lid = MeshBuilder("BinLidMesh")
-    lid_xf = mat4_trs(pos=(0.0, 0.85, 0.0), rot_deg=(3.0, 0.0, -4.0))
-    lid.add_cylinder(0.31, 0.27, 0.055, "gunmetal", segments=10, base_center=(0.0, 0.0, 0.0), xform=lid_xf)
-    lid.add_cylinder(0.27, 0.08, 0.045, "safe_steel", segments=10, base_center=(0.0, 0.055, 0.0), xform=lid_xf)
-    lid.add_box((0.14, 0.035, 0.035), "rubber_black", center=(0.0, 0.112, 0.0), xform=lid_xf)
+    lid_xf = mat4_trs(pos=(0.0, 0.846, 0.0), rot_deg=(2.5, 0.0, -3.0))
+    # Overhanging beveled skirt lip + 2-tier stepped conical dome + molded ergonomic grab handle
+    lid.add_cylinder(0.306, 0.296, 0.036, "galvanized_rib", segments=16, base_center=(0.0, 0.0, 0.0), xform=lid_xf)
+    lid.add_cylinder(0.294, 0.195, 0.036, "galvanized_matte", segments=16, base_center=(0.0, 0.036, 0.0), xform=lid_xf)
+    lid.add_cylinder(0.195, 0.082, 0.026, "galvanized_rib", segments=16, base_center=(0.0, 0.072, 0.0), xform=lid_xf)
+    for hx in (-0.058, +0.058):
+        lid.add_box((0.020, 0.034, 0.024), "galvanized_rib", center=(hx, 0.112, 0.0), xform=lid_xf)
+    lid.add_box((0.145, 0.022, 0.028), "rubber_black", center=(0.0, 0.128, 0.0), xform=lid_xf)
     scene.add_node("BinLid", mesh=lid, parent=b_idx)
     return scene.save(out_path)
 
 
 def gen_prop_sofa_couch(out_path: Path) -> int:
-    """Plush 3-seater living-room sofa (2.06m W x 0.86m H x 0.90m D, base at Y=0, facing -Z)."""
+    """
+    props/sofa_couch.glb
+    Hero 3-seater tufted Chesterfield/club sofa with tapered walnut legs & brass ferrules,
+    rolled armrests, crowned button-tufted cushions & throw pillows (2.06m W x 0.88m H x 0.90m D, Y=0, facing -Z).
+    Nodes: SofaBase, SofaCushions, SofaBackrest.
+    """
     scene = GLTFSceneBuilder("SofaCouch")
     base = MeshBuilder("SofaBaseMesh")
-    for lx in (-0.92, +0.92):
-        for lz in (-0.36, +0.36):
-            base.add_cylinder(0.028, 0.038, 0.10, "wood_walnut", segments=8, base_center=(lx, 0.0, lz))
-    base.add_box((2.00, 0.22, 0.84), "cloth_crimson", center=(0.0, 0.21, 0.0))
-    # Rolled armrests (-X and +X)
+    # 4 splayed tapered walnut legs grounded at Y=0.000 with brushed-brass toe ferrules + walnut plinth rail
+    for lx in (-0.90, +0.90):
+        for lz in (-0.35, +0.35):
+            base.add_cylinder(0.021, 0.026, 0.036, "gold_shiny", segments=8, base_center=(lx, 0.0, lz))
+            base.add_cylinder(0.026, 0.038, 0.090, "wood_walnut", segments=8, base_center=(lx, 0.036, lz))
+    base.add_box((1.94, 0.042, 0.80), "wood_walnut", center=(0.0, 0.135, 0.0))
+    base.add_tapered_box((1.98, 0.84), (1.96, 0.82), 0.165, "cloth_crimson", base_center=(0.0, 0.155, 0.0))
+    # Sculpted rolled club armrests (-X and +X) with 12-seg upper scrolls & brass front nailhead rosettes
     for sx in (-1, +1):
-        base.add_box((0.18, 0.42, 0.84), "cloth_crimson", center=(0.93 * sx, 0.42, 0.0))
-        arm_xf = mat4_trs(pos=(0.93 * sx, 0.62, +0.42), rot_deg=(-90.0, 0.0, 0.0))
-        base.add_cylinder(0.10, 0.10, 0.84, "cloth_crimson", segments=8, base_center=(0.0, 0.0, 0.0), xform=arm_xf)
+        base.add_tapered_box((0.17, 0.84), (0.19, 0.84), 0.34, "cloth_crimson", base_center=(0.91 * sx, 0.28, 0.0))
+        arm_xf = mat4_trs(pos=(0.945 * sx, 0.62, +0.425), rot_deg=(-90.0, 0.0, 0.0))
+        base.add_cylinder(0.108, 0.108, 0.85, "cloth_crimson", segments=12, base_center=(0.0, 0.0, 0.0), xform=arm_xf)
+        rosette_xf = mat4_trs(pos=(0.945 * sx, 0.62, -0.428), rot_deg=(-90.0, 0.0, 0.0))
+        base.add_cylinder(0.072, 0.064, 0.012, "wood_walnut", segments=10, base_center=(0.0, 0.0, 0.0), xform=rosette_xf)
+        base.add_uv_sphere(0.018, "gold_shiny", center=(0.945 * sx, 0.62, -0.438), segments=8, rings_count=4)
     b_idx = scene.add_node("SofaBase", mesh=base)
 
     cush = MeshBuilder("SofaCushionsMesh")
-    for cx in (-0.56, 0.0, +0.56):
-        cush.add_tapered_box((0.54, 0.66), (0.51, 0.62), 0.14, "cloth_crimson", base_center=(cx, 0.32, -0.05))
-    # Two cream accent throw pillows
-    for sx in (-1, +1):
-        pil_xf = mat4_trs(pos=(0.72 * sx, 0.54, +0.06), rot_deg=(-15.0, -18.0 * sx, 16.0 * sx))
-        cush.add_tapered_box((0.28, 0.12), (0.24, 0.09), 0.26, "cloth_civ_cream", base_center=(0.0, -0.13, 0.0), xform=pil_xf)
+    for cx in (-0.55, 0.0, +0.55):
+        cush.add_tapered_box((0.535, 0.67), (0.52, 0.65), 0.11, "cloth_crimson", base_center=(cx, 0.315, -0.05))
+        cush.add_tapered_box((0.52, 0.65), (0.46, 0.59), 0.036, "cloth_crimson", base_center=(cx, 0.425, -0.05))
+        # Twin button-tuft dimples per seat cushion
+        for tz in (-0.17, +0.07):
+            cush.add_cylinder(0.016, 0.014, 0.008, "cloth_dark", segments=8, base_center=(cx, 0.458, tz))
+    # Two plush accent throw pillows (cream & teal) nestled against armrests
+    for sx, pmat in ((-1, "cloth_civ_cream"), (+1, "cloth_civ_teal")):
+        pil_xf = mat4_trs(pos=(0.72 * sx, 0.56, +0.05), rot_deg=(-15.0, -18.0 * sx, 16.0 * sx))
+        cush.add_tapered_box((0.28, 0.12), (0.23, 0.085), 0.27, pmat, base_center=(0.0, -0.135, 0.0), xform=pil_xf)
     scene.add_node("SofaCushions", mesh=cush, parent=b_idx)
 
     back = MeshBuilder("SofaBackrestMesh")
     back_xf = mat4_trs(pos=(0.0, 0.32, +0.30), rot_deg=(-10.0, 0.0, 0.0))
-    back.add_tapered_box((1.82, 0.20), (1.78, 0.15), 0.54, "cloth_crimson", base_center=(0.0, 0.0, 0.0), xform=back_xf)
+    back.add_tapered_box((1.84, 0.16), (1.80, 0.13), 0.52, "cloth_crimson", base_center=(0.0, 0.0, +0.02), xform=back_xf)
+    # 3 distinct crowned back cushions + diamond upholstery button tufts + rolled top crest rail
+    for cx in (-0.55, 0.0, +0.55):
+        back.add_tapered_box((0.54, 0.08), (0.50, 0.06), 0.46, "cloth_crimson", base_center=(cx, 0.04, -0.055), xform=back_xf)
+        for bx_off, by_off in ((-0.12, 0.22), (+0.12, 0.22), (0.0, 0.34)):
+            btn_xf = mat4_mul(back_xf, mat4_trs(pos=(cx + bx_off, by_off, -0.092), rot_deg=(-90.0, 0.0, 0.0)))
+            back.add_cylinder(0.016, 0.014, 0.010, "cloth_dark", segments=8, base_center=(0.0, 0.0, 0.0), xform=btn_xf)
+    crest_xf = mat4_mul(back_xf, mat4_trs(pos=(-0.91, 0.52, +0.01), rot_deg=(0.0, 0.0, -90.0)))
+    back.add_cylinder(0.068, 0.068, 1.82, "cloth_crimson", segments=10, base_center=(0.0, 0.0, 0.0), xform=crest_xf)
     scene.add_node("SofaBackrest", mesh=back, parent=b_idx)
     return scene.save(out_path)
 
@@ -2699,20 +3102,29 @@ def gen_prop_kitchen_fridge(out_path: Path) -> int:
 
 
 def gen_prop_floor_lamp(out_path: Path) -> int:
-    """Warm interior standing floor lamp (~1.72m tall, base at Y=0)."""
+    """Ornate standing brass & walnut floor lamp with finial, pull-chain & pleated shade (~1.76m tall, base at Y=0)."""
     scene = GLTFSceneBuilder("FloorLamp")
     base = MeshBuilder("LampBaseMesh")
-    base.add_cylinder(0.22, 0.18, 0.045, "gold_shiny", segments=12, base_center=(0.0, 0.0, 0.0))
+    base.add_cylinder(0.23, 0.20, 0.028, "marble_dark", segments=14, base_center=(0.0, 0.0, 0.0))
+    base.add_cylinder(0.18, 0.12, 0.036, "gold_shiny", segments=14, base_center=(0.0, 0.028, 0.0))
+    base.add_torus(0.12, 0.012, "gold_shiny", center=(0.0, 0.064, 0.0), major_segs=14, minor_segs=5)
     b_idx = scene.add_node("LampBase", mesh=base)
 
     pole = MeshBuilder("LampPoleMesh")
-    pole.add_cylinder(0.024, 0.018, 1.42, "wood_walnut", segments=8, base_center=(0.0, 0.045, 0.0))
-    pole.add_cylinder(0.030, 0.030, 0.04, "gold_shiny", segments=8, base_center=(0.0, 0.85, 0.0))
+    pole.add_cylinder(0.026, 0.020, 1.40, "wood_walnut", segments=10, base_center=(0.0, 0.064, 0.0))
+    for ky in (0.48, 0.92, 1.32):
+        pole.add_torus(0.028, 0.009, "gold_shiny", center=(0.0, ky, 0.0), major_segs=10, minor_segs=5)
+    # Brass pull-chain acorn switch hanging under shade
+    pole.add_cylinder(0.003, 0.003, 0.16, "gold_shiny", segments=6, base_center=(+0.075, 1.24, 0.0))
+    pole.add_uv_sphere(0.010, "gold_shiny", center=(+0.075, 1.235, 0.0), segments=8, rings_count=4)
     p_idx = scene.add_node("LampPole", mesh=pole, parent=b_idx)
 
     shade = MeshBuilder("LampShadeMesh")
-    shade.add_cylinder(0.26, 0.15, 0.34, "cloth_civ_cream", segments=12, base_center=(0.0, 1.36, 0.0))
-    shade.add_uv_sphere(0.068, "emissive_headlight", center=(0.0, 1.46, 0.0), segments=8, rings_count=5)
+    shade.add_cylinder(0.27, 0.16, 0.35, "cloth_civ_cream", segments=16, base_center=(0.0, 1.36, 0.0))
+    shade.add_torus(0.27, 0.008, "gold_shiny", center=(0.0, 1.36, 0.0), major_segs=16, minor_segs=5)
+    shade.add_torus(0.16, 0.008, "gold_shiny", center=(0.0, 1.71, 0.0), major_segs=16, minor_segs=5)
+    shade.add_cylinder(0.012, 0.004, 0.045, "gold_shiny", segments=8, base_center=(0.0, 1.71, 0.0))  # Top finial spire
+    shade.add_uv_sphere(0.072, "emissive_headlight", center=(0.0, 1.48, 0.0), segments=10, rings_count=6)
     scene.add_node("LampShade", mesh=shade, parent=p_idx)
     return scene.save(out_path)
 
@@ -2832,75 +3244,129 @@ def gen_prop_heist_plan_board(out_path: Path) -> int:
 # 6C. Wave 5 Deep Simulation Articulated Props, Gadgets, Swaying Grass & Cash (12 Models)
 # =============================================================================
 
-def _build_hollow_drawer_tray(name: str, w: float, h: float, d: float) -> MeshBuilder:
-    """Hollow 5-sided open-top wooden drawer tray + chamfered walnut front & brass pull (+Z)."""
+def _build_hollow_drawer_tray(name: str, w: float, h: float, d: float, has_keyhole: bool = False) -> MeshBuilder:
+    """Hollow 5-sided open-top wooden drawer tray + beveled frame, recessed walnut panel & brass bail pull (+Z)."""
     mb = MeshBuilder(name)
     wall = 0.018
     mb.add_box((w - 2 * wall, wall, d - 2 * wall), "wood_light", center=(0.0, -h * 0.5 + wall * 0.5, 0.0))
     mb.add_box((wall, h - 0.01, d - 0.01), "wood_light", center=(-w * 0.5 + wall * 0.5, 0.0, 0.0))
     mb.add_box((wall, h - 0.01, d - 0.01), "wood_light", center=(+w * 0.5 - wall * 0.5, 0.0, 0.0))
     mb.add_box((w, h - 0.01, wall), "wood_light", center=(0.0, 0.0, -d * 0.5 + wall * 0.5))
-    # Chamfered walnut drawer face at +Z + shiny brass pull bar
-    face_xf = mat4_trs(pos=(0.0, 0.0, +d * 0.5), rot_deg=(90.0, 0.0, 0.0))
-    mb.add_tapered_box((w + 0.03, h + 0.02), (w + 0.01, h), 0.025, "wood_walnut", base_center=(0.0, 0.0, 0.0), xform=face_xf)
-    mb.add_box((0.11, 0.018, 0.024), "gold_shiny", center=(0.0, 0.0, +d * 0.5 + 0.032))
+    # True recessed drawer face at +Z: 4 beveled walnut stiles/rails framing a recessed warm-wood panel
+    fw = w + 0.032
+    fh = h + 0.022
+    stile = 0.034
+    rail = 0.026
+    zf = +d * 0.5
+    mb.add_box((fw - 2 * stile + 0.004, fh - 2 * rail + 0.004, 0.014), "wood_warm", center=(0.0, 0.0, zf + 0.007))
     for sx in (-1, +1):
-        mb.add_box((0.016, 0.016, 0.020), "gold_shiny", center=(0.042 * sx, 0.0, +d * 0.5 + 0.024))
+        mb.add_box((stile, fh, 0.026), "wood_walnut", center=((fw * 0.5 - stile * 0.5) * sx, 0.0, zf + 0.013))
+    for sy in (-1, +1):
+        mb.add_box((fw - 2 * stile, rail, 0.026), "wood_walnut", center=(0.0, (fh * 0.5 - rail * 0.5) * sy, zf + 0.013))
+    # Sculpted brass rosette escutcheons, twin standoffs & cylindrical bail pull bar (+ optional top keyhole)
+    for sx in (-1, +1):
+        esc_xf = mat4_trs(pos=(0.052 * sx, -0.006, zf + 0.014), rot_deg=(90.0, 0.0, 0.0))
+        mb.add_cylinder(0.015, 0.014, 0.006, "gold_shiny", segments=8, base_center=(0.0, 0.0, 0.0), xform=esc_xf)
+        mb.add_cylinder(0.007, 0.007, 0.020, "gold_shiny", segments=8, base_center=(0.0, 0.006, 0.0), xform=esc_xf)
+    pull_xf = mat4_trs(pos=(-0.062, -0.006, zf + 0.038), rot_deg=(0.0, 0.0, -90.0))
+    mb.add_cylinder(0.0085, 0.0085, 0.124, "gold_shiny", segments=8, base_center=(0.0, 0.0, 0.0), xform=pull_xf)
+    if has_keyhole:
+        mb.add_box((0.020, 0.024, 0.006), "gold_shiny", center=(0.0, +fh * 0.5 - rail * 0.5, zf + 0.028))
+        mb.add_box((0.005, 0.012, 0.008), "rubber_black", center=(0.0, +fh * 0.5 - rail * 0.5, zf + 0.029))
     return mb
 
 
 def gen_prop_drawer_desk(out_path: Path) -> int:
     """
     props/drawer_desk.glb
-    Chamfered walnut desk (DeskBody) + separate hollow sliding children DrawerTop & DrawerBottom
-    positioned so translating +Z (+0.36..0.38m) slides each drawer cleanly forward!
+    Hero executive walnut desk with brass leg ferrules, multi-tier beveled desktop, inlaid leather blotter,
+    and hollow sliding children DrawerTop & DrawerBottom (+Z slide preserved 100%).
+    Nodes: DeskBody, DrawerTop, DrawerBottom.
     """
     scene = GLTFSceneBuilder("DrawerDesk")
     body = MeshBuilder("DeskBodyMesh")
-    # 4 tapered walnut legs (base at Y=0) + chamfered desktop (Y=0.75m) + hollow right drawer bay (open at +Z)
+    # 4 tapered walnut legs grounded at Y=0.000 with brushed-brass ferrules
     for lx in (-0.62, +0.62):
         for lz in (-0.30, +0.30):
-            body.add_tapered_box((0.055, 0.055), (0.072, 0.072), 0.71, "wood_walnut", base_center=(lx, 0.0, lz))
-    body.add_tapered_box((1.40, 0.74), (1.36, 0.70), 0.048, "wood_warm", base_center=(0.0, 0.712, 0.0))
-    body.add_box((0.76, 0.10, 0.03), "wood_walnut", center=(-0.22, 0.65, -0.29))  # Knee-bay modesty rail
-    # Hollow right-side cabinet shell (x = +0.16..+0.64, y = 0.24..0.71, open on +Z!)
-    body.add_box((0.025, 0.47, 0.62), "wood_walnut", center=(+0.16, 0.475, -0.01))
-    body.add_box((0.025, 0.47, 0.62), "wood_walnut", center=(+0.64, 0.475, -0.01))
-    body.add_box((0.50, 0.47, 0.025), "wood_walnut", center=(+0.40, 0.475, -0.31))
-    body.add_box((0.50, 0.025, 0.62), "wood_walnut", center=(+0.40, 0.25, -0.01))
+            body.add_tapered_box((0.048, 0.048), (0.054, 0.054), 0.052, "gold_shiny", base_center=(lx, 0.0, lz))
+            body.add_tapered_box((0.054, 0.054), (0.074, 0.074), 0.658, "wood_walnut", base_center=(lx, 0.052, lz))
+    # Multi-tier beveled executive desktop (Y=0.708..0.758) + inlaid dark leather blotter pad on writing bay
+    body.add_tapered_box((1.38, 0.72), (1.42, 0.76), 0.022, "wood_walnut", base_center=(0.0, 0.708, 0.0))
+    body.add_tapered_box((1.42, 0.76), (1.38, 0.72), 0.028, "wood_warm", base_center=(0.0, 0.730, 0.0))
+    body.add_tapered_box((0.64, 0.44), (0.62, 0.42), 0.005, "cloth_dark", base_center=(-0.24, 0.758, +0.02))
+    # Framed kneehole modesty panel & side apron rails
+    body.add_box((0.76, 0.14, 0.030), "wood_walnut", center=(-0.23, 0.64, -0.295))
+    body.add_box((0.72, 0.045, 0.036), "wood_warm", center=(-0.23, 0.685, +0.295))
+    body.add_box((0.032, 0.11, 0.56), "wood_walnut", center=(-0.62, 0.655, 0.0))
+    # Hollow right-side cabinet shell (x = +0.16..+0.64, y = 0.24..0.71, open on +Z!) + center drawer divider rail
+    body.add_box((0.026, 0.47, 0.62), "wood_walnut", center=(+0.16, 0.475, -0.01))
+    body.add_box((0.026, 0.47, 0.62), "wood_walnut", center=(+0.64, 0.475, -0.01))
+    body.add_box((0.50, 0.47, 0.026), "wood_walnut", center=(+0.40, 0.475, -0.31))
+    body.add_box((0.50, 0.026, 0.62), "wood_walnut", center=(+0.40, 0.248, -0.01))
+    body.add_box((0.46, 0.022, 0.030), "wood_walnut", center=(+0.40, 0.478, +0.285))
     d_idx = scene.add_node("DeskBody", mesh=body)
 
-    scene.add_node("DrawerTop", mesh=_build_hollow_drawer_tray("DrawerTopMesh", 0.42, 0.16, 0.56), parent=d_idx, translation=(+0.40, 0.58, +0.02))
-    scene.add_node("DrawerBottom", mesh=_build_hollow_drawer_tray("DrawerBottomMesh", 0.42, 0.18, 0.56), parent=d_idx, translation=(+0.40, 0.37, +0.02))
+    scene.add_node(
+        "DrawerTop",
+        mesh=_build_hollow_drawer_tray("DrawerTopMesh", 0.42, 0.16, 0.56, has_keyhole=True),
+        parent=d_idx,
+        translation=(+0.40, 0.58, +0.02),
+    )
+    scene.add_node(
+        "DrawerBottom",
+        mesh=_build_hollow_drawer_tray("DrawerBottomMesh", 0.42, 0.18, 0.56, has_keyhole=False),
+        parent=d_idx,
+        translation=(+0.40, 0.37, +0.02),
+    )
     return scene.save(out_path)
 
 
 def gen_prop_kitchen_cabinet(out_path: Path) -> int:
     """
     props/kitchen_cabinet.glb
-    Countertop cabinet (CabinetBody) + hinged DoorLeft & DoorRight (+Z front, inner shelf).
+    Hero Shaker countertop cabinet with bullnose marble countertop, rear backsplash, face-frame stiles,
+    and hinged DoorLeft & DoorRight featuring beveled stiles/rails, recessed panels & brass pulls (+Z front).
+    Nodes: CabinetBody, DoorLeft, DoorRight.
     """
     scene = GLTFSceneBuilder("KitchenCabinet")
     cab = MeshBuilder("CabinetBodyMesh")
     # Hollow cabinet box (1.24m W x 0.90m H x 0.60m D, base at Y=0, open on +Z)
-    cab.add_box((1.20, 0.06, 0.56), "rubber_black", center=(0.0, 0.03, -0.01))  # Kickboard
-    cab.add_box((1.22, 0.03, 0.58), "wood_warm", center=(0.0, 0.075, 0.0))      # Bottom floor
-    cab.add_box((0.03, 0.78, 0.58), "wood_walnut", center=(-0.595, 0.465, 0.0))  # Left wall
-    cab.add_box((0.03, 0.78, 0.58), "wood_walnut", center=(+0.595, 0.465, 0.0))  # Right wall
-    cab.add_box((1.22, 0.78, 0.03), "wood_walnut", center=(0.0, 0.465, -0.275))  # Back wall
-    cab.add_box((1.16, 0.025, 0.52), "wood_light", center=(0.0, 0.46, -0.02))    # Inner middle shelf!
-    # Marble/granite overhanging countertop (y = 0.855..0.90)
-    cab.add_tapered_box((1.28, 0.64), (1.26, 0.62), 0.048, "marble_dark", base_center=(0.0, 0.852, +0.01))
+    cab.add_box((1.18, 0.072, 0.53), "rubber_black", center=(0.0, 0.036, -0.02))  # Recessed toe-kick plinth
+    cab.add_box((1.22, 0.030, 0.58), "wood_warm", center=(0.0, 0.082, 0.0))       # Bottom floor
+    cab.add_box((0.032, 0.77, 0.58), "wood_walnut", center=(-0.594, 0.465, 0.0))  # Left wall + stile
+    cab.add_box((0.032, 0.77, 0.58), "wood_walnut", center=(+0.594, 0.465, 0.0))  # Right wall + stile
+    cab.add_box((1.22, 0.77, 0.030), "wood_walnut", center=(0.0, 0.465, -0.275))  # Back wall
+    cab.add_box((1.22, 0.032, 0.036), "wood_walnut", center=(0.0, 0.836, +0.272)) # Top front face rail
+    cab.add_box((1.16, 0.025, 0.52), "wood_light", center=(0.0, 0.46, -0.02))     # Inner middle shelf (top at 0.4725)
+    # Two-tier chamfered bullnose dark-marble countertop (y = 0.848..0.900) + rear (-Z) marble backsplash lip
+    cab.add_tapered_box((1.26, 0.62), (1.29, 0.65), 0.024, "marble_dark", base_center=(0.0, 0.848, +0.01))
+    cab.add_tapered_box((1.29, 0.65), (1.27, 0.63), 0.028, "marble_dark", base_center=(0.0, 0.872, +0.01))
+    cab.add_tapered_box((1.27, 0.042), (1.26, 0.032), 0.056, "marble_dark", base_center=(0.0, 0.900, -0.282))
     c_idx = scene.add_node("CabinetBody", mesh=cab)
 
-    # Hinged left/right doors at outer edges (-0.58 and +0.58) facing +Z
+    # Hinged left/right Shaker doors at outer edges (-0.58 and +0.58) facing +Z
     for side, dname in ((-1, "DoorLeft"), (+1, "DoorRight")):
         door = MeshBuilder(f"{dname}Mesh")
         cx = -0.285 * side  # Extends from outer hinge (x=0) inward toward center seam!
-        door.add_box((0.56, 0.75, 0.032), "wood_warm", center=(cx, 0.0, 0.0))
-        door.add_box((0.44, 0.58, 0.018), "wood_light", center=(cx, 0.0, +0.016))
-        hx = -0.50 * side
-        door.add_cylinder(0.012, 0.012, 0.18, "steel_bright", segments=8, base_center=(hx, -0.06, +0.034))
+        dw, dh = 0.56, 0.74
+        stile, rail = 0.068, 0.072
+        # Recessed inner chamfered maple panel (z=-0.012..+0.008 — zero coplanar overlap with stiles!)
+        door.add_box((dw - 2 * stile + 0.006, dh - 2 * rail + 0.006, 0.020), "wood_light", center=(cx, 0.0, -0.002))
+        p_xf = mat4_trs(pos=(cx, 0.0, +0.008), rot_deg=(90.0, 0.0, 0.0))
+        door.add_tapered_box((0.36, 0.52), (0.31, 0.47), 0.008, "wood_warm", base_center=(0.0, 0.0, 0.0), xform=p_xf)
+        # 4 beveled Shaker stiles & rails framing the recessed panel
+        for sx_s in (-1, +1):
+            door.add_box((stile, dh, 0.034), "wood_warm", center=(cx + (dw * 0.5 - stile * 0.5) * sx_s, 0.0, +0.002))
+        for sy_r in (-1, +1):
+            door.add_box((dw - 2 * stile, rail, 0.034), "wood_warm", center=(cx, (dh * 0.5 - rail * 0.5) * sy_r, +0.002))
+        # External brass barrel hinges at x=0 + sculpted brushed-brass architectural pull bar
+        for hy in (-0.23, +0.23):
+            door.add_cylinder(0.009, 0.009, 0.048, "gold_shiny", segments=8, base_center=(0.004 * side, hy - 0.024, +0.014))
+        hx = -0.495 * side
+        for py in (-0.075, +0.075):
+            st_xf = mat4_trs(pos=(hx, py, +0.019), rot_deg=(90.0, 0.0, 0.0))
+            door.add_cylinder(0.010, 0.010, 0.024, "gold_shiny", segments=8, base_center=(0.0, 0.0, 0.0), xform=st_xf)
+        door.add_cylinder(0.011, 0.011, 0.21, "gold_shiny", segments=10, base_center=(hx, -0.105, +0.043))
         scene.add_node(dname, mesh=door, parent=c_idx, translation=(0.58 * side, 0.465, +0.29))
     return scene.save(out_path)
 
@@ -3464,23 +3930,21 @@ def gen_char_guard_dog(out_path: Path) -> int:
     """
     scene = GLTFSceneBuilder("GuardDog")
 
-    # 1. Sculpted 10-sided muscular DogTorso (at Y=0.42: deep Doberman chest at -Z -> tucked waist -> haunches at +Z)
+    # 1. Sculpted 12-sided muscular DogTorso (at Y=0.42: deep Doberman chest at -Z -> tucked waist -> haunches at +Z)
     torso = MeshBuilder("DogTorsoMesh")
     # Loft along Z by building rings in Y then rotating -90 deg around X (local +Y -> -Z forward!)
-    # (y_along_spine -> becomes -Z, half_w_x, half_h_y, center_offset_y)
     spine_profile = [
-        (-0.28, 0.105, 0.092, +0.035),  # Rump (+0.28 Z)
-        (-0.20, 0.138, 0.118, +0.030),  # Hindquarters (+0.20 Z)
-        (-0.06, 0.116, 0.102, +0.038),  # Athletic tucked waist (+0.06 Z)
-        (+0.10, 0.156, 0.148, +0.005),  # Deep barrel ribcage (-0.10 Z)
-        (+0.22, 0.146, 0.136, +0.018),  # Broad muscular chest (-0.22 Z)
-        (+0.28, 0.102, 0.098, +0.042),  # Sternum / neck base (-0.28 Z)
+        (-0.29, 0.098, 0.088, +0.038),  # Rump (+0.29 Z)
+        (-0.20, 0.144, 0.122, +0.028),  # Muscular hindquarters (+0.20 Z)
+        (-0.05, 0.114, 0.100, +0.040),  # Athletic tucked greyhound/Doberman waist (+0.05 Z)
+        (+0.10, 0.162, 0.152, +0.004),  # Deep barrel ribcage (-0.10 Z)
+        (+0.22, 0.150, 0.140, +0.018),  # Broad muscular chest (-0.22 Z)
+        (+0.29, 0.104, 0.100, +0.044),  # Sternum / neck base (-0.29 Z)
     ]
-    segs = 10
+    segs = 12
     rings: List[List[Vec3]] = []
     for z_fwd, rx, ry, cy_off in spine_profile:
         ring: List[Vec3] = []
-        # Viewed from -Z looking +Z or lofted along -Z: build in standard (x, y_loft, z_local) then rotate -90 X
         for i in range(segs):
             ang = (2.0 * math.pi * i) / segs
             ca, sa = math.cos(ang), math.sin(ang)
@@ -3488,12 +3952,14 @@ def gen_char_guard_dog(out_path: Path) -> int:
         rings.append(ring)
     torso.add_loft(rings, "dog_coat_dark", cap_bottom=True, cap_top=True, xform=mat4_rot_x(math.radians(-90.0)))
 
-    # Proud Doberman rust-tan chest shield markings (-Z sternum) & under-tail patch
-    chest_xf = mat4_trs(pos=(0.0, 0.015, -0.255), rot_deg=(22.0, 0.0, 0.0))
-    torso.add_cylinder(0.088, 0.072, 0.055, "dog_rust_tan", segments=8, base_center=(0.0, -0.025, 0.0), scale_xz=(1.18, 0.55), xform=chest_xf)
+    # Sculpted shoulder scapula & hip haunch muscle definition + rust-tan Doberman chest shield markings (-Z)
+    for sx in (-1, +1):
+        torso.add_uv_sphere(0.068, "dog_coat_dark", center=(0.118 * sx, 0.055, -0.175), segments=8, rings_count=5, scale=(0.65, 1.15, 1.15))
+        torso.add_uv_sphere(0.072, "dog_coat_dark", center=(0.112 * sx, 0.048, +0.195), segments=8, rings_count=5, scale=(0.68, 1.15, 1.22))
+        torso.add_uv_sphere(0.048, "dog_rust_tan", center=(0.056 * sx, 0.008, -0.262), segments=8, rings_count=4, scale=(1.05, 0.85, 0.55))
     # Muscular neck pillar rising from chest toward DogHead
     neck_xf = mat4_trs(pos=(0.0, 0.06, -0.22), rot_deg=(-36.0, 0.0, 0.0))
-    torso.add_cylinder(0.108, 0.086, 0.19, "dog_coat_dark", segments=10, base_center=(0.0, 0.0, 0.0), scale_xz=(0.94, 1.06), xform=neck_xf)
+    torso.add_cylinder(0.110, 0.088, 0.195, "dog_coat_dark", segments=12, base_center=(0.0, 0.0, 0.0), scale_xz=(0.94, 1.06), xform=neck_xf)
     t_idx = scene.add_node("DogTorso", mesh=torso, translation=(0.0, 0.42, 0.0))
 
     # 2. Spiked Collar around neck (child of DogTorso)
@@ -3870,68 +4336,91 @@ def gen_prop_cyber_decoder_station(out_path: Path) -> int:
 def gen_prop_police_interceptor(out_path: Path) -> int:
     """
     props/police_interceptor.glb
-    Black-and-white low-poly Police Pursuit Interceptor sedan (front -Z, wheels touching Y=0.0):
+    Sculpted black-and-white Police Pursuit Interceptor sedan (front -Z, 16-segment pursuit wheels touching Y=0.0):
     Nodes: InterceptorBody, LightbarRedBlue, PushBar, WheelFL, WheelFR, WheelRL, WheelRR.
     """
     scene = GLTFSceneBuilder("PoliceInterceptor")
 
     body = MeshBuilder("InterceptorBodyMesh")
-    # High-contrast black-and-white 3-section pursuit chassis (black nose -Z, white doors center, black trunk +Z)
-    body.add_tapered_box((1.86, 1.46), (1.80, 1.42), 0.54, "dog_coat_dark", base_center=(0.0, 0.30, -1.46))
-    body.add_tapered_box((1.88, 1.50), (1.84, 1.48), 0.56, "appliance_white", base_center=(0.0, 0.30, +0.01))
-    body.add_tapered_box((1.86, 1.44), (1.80, 1.38), 0.54, "dog_coat_dark", base_center=(0.0, 0.30, +1.47))
-    # Crisp white cabin greenhouse + dark tinted ballistic windows
-    body.add_tapered_box((1.70, 2.18), (1.44, 1.56), 0.54, "appliance_white", base_center=(0.0, 0.85, +0.06))
-    body.add_tapered_box((1.54, 2.22), (1.32, 1.60), 0.44, "glass_dark", base_center=(0.0, 0.87, +0.06))
-    body.add_tapered_box((1.72, 2.04), (1.46, 1.48), 0.44, "glass_dark", base_center=(0.0, 0.87, +0.06))
-    # Navy police door stripe + gold sheriff shield badges on left/right front doors + A-pillar searchlight
+    # High-contrast black-and-white 3-volume pursuit chassis with sloped vented hood, wheel arches & rear spoiler
+    body.add_tapered_box(
+        (1.86, 1.46),
+        (1.76, 1.40),
+        0.52,
+        "dog_coat_dark",
+        base_center=(0.0, 0.30, -1.46),
+        top_offset=(0.0, +0.05),
+    )
+    body.add_tapered_box((1.42, 1.12), (1.26, 1.02), 0.06, "cast_iron", base_center=(0.0, 0.81, -1.40))  # Pursuit V8 hood scoop
+    body.add_tapered_box((1.88, 1.52), (1.84, 1.50), 0.56, "appliance_white", base_center=(0.0, 0.30, +0.01))
+    body.add_tapered_box((1.86, 1.44), (1.78, 1.36), 0.54, "dog_coat_dark", base_center=(0.0, 0.30, +1.47))
+    body.add_box((1.64, 0.055, 0.12), "cast_iron", center=(0.0, 0.86, +2.06))  # Pursuit trunk lip wing
+    # Crisp white cabin greenhouse + framed dark ballistic windows + B-pillars + twin rear UHF trunk antennas
+    body.add_tapered_box((1.70, 2.18), (1.42, 1.54), 0.54, "appliance_white", base_center=(0.0, 0.85, +0.06))
+    body.add_tapered_box((1.54, 2.22), (1.30, 1.58), 0.44, "glass_dark", base_center=(0.0, 0.87, +0.06))
+    body.add_tapered_box((1.72, 2.04), (1.44, 1.46), 0.44, "glass_dark", base_center=(0.0, 0.87, +0.06))
     for sx in (-1, +1):
-        body.add_box((0.024, 0.11, 1.42), "cloth_police_navy", center=(0.935 * sx, 0.56, +0.01))
-        sh_xf = mat4_trs(pos=(0.945 * sx, 0.60, -0.34), rot_deg=(0.0, 0.0, -90.0 * sx))
-        body.add_cylinder(0.075, 0.075, 0.014, "gold_shiny", segments=6, base_center=(0.0, 0.0, 0.0), xform=sh_xf)
-        # Side mirrors & driver A-pillar pursuit spotlight
-        body.add_box((0.13, 0.10, 0.08), "rubber_black", center=(0.96 * sx, 0.94, -0.78))
+        body.add_box((0.03, 0.44, 0.09), "rubber_black", center=(0.83 * sx, 1.08, +0.06))  # B-pillar
+        body.add_box((0.025, 0.12, 1.44), "cloth_police_navy", center=(0.935 * sx, 0.56, +0.01))
+        sh_xf = mat4_trs(pos=(0.946 * sx, 0.60, -0.34), rot_deg=(0.0, 0.0, -90.0 * sx))
+        body.add_cylinder(0.078, 0.078, 0.016, "gold_shiny", segments=6, base_center=(0.0, 0.0, 0.0), xform=sh_xf)
+        body.add_box((0.03, 0.035, 0.12), "cast_iron", center=(0.936 * sx, 0.74, -0.14))  # Door handles
+        body.add_box((0.03, 0.035, 0.12), "cast_iron", center=(0.936 * sx, 0.74, +0.48))
+        # Side mirrors, wheel-well fender flares & rear trunk radio whip antennas
+        body.add_box((0.14, 0.10, 0.09), "rubber_black", center=(0.96 * sx, 0.94, -0.78))
+        body.add_box((0.10, 0.08, 0.02), "safe_steel", center=(0.97 * sx, 0.94, -0.732))
+        for wz in (-1.35, +1.35):
+            body.add_tapered_box((0.11, 0.82), (0.09, 0.64), 0.21, "rubber_black", base_center=(0.92 * sx, 0.49, wz))
+        body.add_cylinder(0.008, 0.004, 0.42, "steel_bright", segments=6, base_center=(0.52 * sx, 0.84, +1.85))
+    # Driver A-pillar searchlight
     spot_xf = mat4_trs(pos=(-0.86, 1.04, -0.84), rot_deg=(-90.0, 0.0, 0.0))
-    body.add_cylinder(0.052, 0.046, 0.09, "gunmetal", segments=8, base_center=(0.0, 0.0, 0.0), xform=spot_xf)
-    body.add_cylinder(0.040, 0.040, 0.012, "emissive_headlight", segments=8, base_center=(0.0, 0.088, 0.0), xform=spot_xf)
-    # Front/rear heavy bumpers, honeycomb grille, fierce headlights (-Z), & crimson brake lights + exhausts (+Z)
-    body.add_box((1.90, 0.17, 0.14), "rubber_black", center=(0.0, 0.34, -2.20))
-    body.add_box((1.90, 0.17, 0.14), "rubber_black", center=(0.0, 0.34, +2.20))
-    body.add_box((0.92, 0.24, 0.05), "gunmetal", center=(0.0, 0.56, -2.18))
+    body.add_cylinder(0.052, 0.046, 0.09, "gunmetal", segments=10, base_center=(0.0, 0.0, 0.0), xform=spot_xf)
+    body.add_cylinder(0.040, 0.040, 0.012, "emissive_headlight", segments=10, base_center=(0.0, 0.088, 0.0), xform=spot_xf)
+    # Molded bumpers, license plates, honeycomb grille, recessed headlights (-Z), & brake/reverse lights + exhausts (+Z)
+    body.add_tapered_box((1.92, 0.18), (1.86, 0.14), 0.18, "rubber_black", base_center=(0.0, 0.26, -2.20))
+    body.add_tapered_box((1.92, 0.18), (1.86, 0.14), 0.18, "rubber_black", base_center=(0.0, 0.26, +2.20))
+    body.add_box((0.36, 0.11, 0.03), "appliance_white", center=(0.0, 0.48, +2.19))
+    body.add_box((0.94, 0.25, 0.055), "gunmetal", center=(0.0, 0.56, -2.18))
+    for gy in (0.48, 0.56, 0.64):
+        body.add_box((0.86, 0.028, 0.065), "cast_iron", center=(0.0, gy, -2.185))
     for sx in (-1, +1):
-        body.add_box((0.32, 0.13, 0.05), "emissive_headlight", center=(0.66 * sx, 0.62, -2.18))
-        body.add_box((0.14, 0.08, 0.05), "emissive_amber", center=(0.82 * sx, 0.48, -2.18))
-        body.add_box((0.38, 0.14, 0.05), "emissive_red", center=(0.64 * sx, 0.64, +2.18))
+        body.add_box((0.36, 0.15, 0.05), "gunmetal", center=(0.66 * sx, 0.62, -2.175))
+        body.add_box((0.31, 0.12, 0.058), "emissive_headlight", center=(0.66 * sx, 0.62, -2.185))
+        body.add_box((0.14, 0.08, 0.058), "emissive_amber", center=(0.82 * sx, 0.48, -2.185))
+        body.add_box((0.42, 0.16, 0.05), "rubber_black", center=(0.64 * sx, 0.64, +2.175))
+        body.add_box((0.36, 0.13, 0.058), "emissive_red", center=(0.64 * sx, 0.64, +2.185))
         ex_xf = mat4_trs(pos=(0.54 * sx, 0.25, +2.22), rot_deg=(90.0, 0.0, 0.0))
-        body.add_cylinder(0.036, 0.036, 0.12, "steel_bright", segments=8, base_center=(0.0, 0.0, 0.0), xform=ex_xf)
+        body.add_cylinder(0.036, 0.036, 0.12, "steel_bright", segments=10, base_center=(0.0, 0.0, 0.0), xform=ex_xf)
     i_idx = scene.add_node("InterceptorBody", mesh=body)
 
-    # Roof-mounted V-profile red/blue Police emergency lightbar
+    # Roof-mounted V-profile red/blue Police emergency lightbar with sculpted mounting pods & center takedown housing
     lbar = MeshBuilder("LightbarRedBlueMesh")
     for sx in (-1, +1):
-        lbar.add_box((0.08, 0.055, 0.16), "rubber_black", center=(0.58 * sx, 1.41, -0.02))
-    lbar.add_box((0.22, 0.075, 0.22), "gunmetal", center=(0.0, 1.455, -0.04))
-    lbar.add_box((0.16, 0.050, 0.23), "emissive_headlight", center=(0.0, 1.458, -0.045))
+        lbar.add_tapered_box((0.10, 0.18), (0.08, 0.15), 0.055, "rubber_black", base_center=(0.58 * sx, 1.385, -0.02))
+    lbar.add_box((0.24, 0.080, 0.23), "gunmetal", center=(0.0, 1.455, -0.04))
+    lbar.add_box((0.17, 0.052, 0.24), "emissive_headlight", center=(0.0, 1.458, -0.046))
     red_xf = mat4_trs(pos=(-0.38, 1.458, -0.02), rot_deg=(0.0, +7.0, 0.0))
     blue_xf = mat4_trs(pos=(+0.38, 1.458, -0.02), rot_deg=(0.0, -7.0, 0.0))
-    lbar.add_box((0.54, 0.072, 0.19), "emissive_red", center=(0.0, 0.0, 0.0), xform=red_xf)
-    lbar.add_box((0.54, 0.072, 0.19), "emissive_police_blue", center=(0.0, 0.0, 0.0), xform=blue_xf)
+    lbar.add_box((0.54, 0.074, 0.195), "emissive_red", center=(0.0, 0.0, 0.0), xform=red_xf)
+    lbar.add_box((0.54, 0.074, 0.195), "emissive_police_blue", center=(0.0, 0.0, 0.0), xform=blue_xf)
     scene.add_node("LightbarRedBlue", mesh=lbar, parent=i_idx)
 
-    # Heavy tubular PIT-maneuver ram PushBar mounted across -Z front bumper
+    # Heavy tubular PIT-maneuver ram PushBar mounted across -Z front bumper + twin pursuit grille strobes
     push = MeshBuilder("PushBarMesh")
     for sx in (-1, +1):
-        push.add_box((0.068, 0.50, 0.14), "rubber_black", center=(0.44 * sx, 0.50, -2.29))
-        push.add_box((0.052, 0.46, 0.04), "cast_iron", center=(0.44 * sx, 0.50, -2.35))
+        push.add_box((0.072, 0.52, 0.15), "rubber_black", center=(0.44 * sx, 0.50, -2.29))
+        push.add_box((0.054, 0.48, 0.045), "cast_iron", center=(0.44 * sx, 0.50, -2.355))
     for by in (0.38, 0.64):
-        bar_xf = mat4_trs(pos=(-0.54, by, -2.33), rot_deg=(0.0, 0.0, -90.0))
-        push.add_cylinder(0.026, 0.026, 1.08, "cast_iron", segments=8, base_center=(0.0, 0.0, 0.0), xform=bar_xf)
+        bar_xf = mat4_trs(pos=(-0.54, by, -2.335), rot_deg=(0.0, 0.0, -90.0))
+        push.add_cylinder(0.028, 0.028, 1.08, "cast_iron", segments=10, base_center=(0.0, 0.0, 0.0), xform=bar_xf)
+    push.add_box((0.12, 0.045, 0.035), "emissive_red", center=(-0.22, 0.64, -2.365))
+    push.add_box((0.12, 0.045, 0.035), "emissive_police_blue", center=(+0.22, 0.64, -2.365))
     for sx in (-1, +1):
         guard_xf = mat4_trs(pos=(0.44 * sx, 0.58, -2.31), rot_deg=(0.0, 0.0, -90.0 * sx))
-        push.add_cylinder(0.018, 0.018, 0.36, "cast_iron", segments=8, base_center=(0.0, 0.0, 0.0), xform=guard_xf)
+        push.add_cylinder(0.019, 0.019, 0.36, "cast_iron", segments=10, base_center=(0.0, 0.0, 0.0), xform=guard_xf)
     scene.add_node("PushBar", mesh=push, parent=i_idx)
 
-    # 4 pursuit steelie wheels resting cleanly on Y=0.000
+    # 4 16-segment pursuit alloy/steelie wheels resting cleanly on Y=0.000
     for wname, wpos in [
         ("WheelFL", (-0.91, 0.33, -1.35)),
         ("WheelFR", (+0.91, 0.33, -1.35)),
@@ -4036,14 +4525,21 @@ def gen_prop_armored_truck(out_path: Path) -> int:
     chassis.add_box((0.15, 1.88, 3.04), "van_navy", center=(+1.045, 1.60, +1.10))  # Right ballistic vault wall
     chassis.add_box((2.24, 0.16, 3.08), "gunmetal", center=(0.0, 2.50, +1.08))  # Sloped armored roof deck
     chassis.add_box((1.94, 0.06, 2.90), "safe_steel", center=(0.0, 0.69, +1.12))  # Diamond-plate vault floor
-    # Gold bank bullion stripe + circular firing ports along both armored flanks + rear brake lights
+    # Gold bank bullion stripe + circular firing ports + armored wheel-well fender flares + side steps + roof AC turret
+    chassis.add_tapered_box((1.24, 0.92), (1.06, 0.78), 0.14, "safe_steel", base_center=(0.0, 2.58, +0.62))
     for sx in (-1, +1):
-        chassis.add_box((0.035, 0.18, 2.86), "gold_shiny", center=(1.125 * sx, 1.54, +1.10))
+        chassis.add_box((0.040, 0.20, 2.88), "gold_shiny", center=(1.125 * sx, 1.54, +1.10))
+        chassis.add_box((0.14, 0.06, 1.78), "cast_iron", center=(1.12 * sx, 0.42, -0.10))  # Armored side running board
+        for wz in (-1.72, +1.58):
+            chassis.add_tapered_box((0.14, 1.02), (0.11, 0.80), 0.28, "cast_iron", base_center=(1.08 * sx, 0.62, wz))
         for pz in (+0.25, +1.15, +2.05):
             p_xf = mat4_trs(pos=(1.13 * sx, 1.88, pz), rot_deg=(0.0, 0.0, -90.0 * sx))
-            chassis.add_cylinder(0.075, 0.075, 0.03, "gunmetal", segments=8, base_center=(0.0, 0.0, 0.0), xform=p_xf)
-        chassis.add_box((0.16, 0.28, 0.06), "emissive_red", center=(1.04 * sx, 0.96, +2.63))
-    chassis.add_box((2.26, 0.20, 0.18), "rubber_black", center=(0.0, 0.48, +2.68))  # Rear step bumper
+            chassis.add_cylinder(0.075, 0.075, 0.032, "gunmetal", segments=10, base_center=(0.0, 0.0, 0.0), xform=p_xf)
+        chassis.add_box((0.18, 0.34, 0.065), "rubber_black", center=(1.04 * sx, 0.96, +2.625))
+        chassis.add_box((0.14, 0.22, 0.072), "emissive_red", center=(1.04 * sx, 1.01, +2.635))
+        chassis.add_box((0.14, 0.08, 0.072), "phosphor_amber_soft", center=(1.04 * sx, 0.85, +2.635))
+    chassis.add_tapered_box((2.28, 0.22), (2.22, 0.18), 0.20, "rubber_black", base_center=(0.0, 0.38, +2.68))
+    chassis.add_box((0.38, 0.12, 0.03), "ziptie_yellow", center=(-0.58, 0.48, +2.78))  # Rear convoy license plate
     t_idx = scene.add_node("TruckChassis", mesh=chassis)
 
     # Heavy wedge-shaped cattle-catcher FrontRamBumper on -Z (z=-2.68..-2.94)
@@ -4167,6 +4663,220 @@ def gen_loot_bullion_crate(out_path: Path) -> int:
                 base_center=(gx, 0.202, gz),
             )
     scene.add_node("GoldBars", mesh=bars, parent=c_idx)
+
+    return scene.save(out_path)
+
+
+# =============================================================================
+# 6H. Wave G2 Interactive World Physics Clutter Models (4 Models, Y=0.0, Front -Z)
+# =============================================================================
+
+def gen_prop_traffic_cone(out_path: Path) -> int:
+    """
+    props/traffic_cone.glb
+    Weighted octagonal/chamfered black rubber base + tapered safety-orange cone +
+    2 crisp retroreflective white collar bands (~0.72m tall, 0.38m base, Y=0.0, front -Z):
+    Nodes: ConeBase, ConeBody.
+    """
+    scene = GLTFSceneBuilder("TrafficCone")
+
+    base = MeshBuilder("ConeBaseMesh")
+    # 4 corner stability cleat pads resting flush at Y=0.000 + heavy chamfered rubber base slab
+    for fx in (-0.145, +0.145):
+        for fz in (-0.145, +0.145):
+            base.add_box((0.072, 0.008, 0.072), "rubber_black", center=(fx, 0.004, fz))
+    base.add_tapered_box((0.38, 0.38), (0.35, 0.35), 0.036, "rubber_black", base_center=(0.0, 0.006, 0.0))
+    base.add_cylinder(0.158, 0.146, 0.018, "safety_orange", segments=14, base_center=(0.0, 0.042, 0.0))
+    b_idx = scene.add_node("ConeBase", mesh=base)
+
+    cone = MeshBuilder("ConeBodyMesh")
+    # Main tapered safety-orange frustum from y=0.058 (r=0.140) to y=0.710 (r=0.038)
+    y0, y1 = 0.058, 0.710
+    r0, r1 = 0.140, 0.038
+    cone.add_cylinder(r0, r1, y1 - y0, "safety_orange", segments=14, base_center=(0.0, y0, 0.0))
+    # 2 proud retroreflective white collar bands interpolated cleanly along the cone slope (0 Z-fighting!)
+    for by0, by1 in ((0.255, 0.375), (0.445, 0.545)):
+        t_bot = (by0 - y0) / (y1 - y0)
+        t_top = (by1 - y0) / (y1 - y0)
+        rb = r0 + (r1 - r0) * t_bot + 0.0032
+        rt = r0 + (r1 - r0) * t_top + 0.0032
+        cone.add_cylinder(rb, rt, by1 - by0, "retroreflective_white", segments=14, base_center=(0.0, by0, 0.0))
+    # Molded top grab-ring lip
+    cone.add_torus(0.036, 0.007, "safety_orange", center=(0.0, 0.712, 0.0), major_segs=14, minor_segs=5)
+    scene.add_node("ConeBody", mesh=cone, parent=b_idx)
+
+    return scene.save(out_path)
+
+
+def gen_prop_cardboard_box(out_path: Path) -> int:
+    """
+    props/cardboard_box.glb
+    Corrugated kraft shipping carton with side hand-grip slots, front (-Z) shipping barcode label,
+    folded overlapping top flaps & glossy tan BOPP packing-tape seam (~0.48m x 0.36m x 0.40m, Y=0.0):
+    Nodes: BoxCarton, TopFlaps.
+    """
+    scene = GLTFSceneBuilder("CardboardBox")
+
+    carton = MeshBuilder("BoxCartonMesh")
+    # Grounded corrugated kraft box body (y=0.000..0.344) + subtle bottom tape strip
+    carton.add_tapered_box((0.476, 0.396), (0.482, 0.402), 0.344, "cardboard_kraft", base_center=(0.0, 0.0, 0.0))
+    # Die-cut dark hand-grip cutouts on -X/+X sides
+    for sx in (-1, +1):
+        carton.add_box((0.008, 0.034, 0.11), "cardboard_dark", center=(0.241 * sx, 0.255, 0.0))
+    # Front (-Z) shipping manifest label + crimson FRAGILE header + barcode bars
+    carton.add_box((0.16, 0.125, 0.005), "paper_white", center=(-0.10, 0.19, -0.201))
+    carton.add_box((0.145, 0.024, 0.006), "cloth_crimson", center=(-0.10, 0.232, -0.202))
+    for bx in (-0.145, -0.122, -0.102, -0.080, -0.058):
+        carton.add_box((0.010, 0.036, 0.006), "rubber_black", center=(bx, 0.156, -0.202))
+    # "THIS SIDE UP" crimson double-arrow badge on front-right (-Z)
+    carton.add_box((0.058, 0.006, 0.005), "cloth_crimson", center=(+0.135, 0.105, -0.201))
+    for ax in (+0.118, +0.152):
+        carton.add_box((0.010, 0.042, 0.005), "cloth_crimson", center=(ax, 0.132, -0.201))
+    c_idx = scene.add_node("BoxCarton", mesh=carton)
+
+    flaps = MeshBuilder("TopFlapsMesh")
+    # Dark inner flap seam shadow bed + left/right folded corrugated top flaps (y=0.344..0.356)
+    flaps.add_box((0.46, 0.006, 0.38), "cardboard_dark", center=(0.0, 0.345, 0.0))
+    for sx in (-1, +1):
+        f_xf = mat4_trs(pos=(0.122 * sx, 0.350, 0.0), rot_deg=(0.0, 0.0, -1.2 * sx))
+        flaps.add_box((0.234, 0.011, 0.398), "cardboard_kraft", center=(0.0, 0.0, 0.0), xform=f_xf)
+    # Glossy tan BOPP packing tape sealing the center seam along Z and folding down -Z / +Z ends
+    flaps.add_box((0.064, 0.005, 0.408), "packing_tape", center=(0.0, 0.358, 0.0))
+    for sz in (-1, +1):
+        flaps.add_box((0.064, 0.095, 0.005), "packing_tape", center=(0.0, 0.308, 0.203 * sz))
+    scene.add_node("TopFlaps", mesh=flaps, parent=c_idx)
+
+    return scene.save(out_path)
+
+
+def gen_prop_glass_bottle(out_path: Path) -> int:
+    """
+    props/glass_bottle.glb
+    Sculpted 14-segment emerald-tinted Bordeaux wine bottle with curved shoulder loft,
+    crimson/gold neck foil capsule, wrap-around front (-Z) vintage parchment label & natural cork (~0.31m tall, Y=0.0):
+    Nodes: BottleGlass, BottleCork.
+    """
+    scene = GLTFSceneBuilder("GlassBottle")
+
+    glass = MeshBuilder("BottleGlassMesh")
+    # 14-segment lathe profile from grounded base (Y=0.000) through curved shoulder to pouring lip
+    profile = [
+        (0.000, 0.036),
+        (0.008, 0.041),
+        (0.165, 0.041),
+        (0.188, 0.037),
+        (0.208, 0.026),
+        (0.226, 0.0155),
+        (0.262, 0.0150),
+    ]
+    segs = 14
+    rings: List[List[Vec3]] = []
+    for py, pr in profile:
+        ring: List[Vec3] = []
+        for i in range(segs):
+            ang = (2.0 * math.pi * i) / segs
+            ring.append((pr * math.cos(ang), py, -pr * math.sin(ang)))
+        rings.append(ring)
+    glass.add_loft(rings, "bottle_emerald", cap_bottom=True, cap_top=True)
+
+    # Crimson & gold foil neck capsule + emerald pouring lip collar
+    glass.add_cylinder(0.0156, 0.0156, 0.026, "cloth_crimson", segments=14, base_center=(0.0, 0.262, 0.0))
+    glass.add_cylinder(0.0160, 0.0160, 0.005, "gold_shiny", segments=14, base_center=(0.0, 0.260, 0.0))
+    glass.add_cylinder(0.0178, 0.0175, 0.010, "bottle_emerald", segments=14, base_center=(0.0, 0.288, 0.0))
+
+    # Watertight 6-facet curved parchment vintage wine label hugging front (-Z) barrel (ang 36..144 deg)
+    arc_steps = 6
+    r_in, r_out = 0.0412, 0.0428
+    ly0, ly1 = 0.048, 0.146
+    for k in range(arc_steps):
+        a0 = math.radians(36.0 + (108.0 * k) / arc_steps)
+        a1 = math.radians(36.0 + (108.0 * (k + 1)) / arc_steps)
+        c0, s0 = math.cos(a0), math.sin(a0)
+        c1, s1 = math.cos(a1), math.sin(a1)
+        # Outer curved parchment face (-Z outward) + top/bottom caps
+        ob0 = (r_out * c0, ly0, -r_out * s0)
+        ob1 = (r_out * c1, ly0, -r_out * s1)
+        ot1 = (r_out * c1, ly1, -r_out * s1)
+        ot0 = (r_out * c0, ly1, -r_out * s0)
+        ib0 = (r_in * c0, ly0, -r_in * s0)
+        ib1 = (r_in * c1, ly0, -r_in * s1)
+        it1 = (r_in * c1, ly1, -r_in * s1)
+        it0 = (r_in * c0, ly1, -r_in * s0)
+        glass.add_quad(ob0, ob1, ot1, ot0, "cloth_civ_cream")
+        glass.add_quad(it0, it1, ot1, ot0, "cloth_civ_cream")
+        glass.add_quad(ob0, ib0, ib1, ob1, "cloth_civ_cream")
+        if k == 0:
+            glass.add_quad(ib0, ob0, ot0, it0, "cloth_civ_cream")
+        if k == arc_steps - 1:
+            glass.add_quad(ob1, ib1, it1, ot1, "cloth_civ_cream")
+    # Crimson & gold crest medallion centered on front (-Z) label
+    glass.add_box((0.034, 0.022, 0.004), "cloth_crimson", center=(0.0, 0.112, -0.0432))
+    glass.add_box((0.022, 0.012, 0.004), "gold_shiny", center=(0.0, 0.082, -0.0432))
+    b_idx = scene.add_node("BottleGlass", mesh=glass)
+
+    cork = MeshBuilder("BottleCorkMesh")
+    cork.add_cylinder(0.0132, 0.0144, 0.018, "cork_tan", segments=12, base_center=(0.0, 0.298, 0.0))
+    scene.add_node("BottleCork", mesh=cork, parent=b_idx)
+
+    return scene.save(out_path)
+
+
+def gen_prop_ceramic_mug(out_path: Path) -> int:
+    """
+    props/ceramic_mug.glb
+    Hefty glazed stoneware coffee mug with unglazed foot ring, crimson/teal Neo-Noir stripe,
+    rolled top rim, hollow interior wall + dark espresso fill, and sculpted D-handle (~0.114m tall, Y=0.0):
+    Nodes: MugCup, MugHandle.
+    """
+    scene = GLTFSceneBuilder("CeramicMug")
+
+    cup = MeshBuilder("MugCupMesh")
+    segs = 14
+    # Unglazed stoneware foot ring grounded at Y=0.000 + outer glazed barrel + crimson accent band
+    cup.add_cylinder(0.042, 0.045, 0.008, "cloth_civ_cream", segments=segs, base_center=(0.0, 0.0, 0.0))
+    cup.add_cylinder(0.045, 0.048, 0.100, "ceramic_glaze", segments=segs, base_center=(0.0, 0.008, 0.0), cap_top=False)
+    cup.add_cylinder(0.0472, 0.0478, 0.024, "cloth_crimson", segments=segs, base_center=(0.0, 0.044, 0.0))
+    cup.add_cylinder(0.0479, 0.0481, 0.006, "gold_shiny", segments=segs, base_center=(0.0, 0.068, 0.0))
+    # Rolled ceramic lip torus + true inward-facing hollow interior wall down to glossy dark espresso surface!
+    cup.add_torus(0.0442, 0.0044, "ceramic_glaze", center=(0.0, 0.108, 0.0), major_segs=segs, minor_segs=6)
+    ring_in_top = [(0.0405 * math.cos((2.0 * math.pi * i) / segs), 0.108, -0.0405 * math.sin((2.0 * math.pi * i) / segs)) for i in range(segs)]
+    ring_in_bot = [(0.0395 * math.cos((2.0 * math.pi * i) / segs), 0.080, -0.0395 * math.sin((2.0 * math.pi * i) / segs)) for i in range(segs)]
+    cup.add_loft([ring_in_top, ring_in_bot], "ceramic_glaze", cap_bottom=False, cap_top=False)
+    cup.add_cylinder(0.0398, 0.0398, 0.004, "coffee_dark", segments=segs, base_center=(0.0, 0.078, 0.0))
+    m_idx = scene.add_node("MugCup", mesh=cup)
+
+    # Sculpted 7-segment D-loop mug handle on +X side
+    handle = MeshBuilder("MugHandleMesh")
+    h_pts = [
+        (+0.044, 0.086),
+        (+0.068, 0.088),
+        (+0.079, 0.072),
+        (+0.080, 0.054),
+        (+0.076, 0.036),
+        (+0.064, 0.024),
+        (+0.043, 0.026),
+    ]
+    h_rings: List[List[Vec3]] = []
+    p_segs = 8
+    rx_t, rz_t = 0.0055, 0.0085
+    for idx_p, (hx, hy) in enumerate(h_pts):
+        if idx_p == 0:
+            tx, ty = h_pts[1][0] - hx, h_pts[1][1] - hy
+        elif idx_p == len(h_pts) - 1:
+            tx, ty = hx - h_pts[-2][0], hy - h_pts[-2][1]
+        else:
+            tx, ty = h_pts[idx_p + 1][0] - h_pts[idx_p - 1][0], h_pts[idx_p + 1][1] - h_pts[idx_p - 1][1]
+        tlen = max(math.hypot(tx, ty), 1e-6)
+        # Outward radial basis in XY plane: (-Z) x (tx, ty, 0) = (+ty, -tx, 0)
+        nx_p, ny_p = ty / tlen, -tx / tlen
+        ring_h: List[Vec3] = []
+        for j in range(p_segs):
+            ang = (2.0 * math.pi * j) / p_segs
+            ca, sa = math.cos(ang), math.sin(ang)
+            ring_h.append((hx + rx_t * ca * nx_p, hy + rx_t * ca * ny_p, -rz_t * sa))
+        h_rings.append(ring_h)
+    handle.add_loft(h_rings, "ceramic_glaze", cap_bottom=True, cap_top=True)
+    scene.add_node("MugHandle", mesh=handle, parent=m_idx)
 
     return scene.save(out_path)
 
@@ -4336,6 +5046,10 @@ ASSET_MANIFEST: List[Tuple[str, object, List[str]]] = [
             "WheelRR",
         ],
     ),
+    ("props/traffic_cone.glb", gen_prop_traffic_cone, ["ConeBase", "ConeBody"]),
+    ("props/cardboard_box.glb", gen_prop_cardboard_box, ["BoxCarton", "TopFlaps"]),
+    ("props/glass_bottle.glb", gen_prop_glass_bottle, ["BottleGlass", "BottleCork"]),
+    ("props/ceramic_mug.glb", gen_prop_ceramic_mug, ["MugCup", "MugHandle"]),
 ]
 
 

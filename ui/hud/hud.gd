@@ -813,6 +813,7 @@ func _update_fragile_condition_and_gas_warning(local_player: Node) -> void:
 
 
 func _update_ammo_readout(peer_id: int, local_player: Node) -> void:
+	ammo_label.modulate = Color.WHITE
 	if local_player != null:
 		var carrying_flag: bool = (
 			"is_carrying_heavy" in local_player
@@ -822,23 +823,23 @@ func _update_ammo_readout(peer_id: int, local_player: Node) -> void:
 		var pst: int = int(local_player.get("state")) if ("state" in local_player and typeof(local_player.get("state")) == TYPE_INT) else 0
 		if pst == 1 or carrying_flag:
 			ammo_label.text = "Hai tay đang bê vật nặng ([G] Thả / Ném)"
-			ammo_label.modulate = UIThemeBuilder.ACCENT_GOLD
+			ammo_label.add_theme_color_override("font_color", UIThemeBuilder.ACCENT_GOLD)
 			return
 		elif _is_player_carrying_light_loot(local_player):
 			ammo_label.text = "Đang cầm vật nhẹ ([G] Ném | [B] Cất túi)"
-			ammo_label.modulate = UIThemeBuilder.ACCENT_GOLD
+			ammo_label.add_theme_color_override("font_color", UIThemeBuilder.ACCENT_GOLD)
 			return
 		elif pst == 2:
 			ammo_label.text = "Đang cầm lái xe ([V] Góc nhìn | [E] Xuống)"
-			ammo_label.modulate = UIThemeBuilder.ACCENT_CYAN
+			ammo_label.add_theme_color_override("font_color", UIThemeBuilder.ACCENT_CYAN)
 			return
 		elif pst == 3:
 			ammo_label.text = "Đang bò lết ([E] Tự băng Medkit / Bò ra Xe)"
-			ammo_label.modulate = UIThemeBuilder.ACCENT_RED
+			ammo_label.add_theme_color_override("font_color", UIThemeBuilder.ACCENT_RED)
 			return
 		elif pst == 4:
 			ammo_label.text = "Đang bị còng trong buồng giam (Chờ cứu)"
-			ammo_label.modulate = UIThemeBuilder.ACCENT_RED
+			ammo_label.add_theme_color_override("font_color", UIThemeBuilder.ACCENT_RED)
 			return
 
 	var eq_id: String = ""
@@ -852,6 +853,7 @@ func _update_ammo_readout(peer_id: int, local_player: Node) -> void:
 	if eq_id.is_empty():
 		eq_id = "fists"
 
+	ammo_label.modulate = Color.WHITE
 	var info: Dictionary = _query_firearm_ammo(peer_id, local_player, eq_id)
 	if bool(info.get("is_ranged", false)):
 		var mag_c: int = int(info.get("mag", 0))
@@ -859,17 +861,17 @@ func _update_ammo_readout(peer_id: int, local_player: Node) -> void:
 		var res_c: int = int(info.get("reserve", 0))
 		if mag_c <= 0 and res_c > 0:
 			ammo_label.text = "Đạn: %d/%d | Dự trữ: %d  [R Nạp]" % [mag_c, mag_max, res_c]
-			ammo_label.modulate = UIThemeBuilder.ACCENT_GOLD
+			ammo_label.add_theme_color_override("font_color", UIThemeBuilder.ACCENT_GOLD)
 		elif mag_c <= 0 and res_c <= 0:
 			ammo_label.text = "Đạn: 0/%d | Dự trữ: 0  [HẾT ĐẠN]" % mag_max
-			ammo_label.modulate = UIThemeBuilder.ACCENT_RED
+			ammo_label.add_theme_color_override("font_color", UIThemeBuilder.ACCENT_RED)
 		else:
 			ammo_label.text = "Đạn: %d/%d | Dự trữ: %d  ([R] Nạp)" % [mag_c, mag_max, res_c]
-			ammo_label.modulate = UIThemeBuilder.ACCENT_CYAN
+			ammo_label.add_theme_color_override("font_color", UIThemeBuilder.ACCENT_CYAN)
 	else:
 		var item_title: String = _resolve_item_short_name(eq_id)
 		ammo_label.text = "Trang bị: %s" % item_title
-		ammo_label.modulate = UIThemeBuilder.TEXT_SECONDARY
+		ammo_label.add_theme_color_override("font_color", UIThemeBuilder.TEXT_SECONDARY)
 
 
 func _query_firearm_ammo(peer_id: int, local_player: Node, weapon_id: String) -> Dictionary:

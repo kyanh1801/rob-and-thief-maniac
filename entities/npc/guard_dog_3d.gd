@@ -106,6 +106,11 @@ var _growl_sfx_cooldown: float = 0.0
 var _rebark_cooldown: float = 0.0
 var _jaw_snap_timer: float = 0.0
 var _hit_flinch_timer: float = 0.0
+var _hit_stagger_timer: float = 0.0
+var _hit_stagger_vel: Vector3 = Vector3.ZERO
+var _last_downed_impulse: Vector3 = Vector3.ZERO
+var _downed_wall_bounced: bool = false
+var _downed_settle_tween: Tween = null
 var _recent_shot_ids: Array[int] = []
 var _ping_overlay_material: StandardMaterial3D = null
 var _rng: RandomNumberGenerator = RandomNumberGenerator.new()
@@ -600,6 +605,9 @@ func _physics_process(delta: float) -> void:
 		_jaw_snap_timer = maxf(0.0, _jaw_snap_timer - delta)
 	if _hit_flinch_timer > 0.0:
 		_hit_flinch_timer = maxf(0.0, _hit_flinch_timer - delta)
+	if _hit_stagger_timer > 0.0:
+		_hit_stagger_timer = maxf(0.0, _hit_stagger_timer - delta)
+		_hit_stagger_vel = _hit_stagger_vel.move_toward(Vector3.ZERO, 16.0 * delta)
 
 	if not is_network_authority():
 		var cur_pos: Vector3 = _safe_world_pos()
@@ -1285,7 +1293,7 @@ func apply_non_lethal_stun_damage(
 	if ko_hp <= 0.0:
 		knockout_dog(impulse, ko_duration_seconds, attacker_peer_id, weapon_id)
 	else:
-		_apply_impulse(impulse * 0.25)
+		_apply_dog_hit_stagger(impulse * 0.42)
 		if state == State.ASLEEP_BAITED:
 			sleep_timer = 0.0
 		_aggro_attacker_peer(attacker_peer_id)
@@ -1304,7 +1312,7 @@ func apply_lethal_damage(
 	if hp <= 0.0:
 		eliminate_dog(impulse, attacker_peer_id, weapon_id)
 	else:
-		_apply_impulse(impulse * 0.30)
+		_apply_dog_hit_stagger(impulse * 0.48)
 		if state == State.ASLEEP_BAITED:
 			sleep_timer = 0.0
 		_aggro_attacker_peer(attacker_peer_id)
@@ -1324,9 +1332,15 @@ func knockout_dog(
 	current_bait_target = null
 	current_target_player = null
 	ko_recovery_timer = maxf(duration, 0.1)
+	_downed_wall_bounced = false
+	_hit_stagger_timer = 0.0
+	_hit_stagger_vel = Vector3.ZERO
+	if impulse.length_squared() > 0.001:
+		_last_downed_impulse = impulse
 	_play_sfx_3d("hit_ko_thud", _safe_world_pos(), -1.5)
 	_set_state(State.KNOCKED_OUT)
 	_apply_impulse(impulse)
+	_trigger_dog_downed_settle_bounce()
 	_sync_major_dog_state(weapon_id)
 	dog_knocked_out.emit(self, ko_recovery_timer)
 
@@ -1345,9 +1359,15 @@ func eliminate_dog(
 	sniff_suspicion = 0.0
 	current_bait_target = null
 	current_target_player = null
+	_downed_wall_bounced = false
+	_hit_stagger_timer = 0.0
+	_hit_stagger_vel = Vector3.ZERO
+	if impulse.length_squared() > 0.001:
+		_last_downed_impulse = impulse
 	_play_sfx_3d("hit_blade", _safe_world_pos(), -1.5)
 	_set_state(State.ELIMINATED)
 	_apply_impulse(impulse)
+	_trigger_dog_downed_settle_bounce()
 	_sync_major_dog_state(weapon_id)
 	dog_eliminated.emit(self, weapon_id)
 
@@ -1447,13 +1467,31 @@ func _update_sleep_visuals() -> void:
 			visual_root.rotation.x = deg_to_rad(6.0)
 			visual_root.rotation.z = deg_to_rad(68.0)
 		elif downed_weapon:
+			var side_s: float = -1.0 if _last_downed_impulse.x >= 0.0 else 1.0
+			var kb_flat: Vector3 = Vector3(_last_downed_impulse.x, 0.0, _last_downed_impulse.z)
+			if kb_flat.length_squared() > 0.04:
+				visual_root.rotation.y = atan2(-kb_flat.x, -kb_flat.z) - rotation.y + deg_to_rad(14.0 * side_s)
 			visual_root.position.y = -0.18
-			visual_root.rotation.x = 0.0
-			visual_root.rotation.z = deg_to_rad(-84.0)
+			visual_root.rotation.x = deg_to_rad(5.0 * side_s)
+			visual_root.rotation.z = deg_to_rad(84.0 * side_s)
 		else:
 			visual_root.position.y = 0.0
 			visual_root.rotation.x = 0.0
 			visual_root.rotation.z = 0.0
+
+
+func _trigger_dog_downed_settle_bounce() -> void:
+	if _downed_settle_tween != null and _downed_settle_tween.is_valid():
+		_downed_settle_tween.kill()
+		_downed_settle_tween = null
+	if is_inside_tree() and get_tree() != null and visual_root != null:
+		_downed_settle_tween = create_tween()
+		_downed_settle_tween.set_trans(Tween.TRANS_BOUNCE).set_ease(Tween.EASE_OUT)
+		_downed_settle_tween.tween_method(func(y_val: float) -> void:
+			if visual_root != null and state in [State.KNOCKED_OUT, State.ELIMINATED]:
+				visual_root.position.y = y_val
+				sync_hitboxes_to_visuals()
+		, -0.06, -0.18, 0.18)
 
 
 func _animate_sleep_glyphs(delta: float) -> void:
@@ -1484,16 +1522,23 @@ func _update_procedural_dog_pose(delta: float, horiz_spd: float) -> void:
 		return
 
 	if state in [State.KNOCKED_OUT, State.ELIMINATED]:
+		var side_s: float = -1.0 if _last_downed_impulse.x >= 0.0 else 1.0
+		if _dog_torso != null:
+			_dog_torso.rotation = _get_rest_rot(_dog_torso) + Vector3(deg_to_rad(4.0), deg_to_rad(7.5 * side_s), deg_to_rad(5.0 * side_s))
 		if _dog_head != null:
-			_dog_head.rotation = _get_rest_rot(_dog_head) + Vector3(deg_to_rad(-10.0), deg_to_rad(-16.0), 0.0)
+			_dog_head.rotation = _get_rest_rot(_dog_head) + Vector3(deg_to_rad(-12.0), deg_to_rad(-22.0 * side_s), deg_to_rad(8.0 * side_s))
+		if _dog_jaw != null:
+			_dog_jaw.rotation = _get_rest_rot(_dog_jaw) + Vector3(deg_to_rad(-10.0), 0.0, 0.0)
 		if _leg_fl != null:
-			_leg_fl.rotation = _get_rest_rot(_leg_fl) + Vector3(deg_to_rad(-28.0), 0.0, deg_to_rad(12.0))
+			_leg_fl.rotation = _get_rest_rot(_leg_fl) + Vector3(deg_to_rad(-34.0), 0.0, deg_to_rad(16.0))
 		if _leg_fr != null:
-			_leg_fr.rotation = _get_rest_rot(_leg_fr) + Vector3(deg_to_rad(22.0), 0.0, deg_to_rad(-14.0))
+			_leg_fr.rotation = _get_rest_rot(_leg_fr) + Vector3(deg_to_rad(26.0), 0.0, deg_to_rad(-18.0))
 		if _leg_rl != null:
-			_leg_rl.rotation = _get_rest_rot(_leg_rl) + Vector3(deg_to_rad(18.0), 0.0, deg_to_rad(10.0))
+			_leg_rl.rotation = _get_rest_rot(_leg_rl) + Vector3(deg_to_rad(22.0), 0.0, deg_to_rad(14.0))
 		if _leg_rr != null:
-			_leg_rr.rotation = _get_rest_rot(_leg_rr) + Vector3(deg_to_rad(-24.0), 0.0, deg_to_rad(-10.0))
+			_leg_rr.rotation = _get_rest_rot(_leg_rr) + Vector3(deg_to_rad(-30.0), 0.0, deg_to_rad(-14.0))
+		if _tail != null:
+			_tail.rotation = _get_rest_rot(_tail) + Vector3(deg_to_rad(-18.0), 0.0, deg_to_rad(20.0 * side_s))
 		return
 
 	# 1. Diagonal 4-Leg Trot Cycle (LegFL + LegRR in phase, LegFR + LegRL counter-phase)
@@ -1604,10 +1649,34 @@ func sync_hitboxes_to_visuals() -> void:
 func _perform_dog_motion(delta: float) -> void:
 	if not is_inside_tree():
 		return
+	var pre_horiz: Vector3 = Vector3(velocity.x, 0.0, velocity.z)
+	var pre_spd: float = pre_horiz.length()
 	if Engine.is_in_physics_frame():
 		move_and_slide()
+		if state in [State.KNOCKED_OUT, State.ELIMINATED] and is_on_wall() and pre_spd > 1.25:
+			var wn: Vector3 = get_wall_normal()
+			if absf(wn.y) < 0.55:
+				var bv: Vector3 = pre_horiz.bounce(Vector3(wn.x, 0.0, wn.z).normalized()) * 0.44
+				velocity.x = bv.x
+				velocity.z = bv.z
+				if not _downed_wall_bounced:
+					_downed_wall_bounced = true
+					_play_sfx_3d("ragdoll_body_thud", _safe_world_pos(), -3.5)
 	else:
-		move_and_collide(velocity * delta)
+		var h_hit: KinematicCollision3D = move_and_collide(Vector3(velocity.x, 0.0, velocity.z) * delta)
+		if h_hit != null and state in [State.KNOCKED_OUT, State.ELIMINATED] and pre_spd > 1.25:
+			var wn2: Vector3 = h_hit.get_normal()
+			if absf(wn2.y) < 0.55:
+				var bv2: Vector3 = pre_horiz.bounce(Vector3(wn2.x, 0.0, wn2.z).normalized()) * 0.44
+				velocity.x = bv2.x
+				velocity.z = bv2.z
+				if not _downed_wall_bounced:
+					_downed_wall_bounced = true
+					_play_sfx_3d("ragdoll_body_thud", _safe_world_pos(), -3.5)
+		if absf(velocity.y) > 0.0001:
+			var v_hit: KinematicCollision3D = move_and_collide(Vector3(0.0, velocity.y * delta, 0.0))
+			if v_hit != null and velocity.y < 0.0:
+				velocity.y = 0.0
 	_clamp_floorless_elevation()
 
 
@@ -1619,14 +1688,35 @@ func _apply_gravity_and_friction(delta: float) -> void:
 			velocity.y -= 18.0 * delta
 	elif velocity.y < 0.0:
 		velocity.y = 0.0
-	velocity.x = move_toward(velocity.x, 0.0, 15.0 * delta)
-	velocity.z = move_toward(velocity.z, 0.0, 15.0 * delta)
+	var fric: float = 9.5 if state in [State.KNOCKED_OUT, State.ELIMINATED] else 15.0
+	velocity.x = move_toward(velocity.x, 0.0, fric * delta)
+	velocity.z = move_toward(velocity.z, 0.0, fric * delta)
 	if velocity.length_squared() > 0.0004 and is_inside_tree():
 		_perform_dog_motion(delta)
 
 
 func _apply_impulse(impulse: Vector3) -> void:
-	velocity += Vector3(impulse.x, maxf(impulse.y, 0.0), impulse.z)
+	if impulse.length_squared() > 0.001:
+		_last_downed_impulse = impulse
+	var horiz: Vector3 = Vector3(impulse.x, 0.0, impulse.z) * 0.92
+	if horiz.length() > 7.4:
+		horiz = horiz.normalized() * 7.4
+	var up_v: float = clampf(impulse.y * 0.55, 0.0, 2.5)
+	if state in [State.KNOCKED_OUT, State.ELIMINATED] and up_v < 0.75 and horiz.length_squared() > 0.25 and _has_floor_collider_below():
+		up_v = 0.95
+	velocity += Vector3(horiz.x, up_v, horiz.z)
+
+
+func _apply_dog_hit_stagger(stagger_impulse: Vector3) -> void:
+	var flat: Vector3 = Vector3(stagger_impulse.x, 0.0, stagger_impulse.z)
+	if flat.length_squared() <= 0.0004:
+		return
+	if flat.length() > 3.4:
+		flat = flat.normalized() * 3.4
+	_hit_stagger_vel = flat
+	_hit_stagger_timer = 0.22
+	velocity.x += flat.x * 0.65
+	velocity.z += flat.z * 0.65
 
 
 func _clamp_floorless_elevation() -> void:
@@ -1675,8 +1765,9 @@ func _move_toward_point(target_pos: Vector3, move_spd: float, delta: float) -> f
 		return direct_dist
 
 	var desired_dir: Vector3 = _compute_steered_dir(target_pos, flat_delta / direct_dist, delta)
-	velocity.x = desired_dir.x * move_spd
-	velocity.z = desired_dir.z * move_spd
+	var stag_damp: float = 0.45 if _hit_stagger_timer > 0.0 else 1.0
+	velocity.x = desired_dir.x * move_spd * stag_damp + _hit_stagger_vel.x
+	velocity.z = desired_dir.z * move_spd * stag_damp + _hit_stagger_vel.z
 
 	if visual_root != null and not is_incapacitated() and desired_dir.length_squared() > 0.001:
 		var target_yaw: float = atan2(-desired_dir.x, -desired_dir.z) - rotation.y

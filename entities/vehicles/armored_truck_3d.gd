@@ -27,11 +27,12 @@ signal rear_vault_breached(peer_id: int, method: String)
 const LAYER_WORLD_WALL: int = 1 << 0
 const LAYER_DOOR_BREAKABLE: int = 1 << 1
 const LAYER_PLAYER_BODY: int = 1 << 2
+const LAYER_NPC_HITBOX: int = 1 << 3
 const LAYER_CARRYABLE_HEAVY: int = 1 << 4
 const LAYER_LOOT_LIGHT: int = 1 << 5
 const LAYER_VEHICLE_BODY: int = 1 << 6
 
-const MASK_OBSTACLE_BRAKE: int = LAYER_PLAYER_BODY | LAYER_VEHICLE_BODY | LAYER_CARRYABLE_HEAVY
+const MASK_OBSTACLE_BRAKE: int = LAYER_PLAYER_BODY | LAYER_NPC_HITBOX | LAYER_VEHICLE_BODY | LAYER_CARRYABLE_HEAVY
 const TRUCK_FRONT_EXTENT_M: float = 2.85
 const REAR_VAULT_MIN_LOCAL_Z: float = 1.65
 const REAR_VAULT_MAX_LOCAL_Z: float = 5.45
@@ -108,8 +109,28 @@ var _spawned_items: Array[WorldItem3D] = []
 var _vault_door_left: Node3D = null
 var _vault_door_right: Node3D = null
 var _wheel_nodes: Array[Node3D] = []
+var _front_wheel_nodes: Array[Node3D] = []
+var _rear_wheel_nodes: Array[Node3D] = []
+var _wheel_rest_basis: Dictionary = {}
 var _beacon_light: OmniLight3D = null
 var _door_tween: Tween = null
+
+var _susp_pitch: float = 0.0
+var _susp_pitch_vel: float = 0.0
+var _susp_roll: float = 0.0
+var _susp_roll_vel: float = 0.0
+var _susp_heave: float = 0.0
+var _susp_heave_vel: float = 0.0
+var _prev_truck_speed: float = 0.0
+var _prev_truck_yaw: float = 0.0
+var _susp_yaw_inited: bool = false
+var _wheel_spin_angle: float = 0.0
+var _wheel_steer_yaw: float = 0.0
+var _engine_vib_phase: float = 0.0
+var _brake_mat: StandardMaterial3D = null
+var _tire_smoke_root: Node3D = null
+var _tire_smoke_puffs: Array[MeshInstance3D] = []
+var _tire_smoke_phase: float = 0.0
 
 @onready var collision_shape: CollisionShape3D = get_node_or_null("CollisionShape3D") as CollisionShape3D
 @onready var visual_root: Node3D = get_node_or_null("VisualRoot") as Node3D
@@ -188,6 +209,7 @@ func _process(delta: float) -> void:
 			_beacon_light.light_energy = 0.35 + 0.95 * maxf(0.0, sin(_beacon_phase))
 		else:
 			_beacon_light.visible = false
+	_animate_tire_blowout_smoke(delta)
 
 
 func _physics_process(delta: float) -> void:
@@ -223,6 +245,7 @@ func _rpc_sync_truck_pose(
 	is_executing_uturn = uturn_now
 	state = state_int as State
 	_spin_wheels(0.05)
+	_update_truck_suspension_visuals(0.05)
 
 
 func step_truck(delta: float) -> void:
@@ -237,6 +260,7 @@ func step_truck(delta: float) -> void:
 		velocity.x = 0.0
 		velocity.z = 0.0
 		_apply_vertical_gravity_and_move(dt)
+		_update_truck_suspension_visuals(dt)
 		return
 
 	# Continuous tire contact scan against deployed SpikeStrip3Ds along the road
@@ -286,6 +310,7 @@ func step_truck(delta: float) -> void:
 		velocity.z = fwd_b.z * current_speed
 		_apply_vertical_gravity_and_move(dt)
 		_spin_wheels(dt)
+		_update_truck_suspension_visuals(dt)
 		return
 
 	_obstacle_blocked_timer = 0.0
@@ -313,6 +338,7 @@ func step_truck(delta: float) -> void:
 	velocity.z = heading_dir_z * current_speed
 	_apply_vertical_gravity_and_move(dt)
 	_spin_wheels(dt)
+	_update_truck_suspension_visuals(dt)
 	_check_and_trigger_overlapping_spike_strips()
 
 
@@ -321,7 +347,7 @@ func _is_adjacent_lane_clear(candidate_x: float) -> bool:
 		return true
 	var my_pos: Vector3 = global_position
 	var fwd_z: float = heading_dir_z
-	for grp: String in ["players", "player", "stealable_car", "team_van", "police_interceptor", "armored_truck"]:
+	for grp: String in ["players", "player", "npc", "guard_dog", "stealable_car", "team_van", "police_interceptor", "armored_truck"]:
 		for node: Node in get_tree().get_nodes_in_group(grp):
 			if node == self or not (node is Node3D) or not is_instance_valid(node):
 				continue
@@ -346,7 +372,7 @@ func _has_obstacle_ahead_at_x(probe_x: float) -> bool:
 	var fwd_z: float = heading_dir_z
 	var min_d: float = maxf(obstacle_min_dist, 0.25)
 	var max_d: float = TRUCK_FRONT_EXTENT_M + maxf(obstacle_max_dist, 1.0)
-	for grp: String in ["players", "player", "stealable_car", "team_van", "police_interceptor", "armored_truck"]:
+	for grp: String in ["players", "player", "npc", "guard_dog", "stealable_car", "team_van", "police_interceptor", "armored_truck"]:
 		for node: Node in get_tree().get_nodes_in_group(grp):
 			if node == self or not (node is Node3D) or not is_instance_valid(node):
 				continue
@@ -410,6 +436,7 @@ func _step_uturn(dt: float) -> void:
 		velocity.z = step_vec.z / dt
 	_apply_vertical_gravity_and_move(dt)
 	_spin_wheels(dt)
+	_update_truck_suspension_visuals(dt)
 
 	if _uturn_progress_rad >= PI - 0.001:
 		_active_lane_x = _uturn_target_x
@@ -438,12 +465,111 @@ func _apply_vertical_gravity_and_move(dt: float) -> void:
 
 
 func _spin_wheels(dt: float) -> void:
-	if absf(current_speed) <= 0.05 or _wheel_nodes.is_empty():
+	if _wheel_nodes.is_empty():
 		return
-	var spin_delta: float = -(current_speed / 0.42) * dt
-	for w: Node3D in _wheel_nodes:
-		if w != null and is_instance_valid(w):
-			w.rotation.x = fmod(w.rotation.x + spin_delta, TAU)
+	if absf(current_speed) > 0.05:
+		_wheel_spin_angle = fmod(_wheel_spin_angle - (current_speed / 0.42) * dt, TAU)
+	var spin_rot := Basis(Vector3.RIGHT, _wheel_spin_angle)
+	var steer_rot := Basis(Vector3.UP, _wheel_steer_yaw)
+	for fw: Node3D in _front_wheel_nodes:
+		if fw != null and is_instance_valid(fw):
+			var rest_f: Basis = _wheel_rest_basis.get(fw.get_instance_id(), Basis.IDENTITY) as Basis
+			fw.transform.basis = (steer_rot * spin_rot * rest_f).orthonormalized()
+	for rw: Node3D in _rear_wheel_nodes:
+		if rw != null and is_instance_valid(rw):
+			var rest_r: Basis = _wheel_rest_basis.get(rw.get_instance_id(), Basis.IDENTITY) as Basis
+			rw.transform.basis = (spin_rot * rest_r).orthonormalized()
+
+
+func get_suspension_state() -> Dictionary:
+	return {
+		"pitch_rad": _susp_pitch,
+		"roll_rad": _susp_roll,
+		"heave_m": _susp_heave,
+		"steer_yaw_rad": _wheel_steer_yaw,
+		"wheel_spin_rad": _wheel_spin_angle,
+		"tire_smoke_active": is_tire_smoke_active(),
+	}
+
+
+func is_tire_smoke_active() -> bool:
+	return _tire_smoke_root != null and is_instance_valid(_tire_smoke_root) and _tire_smoke_root.visible
+
+
+func _update_truck_suspension_visuals(dt: float) -> void:
+	if dt <= 0.0001 or visual_root == null:
+		return
+	if not _susp_yaw_inited:
+		_prev_truck_yaw = rotation.y
+		_prev_truck_speed = current_speed
+		_susp_yaw_inited = true
+
+	var long_accel: float = clampf((current_speed - _prev_truck_speed) / maxf(dt, 0.004), -22.0, 22.0)
+	var yaw_rate: float = clampf(wrapf(rotation.y - _prev_truck_yaw, -PI, PI) / maxf(dt, 0.004), -3.5, 3.5)
+	_prev_truck_speed = current_speed
+	_prev_truck_yaw = rotation.y
+
+	var target_pitch: float = clampf(long_accel / 15.0, -1.0, 1.0) * deg_to_rad(2.5)
+	if is_braking_for_obstacle and current_speed > 0.25:
+		target_pitch = minf(target_pitch, -deg_to_rad(2.9))
+	if is_immobilized:
+		target_pitch = -deg_to_rad(2.2)
+
+	var target_roll: float = -clampf(yaw_rate * maxf(current_speed, 1.0) * 0.14, -1.0, 1.0) * deg_to_rad(4.3)
+	var target_heave: float = -0.045 if is_immobilized else 0.0
+
+	var stiffness: float = 82.0
+	var damping: float = 12.2
+	_susp_pitch_vel += ((target_pitch - _susp_pitch) * stiffness - _susp_pitch_vel * damping) * dt
+	_susp_pitch = clampf(_susp_pitch + _susp_pitch_vel * dt, -deg_to_rad(5.2), deg_to_rad(4.2))
+
+	_susp_roll_vel += ((target_roll - _susp_roll) * stiffness - _susp_roll_vel * damping) * dt
+	_susp_roll = clampf(_susp_roll + _susp_roll_vel * dt, -deg_to_rad(6.0), deg_to_rad(6.0))
+
+	_susp_heave_vel += ((target_heave - _susp_heave) * 95.0 - _susp_heave_vel * 13.5) * dt
+	_susp_heave = clampf(_susp_heave + _susp_heave_vel * dt, -0.10, 0.05)
+
+	var idle_vib: float = 0.0
+	if not is_immobilized:
+		_engine_vib_phase = fmod(_engine_vib_phase + dt * (32.0 + current_speed * 2.2), TAU)
+		idle_vib = sin(_engine_vib_phase) * 0.0025
+
+	visual_root.rotation = Vector3(_susp_pitch, 0.0, _susp_roll)
+	visual_root.position.y = _susp_heave + idle_vib
+
+	var target_steer: float = clampf(yaw_rate * 0.34, -deg_to_rad(24.0), deg_to_rad(24.0))
+	_wheel_steer_yaw = move_toward(_wheel_steer_yaw, target_steer, dt * 4.2)
+
+	if _brake_mat != null:
+		var brake_on: bool = is_braking_for_obstacle or is_immobilized
+		_brake_mat.albedo_color = (
+			Color(1.0, 0.16, 0.12, 0.96)
+			if brake_on
+			else Color(0.42, 0.06, 0.06, 0.52)
+		)
+	if _tire_smoke_root != null:
+		_tire_smoke_root.visible = is_immobilized
+
+
+func _animate_tire_blowout_smoke(dt: float) -> void:
+	if _tire_smoke_root == null:
+		return
+	_tire_smoke_root.visible = is_immobilized
+	if not is_immobilized or _tire_smoke_puffs.is_empty():
+		return
+	_tire_smoke_phase = fmod(_tire_smoke_phase + dt * 0.85, 1.0)
+	for idx: int in range(_tire_smoke_puffs.size()):
+		var puff: MeshInstance3D = _tire_smoke_puffs[idx]
+		if puff == null or not is_instance_valid(puff):
+			continue
+		var side_sign: float = -1.0 if (idx % 2 == 0) else 1.0
+		var cycle_t: float = fmod(_tire_smoke_phase + float(idx) * 0.166, 1.0)
+		var base_x: float = side_sign * (1.06 + cycle_t * 0.34)
+		var base_y: float = 0.34 + cycle_t * 1.38
+		var base_z: float = -1.58 + sin(cycle_t * PI * 2.0 + float(idx)) * 0.18
+		puff.position = Vector3(base_x, base_y, base_z)
+		var puff_scale: float = lerpf(0.55, 1.85, cycle_t) * clampf(1.25 - cycle_t * 0.95, 0.25, 1.0)
+		puff.scale = Vector3.ONE * puff_scale
 
 
 func _get_forward_dir() -> Vector3:
@@ -467,12 +593,14 @@ func has_obstacle_ahead() -> bool:
 
 	# 1. Direct projection check across players & vehicles (0.35m..8.5m zero-blindspot)
 	if is_inside_tree() and get_tree() != null:
-		for grp: String in ["players", "player", "stealable_car", "team_van", "police_interceptor", "armored_truck"]:
+		for grp: String in ["players", "player", "npc", "guard_dog", "stealable_car", "team_van", "police_interceptor", "armored_truck"]:
 			for node: Node in get_tree().get_nodes_in_group(grp):
 				if node == self or not (node is Node3D) or not is_instance_valid(node):
 					continue
 				var n3d: Node3D = node as Node3D
-				if not n3d.is_inside_tree():
+				if not n3d.is_inside_tree() or _deployed_escorts.has(n3d):
+					continue
+				if grp in ["npc", "guard_dog"] and "being_carried_by" in n3d and n3d.get("being_carried_by") != null:
 					continue
 				if grp in ["players", "player"]:
 					if "state" in n3d and int(n3d.get("state")) in [4, 5]:
@@ -581,8 +709,12 @@ func trigger_spike_ambush(by_peer_id: int = 1, spike_node: Node = null) -> bool:
 	current_speed = 0.0
 	velocity = Vector3.ZERO
 	state = State.IMMOBILIZED
-	if visual_root != null:
-		visual_root.rotation_degrees.x = -2.0
+	_susp_pitch_vel -= 1.35
+	_susp_heave_vel -= 0.55
+	_susp_roll_vel += 0.65
+	_update_truck_suspension_visuals(0.02)
+	_animate_tire_blowout_smoke(0.02)
+	_spawn_tire_rim_spark_burst()
 
 	var pos: Vector3 = global_position if is_inside_tree() else position
 	ModelLoaderHelper.play_sfx_3d(self, "spike_tire_blowout", pos, 2.2, 0.04, true)
@@ -627,8 +759,12 @@ func _rpc_sync_spike_ambush(by_peer_id: int, pos: Vector3) -> void:
 	current_speed = 0.0
 	velocity = Vector3.ZERO
 	state = State.IMMOBILIZED
-	if visual_root != null:
-		visual_root.rotation_degrees.x = -2.0
+	_susp_pitch_vel -= 1.35
+	_susp_heave_vel -= 0.55
+	_susp_roll_vel += 0.65
+	_update_truck_suspension_visuals(0.02)
+	_animate_tire_blowout_smoke(0.02)
+	_spawn_tire_rim_spark_burst()
 	ModelLoaderHelper.play_sfx_3d(self, "spike_tire_blowout", pos, 2.0, 0.04, false)
 	ModelLoaderHelper.play_sfx_3d(self, "truck_horn_alarm", pos, 1.0, 0.03, false)
 	if old_s != int(state):
@@ -1153,10 +1289,60 @@ func _ensure_nodes_and_visuals() -> void:
 	_vault_door_left = visual_root.find_child("VaultDoorLeft", true, false) as Node3D
 	_vault_door_right = visual_root.find_child("VaultDoorRight", true, false) as Node3D
 	_wheel_nodes.clear()
+	_front_wheel_nodes.clear()
+	_rear_wheel_nodes.clear()
 	for w_name: String in ["WheelFL", "WheelFR", "WheelRL", "WheelRR"]:
 		var wn: Node3D = visual_root.find_child(w_name, true, false) as Node3D
 		if wn != null:
 			_wheel_nodes.append(wn)
+			if not _wheel_rest_basis.has(wn.get_instance_id()):
+				_wheel_rest_basis[wn.get_instance_id()] = wn.transform.basis.orthonormalized()
+			if w_name in ["WheelFL", "WheelFR"]:
+				_front_wheel_nodes.append(wn)
+			else:
+				_rear_wheel_nodes.append(wn)
+
+	if _brake_mat == null:
+		_brake_mat = StandardMaterial3D.new()
+		_brake_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		_brake_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		_brake_mat.albedo_color = Color(0.42, 0.06, 0.06, 0.52)
+	for side_b: int in [-1, 1]:
+		var b_nm: String = "TruckBrakeGlowL" if side_b < 0 else "TruckBrakeGlowR"
+		if visual_root.get_node_or_null(b_nm) == null:
+			var bmi := MeshInstance3D.new()
+			bmi.name = b_nm
+			var bbx := BoxMesh.new()
+			bbx.size = Vector3(0.32, 0.14, 0.04)
+			bmi.mesh = bbx
+			bmi.position = Vector3(float(side_b) * 0.86, 0.96, 2.69)
+			bmi.material_override = _brake_mat
+			visual_root.add_child(bmi)
+
+	_tire_smoke_root = visual_root.get_node_or_null("TireBlowoutSmokeRoot") as Node3D
+	if _tire_smoke_root == null:
+		_tire_smoke_root = Node3D.new()
+		_tire_smoke_root.name = "TireBlowoutSmokeRoot"
+		_tire_smoke_root.visible = is_immobilized
+		visual_root.add_child(_tire_smoke_root)
+		_tire_smoke_puffs.clear()
+		var smoke_mat := StandardMaterial3D.new()
+		smoke_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		smoke_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		smoke_mat.albedo_color = Color(0.24, 0.25, 0.28, 0.44)
+		var smoke_mesh := SphereMesh.new()
+		smoke_mesh.radius = 0.20
+		smoke_mesh.height = 0.36
+		smoke_mesh.radial_segments = 8
+		smoke_mesh.rings = 4
+		for p_idx: int in range(6):
+			var puff_mi := MeshInstance3D.new()
+			puff_mi.name = "BlowoutSmokePuff_%d" % p_idx
+			puff_mi.mesh = smoke_mesh
+			puff_mi.material_override = smoke_mat
+			_tire_smoke_root.add_child(puff_mi)
+			_tire_smoke_puffs.append(puff_mi)
+		_animate_tire_blowout_smoke(0.01)
 
 	_beacon_light = get_node_or_null("ConvoyBeaconLight") as OmniLight3D
 	if _beacon_light == null:
@@ -1222,7 +1408,19 @@ func _build_procedural_fallback() -> void:
 		visual_root.add_child(door_piv)
 
 
+func _spawn_tire_rim_spark_burst() -> void:
+	if not is_inside_tree():
+		return
+	for side_s: float in [-1.05, 1.05]:
+		var spark := _VaultTorchSparkBurst3D.new()
+		spark.rim_orange = true
+		spark.top_level = true
+		add_child(spark)
+		spark.global_position = to_global(Vector3(side_s, 0.28, -1.58))
+
+
 class _VaultTorchSparkBurst3D extends Node3D:
+	var rim_orange: bool = false
 	var _elapsed: float = 0.0
 	var _sparks: Array[MeshInstance3D] = []
 	var _vels: Array[Vector3] = []
@@ -1230,7 +1428,7 @@ class _VaultTorchSparkBurst3D extends Node3D:
 	func _ready() -> void:
 		var mat := StandardMaterial3D.new()
 		mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-		mat.albedo_color = Color(0.45, 0.88, 1.0, 0.96)
+		mat.albedo_color = Color(1.0, 0.72, 0.22, 0.98) if rim_orange else Color(0.45, 0.88, 1.0, 0.96)
 		var bm := BoxMesh.new()
 		bm.size = Vector3(0.032, 0.032, 0.032)
 		for dir_v: Vector3 in [
