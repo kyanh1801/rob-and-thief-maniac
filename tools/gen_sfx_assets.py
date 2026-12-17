@@ -1340,6 +1340,112 @@ def sfx_smoke_chirp_alarm() -> List[float]:
     return out
 
 
+# =============================================================================
+# 4. Wave G2 Interactive World Physics Clutter & Shatter Foley (4 Patches)
+# =============================================================================
+
+def sfx_clutter_rattle() -> List[float]:
+    """Galvanized trash-can / mug / cone multi-bounce street & desk clutter clatter."""
+    rng = random.Random(401)
+    dur = 0.34
+    n = int(dur * SAMPLE_RATE)
+    raw = [rng.uniform(-1.0, 1.0) for _ in range(n)]
+    tin_mid = biquad_bandpass(raw, 860.0, q=2.4)
+    tin_hi = biquad_bandpass(raw, 2140.0, q=2.8)
+    hits = [
+        (0.003, 1.00, 410.0, 745.0, 0.052),
+        (0.088, 0.68, 468.0, 890.0, 0.042),
+        (0.168, 0.44, 520.0, 1020.0, 0.034),
+        (0.236, 0.26, 560.0, 1140.0, 0.028),
+    ]
+    out = [0.0] * n
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        s = 0.0
+        for h_t, amp, f1, f2, tau in hits:
+            if t >= h_t:
+                dt = t - h_t
+                e = env_exp(dt, 0.0008, tau)
+                ring = 0.58 * math.sin(TWO_PI * f1 * dt) + 0.42 * math.sin(TWO_PI * f2 * dt)
+                s += amp * (0.65 * ring + 0.55 * tin_mid[i] + 0.35 * tin_hi[i]) * e
+        out[i] = soft_clip(s, 1.65)
+    return out
+
+
+def sfx_glass_shard_tinkle() -> List[float]:
+    """Sparkling crystalline wine-bottle / pane shard scatter & floor tinkle."""
+    rng = random.Random(402)
+    dur = 0.36
+    n = int(dur * SAMPLE_RATE)
+    raw = [rng.uniform(-1.0, 1.0) for _ in range(n)]
+    crisp_hi = biquad_bandpass(raw, 4600.0, q=2.6)
+    chimes = [
+        (0.002, 1.00, 2680.0, 4190.0, 0.038),
+        (0.046, 0.78, 3240.0, 5120.0, 0.034),
+        (0.098, 0.64, 2910.0, 4680.0, 0.032),
+        (0.155, 0.50, 3580.0, 5640.0, 0.028),
+        (0.218, 0.36, 3890.0, 6080.0, 0.025),
+    ]
+    out = [0.0] * n
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        s = 0.0
+        for c_t, amp, f1, f2, tau in chimes:
+            if t >= c_t:
+                dt = t - c_t
+                e = env_exp(dt, 0.0005, tau)
+                bell = 0.62 * math.sin(TWO_PI * f1 * dt) + 0.44 * math.sin(TWO_PI * f2 * dt)
+                s += amp * (0.72 * bell + 0.48 * crisp_hi[i]) * e
+        out[i] = soft_clip(s, 1.55)
+    return out
+
+
+def sfx_wood_splinter_crack() -> List[float]:
+    """Snappy fibrous wood splinter crack + dry timber knock."""
+    rng = random.Random(403)
+    dur = 0.28
+    n = int(dur * SAMPLE_RATE)
+    raw = [rng.uniform(-1.0, 1.0) for _ in range(n)]
+    fiber_snap = biquad_bandpass(raw, 1750.0, q=1.8)
+    wood_body = biquad_bandpass(raw, 420.0, q=2.0)
+    snaps = [(0.002, 1.0, 0.024), (0.044, 0.72, 0.020), (0.092, 0.48, 0.018)]
+    out = [0.0] * n
+    phase = 0.0
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        freq = 240.0 * math.exp(-t * 16.0) + 78.0
+        phase += TWO_PI * freq / SAMPLE_RATE
+        thock = math.sin(phase) * env_exp(t, 0.0008, 0.048)
+        crack = sum(amp * env_exp(t - st, 0.0004, tau) for st, amp, tau in snaps) * (
+            0.80 * fiber_snap[i] + 0.55 * wood_body[i]
+        )
+        out[i] = soft_clip(0.95 * thock + 1.10 * crack, 1.75)
+    return out
+
+
+def sfx_cardboard_thud() -> List[float]:
+    """Hollow corrugated shipping box thump + kraft flap & packing-tape rustle."""
+    rng = random.Random(404)
+    dur = 0.26
+    n = int(dur * SAMPLE_RATE)
+    raw = [rng.uniform(-1.0, 1.0) for _ in range(n)]
+    box_hollow = biquad_bandpass(raw, 285.0, q=2.1)
+    flap_rustle = biquad_bandpass(raw, 1950.0, q=1.5)
+    out = [0.0] * n
+    phase = 0.0
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        freq = 158.0 * math.exp(-t * 19.0) + 56.0
+        phase += TWO_PI * freq / SAMPLE_RATE
+        thump = (0.78 * math.sin(phase) + 0.55 * box_hollow[i]) * env_exp(t, 0.0012, 0.055)
+        bounce2 = (0.35 * math.sin(TWO_PI * 112.0 * max(0.0, t - 0.105)) + 0.35 * box_hollow[i]) * env_exp(
+            t - 0.105, 0.0015, 0.036
+        )
+        rustle = flap_rustle[i] * (env_ad(t, 0.004, 0.085, 1.5) + 0.45 * env_ad(t - 0.10, 0.004, 0.075, 1.6))
+        out[i] = soft_clip(1.10 * thump + 0.70 * bounce2 + 0.52 * rustle, 1.65)
+    return out
+
+
 SFX_MANIFEST: List[Tuple[str, Callable[[], List[float]]]] = [
     ("step_walk.wav", sfx_step_walk),
     ("step_sprint.wav", sfx_step_sprint),
@@ -1401,6 +1507,10 @@ SFX_MANIFEST: List[Tuple[str, Callable[[], List[float]]]] = [
     ("spike_tire_blowout.wav", sfx_spike_tire_blowout),
     ("blowtorch_hiss.wav", sfx_blowtorch_hiss),
     ("smoke_chirp_alarm.wav", sfx_smoke_chirp_alarm),
+    ("clutter_rattle.wav", sfx_clutter_rattle),
+    ("glass_shard_tinkle.wav", sfx_glass_shard_tinkle),
+    ("wood_splinter_crack.wav", sfx_wood_splinter_crack),
+    ("cardboard_thud.wav", sfx_cardboard_thud),
 ]
 
 

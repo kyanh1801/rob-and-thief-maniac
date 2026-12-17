@@ -244,16 +244,18 @@ func _apply_open_visual_state(animate: bool) -> void:
 	if animate and is_inside_tree():
 		_anim_tween = create_tween()
 		_anim_tween.set_parallel(true)
+		var trans_mode: Tween.TransitionType = Tween.TRANS_BACK if is_open else Tween.TRANS_QUAD
+		var dur_main: float = 0.27 if is_open else 0.20
 		if container_style == "drawer_desk":
 			if _drawer_top != null:
-				_anim_tween.tween_property(_drawer_top, "position", _drawer_top_rest + Vector3(0.0, 0.0, slide_z), 0.22)
+				_anim_tween.tween_property(_drawer_top, "position", _drawer_top_rest + Vector3(0.0, 0.0, slide_z), dur_main).set_trans(trans_mode).set_ease(Tween.EASE_OUT)
 			if _drawer_bottom != null:
-				_anim_tween.tween_property(_drawer_bottom, "position", _drawer_bottom_rest + Vector3(0.0, 0.0, slide_z * 0.55), 0.24)
+				_anim_tween.tween_property(_drawer_bottom, "position", _drawer_bottom_rest + Vector3(0.0, 0.0, slide_z * 0.55), dur_main + 0.03).set_trans(trans_mode).set_ease(Tween.EASE_OUT)
 		else:
 			if _door_left != null:
-				_anim_tween.tween_property(_door_left, "rotation:y", -door_ang, 0.22)
+				_anim_tween.tween_property(_door_left, "rotation:y", -door_ang, dur_main).set_trans(trans_mode).set_ease(Tween.EASE_OUT)
 			if _door_right != null:
-				_anim_tween.tween_property(_door_right, "rotation:y", door_ang, 0.22)
+				_anim_tween.tween_property(_door_right, "rotation:y", door_ang, dur_main).set_trans(trans_mode).set_ease(Tween.EASE_OUT)
 	else:
 		if container_style == "drawer_desk":
 			if _drawer_top != null:

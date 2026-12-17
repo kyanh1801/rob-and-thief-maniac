@@ -306,7 +306,21 @@ func _apply_authoritative_door_hit(weapon_id: String, hits_needed: int, peer_id:
 	else:
 		ModelLoaderHelper.emit_world_noise(self, global_position, 14.0, "door_hit", peer_id)
 		ModelLoaderHelper.play_sfx_3d(self, "hit_ko_thud", global_position, 0.0, 0.08, false)
+		ModelLoaderHelper.play_sfx_3d(self, "wood_splinter_crack", global_position, -1.5, 0.08, false)
+		_play_hit_shudder()
 		_broadcast_door_state("hit", peer_id, weapon_id)
+
+
+func _play_hit_shudder() -> void:
+	if hinge_pivot == null or not is_inside_tree() or is_broken:
+		return
+	if _hinge_tween != null and _hinge_tween.is_valid():
+		_hinge_tween.kill()
+	var base_y: float = deg_to_rad(-92.0) if is_open else 0.0
+	_hinge_tween = create_tween()
+	_hinge_tween.tween_property(hinge_pivot, "rotation:y", base_y - deg_to_rad(3.2), 0.045).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	_hinge_tween.tween_property(hinge_pivot, "rotation:y", base_y + deg_to_rad(1.4), 0.055).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN_OUT)
+	_hinge_tween.tween_property(hinge_pivot, "rotation:y", base_y, 0.065).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
 
 
 func _break_door(peer_id: int, weapon_id: String) -> void:
@@ -318,6 +332,7 @@ func _break_door(peer_id: int, weapon_id: String) -> void:
 	door_hp = 0.0
 	ModelLoaderHelper.emit_world_noise(self, global_position, 22.0, "door_break", peer_id)
 	ModelLoaderHelper.play_sfx_3d(self, "door_smash", global_position, 1.5, 0.05, false)
+	ModelLoaderHelper.play_sfx_3d(self, "wood_splinter_crack", global_position, 1.0, 0.06, false)
 	_spawn_wood_splinters()
 	_sync_door_state_visuals(false)
 	_broadcast_door_state("broken", peer_id, weapon_id)
@@ -427,7 +442,10 @@ func _sync_door_state_visuals(animate_hinge: bool = false) -> void:
 			var target_y: float = deg_to_rad(-92.0) if is_open else 0.0
 			if animate_hinge and is_inside_tree():
 				_hinge_tween = create_tween()
-				_hinge_tween.tween_property(hinge_pivot, "rotation:y", target_y, 0.24).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+				if is_open:
+					_hinge_tween.tween_property(hinge_pivot, "rotation:y", target_y, 0.28).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+				else:
+					_hinge_tween.tween_property(hinge_pivot, "rotation:y", target_y, 0.22).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
 			else:
 				hinge_pivot.rotation.y = target_y
 
@@ -436,9 +454,12 @@ func _spawn_wood_splinters() -> void:
 	if not is_inside_tree():
 		return
 	var burst := _DoorSplinterBurst3D.new()
+	burst.name = "DoorSplinterBurst3D"
 	burst.top_level = true
 	add_child(burst)
-	burst.global_position = global_position + Vector3(0.0, 1.1, 0.0)
+	burst.global_position = global_position + Vector3(0.0, 1.05, 0.0)
+	burst.global_rotation = global_rotation
+	burst.spawn_physics_splinters()
 
 
 func _get_method_args_meta(obj: Object, method_name: String) -> Array:
@@ -449,39 +470,115 @@ func _get_method_args_meta(obj: Object, method_name: String) -> Array:
 
 
 class _DoorSplinterBurst3D extends Node3D:
+	const LIFETIME_SEC: float = 4.2
 	var _elapsed: float = 0.0
-	var _pieces: Array[MeshInstance3D] = []
-	var _vels: Array[Vector3] = []
+	var _rigid_shards: Array[RigidBody3D] = []
+	var _shard_meshes: Array[MeshInstance3D] = []
+	var _dust_puffs: Array[MeshInstance3D] = []
+	var _dust_vels: Array[Vector3] = []
 
 	func _ready() -> void:
-		var wood_mat: StandardMaterial3D = ModelLoaderHelper.make_flat_material(Color(0.48, 0.31, 0.17), 0.04, 0.88)
-		var shard_mesh := BoxMesh.new()
-		shard_mesh.size = Vector3(0.08, 0.34, 0.05)
-		var dirs: Array[Vector3] = [
-			Vector3(-0.7, 1.4, 1.2),
-			Vector3(0.8, 1.5, 1.1),
-			Vector3(-0.5, 0.8, -1.2),
-			Vector3(0.6, 1.1, -1.0),
-			Vector3(0.0, 1.7, 0.9),
-			Vector3(0.3, 0.6, 1.5),
+		add_to_group("door_splinter_burst")
+
+	func spawn_physics_splinters() -> void:
+		var wood_mat: StandardMaterial3D = ModelLoaderHelper.make_flat_material(Color(0.46, 0.29, 0.16), 0.04, 0.86)
+		var trim_mat: StandardMaterial3D = ModelLoaderHelper.make_flat_material(Color(0.34, 0.21, 0.12), 0.05, 0.88)
+		var phys_mat := PhysicsMaterial.new()
+		phys_mat.friction = 0.74
+		phys_mat.bounce = 0.22
+
+		var plank_specs: Array[Dictionary] = [
+			{"size": Vector3(0.14, 0.56, 0.055), "offset": Vector3(-0.28, 0.36, 0.06), "dir": Vector3(-0.65, 0.85, 1.35), "spin": Vector3(4.5, -2.2, 3.1)},
+			{"size": Vector3(0.16, 0.52, 0.055), "offset": Vector3(0.26, 0.38, -0.06), "dir": Vector3(0.75, 0.95, -1.25), "spin": Vector3(-4.2, 2.6, -2.8)},
+			{"size": Vector3(0.11, 0.44, 0.048), "offset": Vector3(0.0, 0.10, 0.08), "dir": Vector3(0.15, 1.15, 1.55), "spin": Vector3(5.6, 1.4, -3.4)},
+			{"size": Vector3(0.15, 0.48, 0.052), "offset": Vector3(-0.24, -0.34, -0.07), "dir": Vector3(-0.55, 0.55, -1.30), "spin": Vector3(-3.8, -3.0, 2.5)},
+			{"size": Vector3(0.13, 0.50, 0.050), "offset": Vector3(0.25, -0.32, 0.07), "dir": Vector3(0.62, 0.65, 1.40), "spin": Vector3(4.1, 3.2, -2.1)},
+			{"size": Vector3(0.09, 0.36, 0.042), "offset": Vector3(-0.10, 0.52, 0.05), "dir": Vector3(-0.35, 1.30, 1.05), "spin": Vector3(6.2, -1.8, 4.0)},
+			{"size": Vector3(0.10, 0.38, 0.044), "offset": Vector3(0.12, -0.12, -0.05), "dir": Vector3(0.42, 0.80, -1.15), "spin": Vector3(-5.4, 2.4, -3.6)},
 		]
-		for i: int in range(dirs.size()):
+
+		var basis_world: Basis = global_transform.basis
+		for idx: int in range(plank_specs.size()):
+			var spec: Dictionary = plank_specs[idx]
+			var sz: Vector3 = spec["size"] as Vector3
+			var rb := RigidBody3D.new()
+			rb.name = "WoodPlankShard_%d" % idx
+			rb.collision_layer = 0
+			rb.collision_mask = 1 | 2 | 64
+			rb.mass = 0.62
+			rb.linear_damp = 0.14
+			rb.angular_damp = 0.48
+			rb.physics_material_override = phys_mat
+			rb.position = spec["offset"] as Vector3
+			rb.rotation = Vector3(float(idx) * 0.24, float(idx) * 0.38, float(idx - 3) * 0.18)
+
+			var cs := CollisionShape3D.new()
+			var bshape := BoxShape3D.new()
+			bshape.size = sz
+			cs.shape = bshape
+			rb.add_child(cs)
+
 			var mi := MeshInstance3D.new()
-			mi.mesh = shard_mesh
-			mi.material_override = wood_mat
-			mi.position = Vector3(float(i % 3 - 1) * 0.22, float(i % 2) * 0.25 - 0.1, 0.0)
-			mi.rotation = Vector3(float(i) * 0.4, float(i) * 0.7, float(i) * 0.5)
-			add_child(mi)
-			_pieces.append(mi)
-			_vels.append(dirs[i] * 2.3)
+			var bmesh := BoxMesh.new()
+			bmesh.size = sz
+			mi.mesh = bmesh
+			mi.material_override = wood_mat if (idx % 2 == 0) else trim_mat
+			rb.add_child(mi)
+
+			add_child(rb)
+			var world_dir: Vector3 = (basis_world * (spec["dir"] as Vector3)).normalized()
+			rb.apply_central_impulse(world_dir * (rb.mass * 3.85))
+			rb.apply_torque_impulse((basis_world * (spec["spin"] as Vector3)) * 0.035)
+			_rigid_shards.append(rb)
+			_shard_meshes.append(mi)
+
+		var dust_mat := StandardMaterial3D.new()
+		dust_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		dust_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		dust_mat.albedo_color = Color(0.62, 0.48, 0.34, 0.55)
+		var dust_mesh := SphereMesh.new()
+		dust_mesh.radius = 0.14
+		dust_mesh.height = 0.26
+		dust_mesh.radial_segments = 6
+		dust_mesh.rings = 3
+		for d_dir: Vector3 in [
+			Vector3(-0.4, 0.5, 0.7),
+			Vector3(0.45, 0.6, 0.65),
+			Vector3(-0.35, 0.3, -0.75),
+			Vector3(0.4, 0.45, -0.7),
+			Vector3(0.0, 0.85, 0.2),
+		]:
+			var d_mi := MeshInstance3D.new()
+			d_mi.mesh = dust_mesh
+			d_mi.material_override = dust_mat
+			add_child(d_mi)
+			_dust_puffs.append(d_mi)
+			_dust_vels.append((basis_world * d_dir) * 1.65)
+
+	func get_active_rigid_shard_count() -> int:
+		return _rigid_shards.size()
 
 	func _process(delta: float) -> void:
 		_elapsed += delta
-		var fade: float = clampf(1.0 - (_elapsed / 0.38), 0.1, 1.0)
-		for i: int in range(_pieces.size()):
-			_vels[i].y -= 12.0 * delta
-			_pieces[i].position += _vels[i] * delta
-			_pieces[i].rotate_x(6.0 * delta)
-			_pieces[i].scale = Vector3.ONE * fade
-		if _elapsed >= 0.38:
+		if _elapsed < 0.48:
+			var dust_t: float = clampf(_elapsed / 0.45, 0.0, 1.0)
+			for i: int in range(_dust_puffs.size()):
+				var dm: MeshInstance3D = _dust_puffs[i]
+				if dm != null and is_instance_valid(dm):
+					_dust_vels[i] = _dust_vels[i].lerp(Vector3.UP * 0.35, clampf(delta * 4.0, 0.0, 1.0))
+					dm.position += _dust_vels[i] * delta
+					dm.scale = Vector3.ONE * lerpf(0.7, 1.9, dust_t) * maxf(1.0 - dust_t, 0.02)
+		elif not _dust_puffs.is_empty():
+			for dm2: MeshInstance3D in _dust_puffs:
+				if dm2 != null and is_instance_valid(dm2):
+					dm2.visible = false
+			_dust_puffs.clear()
+
+		if _elapsed > LIFETIME_SEC - 0.55:
+			var shrink: float = clampf((LIFETIME_SEC - _elapsed) / 0.55, 0.05, 1.0)
+			for sm: MeshInstance3D in _shard_meshes:
+				if sm != null and is_instance_valid(sm):
+					sm.scale = Vector3.ONE * shrink
+
+		if _elapsed >= LIFETIME_SEC:
 			queue_free()

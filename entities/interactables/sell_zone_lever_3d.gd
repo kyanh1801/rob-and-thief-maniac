@@ -18,6 +18,8 @@ const LAYER_ZONE_TRIGGER: int = 1 << 7
 var _tracked_items: Array[WorldItem3D] = []
 var _lever_anim_angle: float = 0.0
 var _tag_refresh_timer: float = 0.0
+var _glb_lever_arm: Node3D = null
+var _glb_lever_rest_rot_x: float = 0.0
 var pit_value_tag: Label3D = null
 
 @onready var collection_area: Area3D = get_node_or_null("CollectionArea") as Area3D
@@ -41,6 +43,8 @@ func _process(delta: float) -> void:
 		_lever_anim_angle = move_toward(_lever_anim_angle, 0.0, delta * 2.2)
 		if lever_handle_pivot != null:
 			lever_handle_pivot.rotation.x = _lever_anim_angle
+		if _glb_lever_arm != null and is_instance_valid(_glb_lever_arm):
+			_glb_lever_arm.rotation.x = _glb_lever_rest_rot_x + _lever_anim_angle
 
 	_tag_refresh_timer -= delta
 	if _tag_refresh_timer <= 0.0:
@@ -219,6 +223,8 @@ func _play_lever_anim_and_sfx(play_cash_sfx: bool) -> void:
 	_lever_anim_angle = deg_to_rad(55.0)
 	if lever_handle_pivot != null:
 		lever_handle_pivot.rotation.x = _lever_anim_angle
+	if _glb_lever_arm != null and is_instance_valid(_glb_lever_arm):
+		_glb_lever_arm.rotation.x = _glb_lever_rest_rot_x + _lever_anim_angle
 	ModelLoaderHelper.play_sfx_3d(
 		self,
 		"cash_lever" if play_cash_sfx else "ui_click",
@@ -295,19 +301,24 @@ func _ensure_nodes() -> void:
 		cs.shape = box
 		collection_area.add_child(cs)
 
-	# Fix P2.1: Matte warm industrial amber pad with ZERO emission so daylight + ACES bloom never blows out white!
+	# Wave G2: Replace flat plastic yellow box with low-profile beveled PBR concrete/steel deck,
+	# painted matte hazard-chevron rails, recessed grate seams, and 4 low corner LED bollards!
 	var existing_pad: MeshInstance3D = get_node_or_null("ZoneFloorPad") as MeshInstance3D
 	if existing_pad == null:
 		existing_pad = MeshInstance3D.new()
 		existing_pad.name = "ZoneFloorPad"
-		var pm := BoxMesh.new()
-		pm.size = Vector3(zone_extents.x, 0.05, zone_extents.z)
-		existing_pad.mesh = pm
-		existing_pad.position = Vector3(0.0, 0.025, 0.0)
 		add_child(existing_pad)
-	existing_pad.material_override = ModelLoaderHelper.make_flat_material(
-		Color(0.55, 0.41, 0.10), 0.12, 0.88
+	var pm := BoxMesh.new()
+	pm.size = Vector3(zone_extents.x - 0.16, 0.022, zone_extents.z - 0.16)
+	existing_pad.mesh = pm
+	existing_pad.position = Vector3(0.0, 0.011, 0.0)
+	existing_pad.material_override = _make_industrial_deck_material(
+		Color(0.22, 0.24, 0.27),
+		"res://assets/textures/concrete_floor.png",
+		"res://assets/textures/concrete_floor_normal.png",
+		"res://assets/textures/concrete_floor_rough.png"
 	)
+	_ensure_industrial_pad_trim()
 
 	if lever_body == null:
 		lever_body = StaticBody3D.new()
@@ -328,13 +339,26 @@ func _ensure_nodes() -> void:
 		lcs.position = Vector3(0.0, 0.68, 0.0)
 		lever_body.add_child(lcs)
 
-	var glb_inst: Node3D = ModelLoaderHelper.instantiate_glb_or_null([
-		"res://assets/models/props/sell_lever.glb",
-		"res://assets/models/loot_vehicles_props/sell_lever.glb",
-	])
-	if glb_inst != null:
-		glb_inst.name = "LeverGLB"
-		lever_body.add_child(glb_inst)
+	var has_glb_lever: bool = (lever_body.get_node_or_null("LeverGLB") != null)
+	if not has_glb_lever:
+		var glb_inst: Node3D = ModelLoaderHelper.instantiate_glb_or_null([
+			"res://assets/models/props/sell_lever.glb",
+			"res://assets/models/loot_vehicles_props/sell_lever.glb",
+		])
+		if glb_inst != null:
+			glb_inst.name = "LeverGLB"
+			lever_body.add_child(glb_inst)
+			has_glb_lever = true
+
+	if has_glb_lever:
+		var glb_node: Node = lever_body.get_node_or_null("LeverGLB")
+		if glb_node != null and _glb_lever_arm == null:
+			for cand_nm: String in ["LeverArm", "LeverHandle", "HandlePivot", "Handle"]:
+				var found_arm: Node = glb_node.find_child(cand_nm, true, false)
+				if found_arm is Node3D:
+					_glb_lever_arm = found_arm as Node3D
+					_glb_lever_rest_rot_x = _glb_lever_arm.rotation.x
+					break
 		var pedestal: Node = lever_body.get_node_or_null("PedestalMesh")
 		if pedestal is Node3D:
 			(pedestal as Node3D).visible = false
@@ -355,15 +379,18 @@ func _ensure_nodes() -> void:
 		lever_handle_pivot.name = "HandlePivot"
 		lever_handle_pivot.position = Vector3(0.0, 0.95, 0.0)
 		lever_body.add_child(lever_handle_pivot)
-	if lever_handle_pivot.get_node_or_null("HandleMesh") == null:
-		var stick := MeshInstance3D.new()
-		stick.name = "HandleMesh"
+	var stick_node: MeshInstance3D = lever_handle_pivot.get_node_or_null("HandleMesh") as MeshInstance3D
+	if stick_node == null and not has_glb_lever:
+		stick_node = MeshInstance3D.new()
+		stick_node.name = "HandleMesh"
 		var cm := BoxMesh.new()
 		cm.size = Vector3(0.08, 0.45, 0.08)
-		stick.mesh = cm
-		stick.position = Vector3(0.0, 0.22, 0.0)
-		stick.material_override = ModelLoaderHelper.make_flat_material(Color(0.86, 0.20, 0.16), 0.3, 0.45)
-		lever_handle_pivot.add_child(stick)
+		stick_node.mesh = cm
+		stick_node.position = Vector3(0.0, 0.22, 0.0)
+		stick_node.material_override = ModelLoaderHelper.make_flat_material(Color(0.86, 0.20, 0.16), 0.3, 0.45)
+		lever_handle_pivot.add_child(stick_node)
+	if stick_node != null:
+		stick_node.visible = not has_glb_lever
 
 	pit_value_tag = get_node_or_null("PitValueTag") as Label3D
 	if pit_value_tag == null:
@@ -417,6 +444,145 @@ func _update_pit_value_tag() -> void:
 		)
 
 
+func _make_industrial_deck_material(
+	tint: Color,
+	albedo_path: String,
+	normal_path: String,
+	rough_path: String
+) -> StandardMaterial3D:
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = tint
+	mat.metallic = 0.34
+	mat.roughness = 0.78
+	mat.uv1_triplanar = true
+	mat.uv1_world_triplanar = true
+	mat.uv1_scale = Vector3(0.45, 0.45, 0.45)
+	if ResourceLoader.exists(albedo_path):
+		var tex: Texture2D = load(albedo_path) as Texture2D
+		if tex != null:
+			mat.albedo_texture = tex
+			mat.albedo_color = tint.lightened(0.25)
+	if ResourceLoader.exists(normal_path):
+		var ntex: Texture2D = load(normal_path) as Texture2D
+		if ntex != null:
+			mat.normal_enabled = true
+			mat.normal_scale = 0.80
+			mat.normal_texture = ntex
+	if ResourceLoader.exists(rough_path):
+		var rtex: Texture2D = load(rough_path) as Texture2D
+		if rtex != null:
+			mat.roughness_texture = rtex
+			mat.roughness_texture_channel = BaseMaterial3D.TEXTURE_CHANNEL_RED
+	return mat
+
+
+func _ensure_industrial_pad_trim() -> void:
+	if get_node_or_null("IndustrialPadTrimRoot") != null:
+		return
+	var trim_root := Node3D.new()
+	trim_root.name = "IndustrialPadTrimRoot"
+	add_child(trim_root)
+
+	var steel_rail_mat: StandardMaterial3D = ModelLoaderHelper.make_flat_material(Color(0.16, 0.18, 0.21), 0.62, 0.44)
+	var hazard_amber_mat: StandardMaterial3D = ModelLoaderHelper.make_flat_material(Color(0.84, 0.60, 0.12), 0.16, 0.68)
+	var hazard_black_mat: StandardMaterial3D = ModelLoaderHelper.make_flat_material(Color(0.10, 0.11, 0.13), 0.18, 0.78)
+	var led_amber_mat: StandardMaterial3D = ModelLoaderHelper.make_flat_material(
+		Color(0.98, 0.72, 0.18), 0.15, 0.35, Color(0.55, 0.36, 0.06)
+	)
+
+	var hx: float = zone_extents.x * 0.5
+	var hz: float = zone_extents.z * 0.5
+	var rail_w: float = 0.14
+	var rail_h: float = 0.032
+
+	# Beveled perimeter steel rails + alternating painted hazard-chevron blocks
+	for side_z: int in [-1, 1]:
+		var rail_ns := MeshInstance3D.new()
+		rail_ns.name = "PerimeterRailZ_%d" % side_z
+		var rbm := BoxMesh.new()
+		rbm.size = Vector3(zone_extents.x, rail_h, rail_w)
+		rail_ns.mesh = rbm
+		rail_ns.position = Vector3(0.0, rail_h * 0.5, float(side_z) * (hz - rail_w * 0.5))
+		rail_ns.material_override = steel_rail_mat
+		trim_root.add_child(rail_ns)
+
+		var seg_cnt: int = maxi(int(zone_extents.x / 0.38), 4)
+		var seg_span: float = (zone_extents.x - 0.36) / float(seg_cnt)
+		for s_i: int in range(seg_cnt):
+			var chev := MeshInstance3D.new()
+			var cbm := BoxMesh.new()
+			cbm.size = Vector3(seg_span * 0.88, 0.006, rail_w * 0.74)
+			chev.mesh = cbm
+			var cx: float = -((zone_extents.x - 0.36) * 0.5) + (float(s_i) + 0.5) * seg_span
+			chev.position = Vector3(cx, rail_h + 0.003, float(side_z) * (hz - rail_w * 0.5))
+			chev.rotation.y = deg_to_rad(18.0 * float(side_z))
+			chev.material_override = hazard_amber_mat if (s_i % 2 == 0) else hazard_black_mat
+			trim_root.add_child(chev)
+
+	for side_x: int in [-1, 1]:
+		var rail_ew := MeshInstance3D.new()
+		rail_ew.name = "PerimeterRailX_%d" % side_x
+		var ebm := BoxMesh.new()
+		ebm.size = Vector3(rail_w, rail_h, zone_extents.z - rail_w * 2.0)
+		rail_ew.mesh = ebm
+		rail_ew.position = Vector3(float(side_x) * (hx - rail_w * 0.5), rail_h * 0.5, 0.0)
+		rail_ew.material_override = steel_rail_mat
+		trim_root.add_child(rail_ew)
+
+		var seg_cnt_z: int = maxi(int(zone_extents.z / 0.38), 4)
+		var seg_span_z: float = (zone_extents.z - 0.36) / float(seg_cnt_z)
+		for s_j: int in range(seg_cnt_z):
+			var chev_z := MeshInstance3D.new()
+			var czm := BoxMesh.new()
+			czm.size = Vector3(rail_w * 0.74, 0.006, seg_span_z * 0.88)
+			chev_z.mesh = czm
+			var cz: float = -((zone_extents.z - 0.36) * 0.5) + (float(s_j) + 0.5) * seg_span_z
+			chev_z.position = Vector3(float(side_x) * (hx - rail_w * 0.5), rail_h + 0.003, cz)
+			chev_z.rotation.y = deg_to_rad(-18.0 * float(side_x))
+			chev_z.material_override = hazard_amber_mat if (s_j % 2 == 0) else hazard_black_mat
+			trim_root.add_child(chev_z)
+
+	# Recessed steel grate expansion seams
+	for axis_i: int in range(2):
+		var seam := MeshInstance3D.new()
+		var sbm := BoxMesh.new()
+		sbm.size = Vector3(zone_extents.x - 0.32, 0.005, 0.045) if axis_i == 0 else Vector3(0.045, 0.005, zone_extents.z - 0.32)
+		seam.mesh = sbm
+		seam.position = Vector3(0.0, 0.024, 0.0)
+		seam.material_override = steel_rail_mat
+		trim_root.add_child(seam)
+
+	# 4 Low-profile corner industrial bollards with amber LED collars
+	var b_cyl := CylinderMesh.new()
+	b_cyl.top_radius = 0.058
+	b_cyl.bottom_radius = 0.072
+	b_cyl.height = 0.26
+	b_cyl.radial_segments = 10
+	var b_ring := CylinderMesh.new()
+	b_ring.top_radius = 0.062
+	b_ring.bottom_radius = 0.062
+	b_ring.height = 0.032
+	b_ring.radial_segments = 10
+
+	var b_idx: int = 0
+	for sx: float in [-1.0, 1.0]:
+		for sz: float in [-1.0, 1.0]:
+			var post := MeshInstance3D.new()
+			post.name = "CornerBollard_%d" % b_idx
+			post.mesh = b_cyl
+			post.position = Vector3(sx * (hx - 0.07), 0.13, sz * (hz - 0.07))
+			post.material_override = steel_rail_mat
+			trim_root.add_child(post)
+
+			var led := MeshInstance3D.new()
+			led.name = "BollardLED_%d" % b_idx
+			led.mesh = b_ring
+			led.position = Vector3(0.0, 0.095, 0.0)
+			led.material_override = led_amber_mat
+			post.add_child(led)
+			b_idx += 1
+
+
 func _spawn_cash_rain_fountain() -> void:
 	if not is_inside_tree():
 		return
@@ -430,11 +596,16 @@ func _spawn_cash_rain_fountain() -> void:
 
 
 class _CashRainBurst3D extends Node3D:
-	var lifetime: float = 1.4
+	var lifetime: float = 1.65
 	var _elapsed: float = 0.0
 	var _bills: Array[Node3D] = []
 	var _vels: Array[Vector3] = []
 	var _spins: Array[Vector3] = []
+	var _flutter_bills: Array[MeshInstance3D] = []
+	var _flutter_vels: Array[Vector3] = []
+	var _flutter_phases: Array[float] = []
+	var _gold_sparkles: Array[MeshInstance3D] = []
+	var _sparkle_vels: Array[Vector3] = []
 
 	func _ready() -> void:
 		add_to_group("cash_rain_fx")
@@ -465,9 +636,46 @@ class _CashRainBurst3D extends Node3D:
 			_vels.append(Vector3(cos(ang) * r_spd, 4.4 + float(i % 3) * 0.85, sin(ang) * r_spd))
 			_spins.append(Vector3(4.2 + float(i % 3), 5.5 - float(i % 4), 3.6))
 
+		# Fluttering individual paper dollar bills swaying down through the air
+		var note_mat: StandardMaterial3D = ModelLoaderHelper.make_flat_material(
+			Color(0.30, 0.84, 0.44), 0.04, 0.68, Color(0.05, 0.20, 0.08)
+		)
+		var note_mesh := BoxMesh.new()
+		note_mesh.size = Vector3(0.145, 0.004, 0.068)
+		for f_idx: int in range(18):
+			var note_mi := MeshInstance3D.new()
+			note_mi.mesh = note_mesh
+			note_mi.material_override = note_mat
+			var f_ang: float = float(f_idx) * (TAU / 18.0) + 0.18
+			var f_rad: float = 0.16 + float(f_idx % 3) * 0.14
+			note_mi.position = Vector3(cos(f_ang) * f_rad, 0.15 + float(f_idx % 4) * 0.12, sin(f_ang) * f_rad)
+			note_mi.rotation = Vector3(f_ang * 0.3, f_ang, deg_to_rad(18.0))
+			add_child(note_mi)
+			_flutter_bills.append(note_mi)
+			var out_spd: float = 1.15 + float(f_idx % 5) * 0.34
+			_flutter_vels.append(Vector3(cos(f_ang) * out_spd, 3.8 + float(f_idx % 4) * 0.65, sin(f_ang) * out_spd))
+			_flutter_phases.append(float(f_idx) * 0.72)
+
+		# Sparkling 24k gold motes
+		var gold_mat := StandardMaterial3D.new()
+		gold_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		gold_mat.albedo_color = Color(1.0, 0.88, 0.32, 0.96)
+		var spark_mesh := BoxMesh.new()
+		spark_mesh.size = Vector3(0.028, 0.028, 0.028)
+		for g_idx: int in range(16):
+			var sp_mi := MeshInstance3D.new()
+			sp_mi.mesh = spark_mesh
+			sp_mi.material_override = gold_mat
+			var g_ang: float = float(g_idx) * (TAU / 16.0)
+			sp_mi.position = Vector3(cos(g_ang) * 0.18, 0.12, sin(g_ang) * 0.18)
+			add_child(sp_mi)
+			_gold_sparkles.append(sp_mi)
+			var g_spd: float = 1.85 + float(g_idx % 4) * 0.48
+			_sparkle_vels.append(Vector3(cos(g_ang) * g_spd, 4.9 + float(g_idx % 3) * 0.75, sin(g_ang) * g_spd))
+
 	func _process(delta: float) -> void:
 		_elapsed += delta
-		var fade: float = clampf((lifetime - _elapsed) / 0.35, 0.08, 1.0)
+		var fade: float = clampf((lifetime - _elapsed) / 0.38, 0.06, 1.0)
 		for i: int in range(_bills.size()):
 			var b: Node3D = _bills[i]
 			if b == null or not is_instance_valid(b):
@@ -482,5 +690,35 @@ class _CashRainBurst3D extends Node3D:
 			else:
 				b.rotation += _spins[i] * delta
 			b.scale = Vector3.ONE * fade
+
+		for j: int in range(_flutter_bills.size()):
+			var nb: MeshInstance3D = _flutter_bills[j]
+			if nb == null or not is_instance_valid(nb):
+				continue
+			var ph: float = _flutter_phases[j]
+			_flutter_vels[j].y = maxf(_flutter_vels[j].y - 5.2 * delta, -1.65)
+			_flutter_vels[j].x = move_toward(_flutter_vels[j].x, 0.0, 1.4 * delta)
+			_flutter_vels[j].z = move_toward(_flutter_vels[j].z, 0.0, 1.4 * delta)
+			var sway_vec := Vector3(sin(_elapsed * 8.5 + ph) * 0.75, 0.0, cos(_elapsed * 7.2 + ph) * 0.75)
+			nb.position += (_flutter_vels[j] + sway_vec) * delta
+			if nb.position.y < -0.58:
+				nb.position.y = -0.58
+			else:
+				nb.rotation.x = deg_to_rad(28.0) * sin(_elapsed * 9.0 + ph)
+				nb.rotation.z = deg_to_rad(34.0) * cos(_elapsed * 8.2 + ph)
+				nb.rotation.y += 2.6 * delta
+			nb.scale = Vector3.ONE * fade
+
+		for k: int in range(_gold_sparkles.size()):
+			var gs: MeshInstance3D = _gold_sparkles[k]
+			if gs == null or not is_instance_valid(gs):
+				continue
+			_sparkle_vels[k].y -= 8.4 * delta
+			gs.position += _sparkle_vels[k] * delta
+			gs.rotate_y(8.0 * delta)
+			gs.rotate_x(6.5 * delta)
+			var twinkle: float = 0.65 + 0.35 * absf(sin(_elapsed * 18.0 + float(k)))
+			gs.scale = Vector3.ONE * (fade * twinkle)
+
 		if _elapsed >= lifetime:
 			queue_free()

@@ -38,6 +38,9 @@ var carrier_peer_id: int = 0
 var is_sold_or_consumed: bool = false
 var detached_from_container: bool = false
 var carried_duffle_payload: Array[Dictionary] = []
+var material_physics_class: String = "metal"
+var throw_spin_rad: float = 3.2
+var impact_sfx_id: String = "clutter_rattle"
 var _pickup_locked: bool = false
 
 var _prev_linear_velocity: Vector3 = Vector3.ZERO
@@ -55,6 +58,7 @@ var _glint_mat: ShaderMaterial = null
 func _ready() -> void:
 	add_to_group("world_item")
 	add_to_group("interactable")
+	continuous_cd = true
 	contact_monitor = true
 	max_contacts_reported = 4
 	if not body_entered.is_connected(_on_body_entered):
@@ -543,6 +547,7 @@ func arm_throw_or_drop(by_peer_id: int, impulse: Vector3) -> void:
 	_prev_linear_velocity = init_vel
 	_peak_airborne_speed = init_vel.length()
 	apply_central_impulse(impulse)
+	_apply_throw_tumble_torque(init_vel)
 	if ModelLoaderHelper.is_online_multiplayer(self):
 		_rpc_sync_drop_impulse.rpc(global_position, global_rotation, impulse, by_peer_id)
 
@@ -559,6 +564,27 @@ func _rpc_sync_drop_impulse(pos: Vector3, rot: Vector3, impulse: Vector3, by_pee
 	_prev_linear_velocity = init_vel
 	_peak_airborne_speed = init_vel.length()
 	apply_central_impulse(impulse)
+	_apply_throw_tumble_torque(init_vel)
+
+
+func _apply_throw_tumble_torque(init_vel: Vector3) -> void:
+	var speed_mag: float = init_vel.length()
+	if speed_mag < 1.1 or throw_spin_rad <= 0.01:
+		return
+	var tumble_axis: Vector3 = init_vel.cross(Vector3.UP)
+	if tumble_axis.length_squared() < 0.001:
+		tumble_axis = Vector3.RIGHT
+	else:
+		tumble_axis = (tumble_axis.normalized() + Vector3(0.22, 0.16, -0.18)).normalized()
+	var box_sz: Vector3 = Vector3(0.30, 0.25, 0.30)
+	if collision_shape != null and collision_shape.shape is BoxShape3D:
+		box_sz = (collision_shape.shape as BoxShape3D).size
+	var approx_inertia: float = maxf(
+		(1.0 / 12.0) * mass * (box_sz.x * box_sz.x + box_sz.y * box_sz.y + box_sz.z * box_sz.z),
+		0.0015
+	)
+	var target_omega: float = throw_spin_rad * clampf(speed_mag / 5.0, 0.25, 1.35)
+	apply_torque_impulse(tumble_axis * (approx_inertia * target_omega))
 
 
 func emit_manual_drop_impact(impact_speed: float = 6.0) -> float:
@@ -566,8 +592,12 @@ func emit_manual_drop_impact(impact_speed: float = 6.0) -> float:
 		apply_impact_dent(impact_speed)
 	var radius: float = _compute_impact_noise_radius(impact_speed)
 	if radius > 0.0:
+		var sfx_key: String = _resolve_impact_sfx_key()
+		var vol_db: float = _compute_impact_volume_db(impact_speed)
 		ModelLoaderHelper.emit_world_noise(self, global_position, radius, "item_impact", carrier_peer_id)
-		ModelLoaderHelper.play_sfx_3d(self, "heavy_thud" if is_heavy_two_handed else "item_pickup", global_position, -1.0, 0.08, false)
+		ModelLoaderHelper.play_sfx_3d(self, sfx_key, global_position, vol_db, 0.08, false)
+		if impact_speed > 2.4:
+			_spawn_landing_impact_burst(impact_speed)
 		item_impact_noise_emitted.emit(global_position, radius)
 	return radius
 
@@ -654,16 +684,120 @@ func _on_body_entered(_body: Node) -> void:
 	if radius > 0.0:
 		_impact_cooldown = 0.25
 		_armed_drop_noise = false
+		var sfx_key: String = _resolve_impact_sfx_key()
+		var vol_db: float = _compute_impact_volume_db(speed)
 		ModelLoaderHelper.emit_world_noise(self, global_position, radius, "item_impact", carrier_peer_id)
 		ModelLoaderHelper.play_sfx_3d(
 			self,
-			"heavy_thud" if is_heavy_two_handed else "item_pickup",
+			sfx_key,
 			global_position,
-			0.0 if is_heavy_two_handed else -6.0,
-			0.08,
+			vol_db,
+			0.09,
 			false
 		)
+		if speed > 2.4:
+			_spawn_landing_impact_burst(speed)
 		item_impact_noise_emitted.emit(global_position, radius)
+
+
+func _resolve_impact_sfx_key() -> String:
+	if not impact_sfx_id.is_empty():
+		return impact_sfx_id
+	return "metallic_safe_thud" if is_heavy_two_handed else "clutter_rattle"
+
+
+func _compute_impact_volume_db(speed: float) -> float:
+	var t: float = clampf((speed - 2.2) / 6.5, 0.0, 1.0)
+	if is_heavy_two_handed:
+		return lerpf(-2.2, 1.4, t)
+	return lerpf(-7.2, -0.5, t)
+
+
+func _spawn_landing_impact_burst(impact_speed: float) -> void:
+	if not is_inside_tree():
+		return
+	var fx := _ItemImpactBurst3D.new()
+	fx.configure(material_physics_class, is_heavy_two_handed, impact_speed)
+	fx.top_level = true
+	add_child(fx)
+	fx.global_position = global_position + Vector3(0.0, 0.08, 0.0)
+
+
+func get_physics_profile() -> Dictionary:
+	var reg: Node = ModelLoaderHelper.get_autoload(self, "GameRegistry")
+	if reg != null and reg.has_method("get_item_physics_profile") and (not reg.has_method("has_item") or bool(reg.call("has_item", item_id))):
+		var raw_prof: Variant = reg.call("get_item_physics_profile", item_id)
+		if raw_prof is Dictionary and not (raw_prof as Dictionary).is_empty():
+			return raw_prof as Dictionary
+	var fallback_class: String = "metal"
+	if item_id in ["gold_ring", "gold_watch", "gold_statue", "diamond_necklace"]:
+		fallback_class = "jewelry"
+	elif is_fragile or item_id in ["laptop", "crypto_wallet", "hacker_deck", "card_decoder", "big_tv", "painting", "walkie_talkie", "decoy_lure"]:
+		fallback_class = "glass_electronics"
+	elif ModelLoaderHelper.is_duffle_bag_item(item_id) or item_id in ["cash_bundle", "secret_dossier_1", "secret_dossier_2", "secret_dossier_3", "medkit", "sleep_meat"]:
+		fallback_class = "fabric"
+	elif item_id in ["baseball_bat", "guitar", "chair_wood"]:
+		fallback_class = "wood"
+
+	var fallback_mass: float = 42.0 if item_id == "heavy_safe" else (22.0 if is_heavy_two_handed else 1.2)
+	var friction_val: float = 0.72
+	var bounce_val: float = 0.14
+	var lin_damp: float = 0.12
+	var ang_damp: float = 0.45
+	var spin_val: float = 3.2
+	var sfx_val: String = "clutter_rattle"
+	if fallback_class == "metal":
+		if is_heavy_two_handed:
+			friction_val = 0.86
+			bounce_val = 0.08
+			lin_damp = 0.22
+			ang_damp = 0.88
+			spin_val = 1.15
+			sfx_val = "metallic_safe_thud"
+		else:
+			friction_val = 0.68
+			bounce_val = 0.18
+			ang_damp = 0.48
+			spin_val = 4.2
+	elif fallback_class == "glass_electronics":
+		friction_val = 0.52
+		bounce_val = 0.18
+		lin_damp = 0.10
+		ang_damp = 0.38
+		spin_val = 1.25 if is_heavy_two_handed else 2.4
+		sfx_val = "electronics_dent" if is_fragile else "clutter_rattle"
+	elif fallback_class == "jewelry":
+		friction_val = 0.44
+		bounce_val = 0.32
+		lin_damp = 0.08
+		ang_damp = 0.30
+		spin_val = 5.4
+		sfx_val = "jewelry_clink"
+	elif fallback_class == "fabric":
+		friction_val = 0.90
+		bounce_val = 0.14
+		lin_damp = 0.18
+		ang_damp = 0.82
+		spin_val = 2.2
+		sfx_val = "fabric_duffle_thud"
+	elif fallback_class == "wood":
+		friction_val = 0.74
+		bounce_val = 0.20
+		ang_damp = 0.50
+		spin_val = 4.6
+		sfx_val = "wood_splinter_crack"
+	return {
+		"item_id": item_id,
+		"material_physics_class": fallback_class,
+		"is_heavy": is_heavy_two_handed,
+		"mass": fallback_mass,
+		"friction": friction_val,
+		"bounce": bounce_val,
+		"linear_damp": lin_damp,
+		"angular_damp": ang_damp,
+		"throw_spin": spin_val,
+		"impact_sfx": sfx_val,
+	}
 
 
 func _compute_impact_noise_radius(speed: float) -> float:
@@ -725,11 +859,21 @@ func _apply_item_metadata() -> void:
 
 	if is_heavy_two_handed:
 		add_to_group("heavy_carryable")
-		mass = 42.0 if item_id == "heavy_safe" else 22.0
-	else:
-		if is_in_group("heavy_carryable"):
-			remove_from_group("heavy_carryable")
-		mass = 1.2
+	elif is_in_group("heavy_carryable"):
+		remove_from_group("heavy_carryable")
+
+	var phys_prof: Dictionary = get_physics_profile()
+	material_physics_class = str(phys_prof.get("material_physics_class", "metal"))
+	var default_mass: float = 42.0 if item_id == "heavy_safe" else (22.0 if is_heavy_two_handed else 1.2)
+	mass = clampf(float(phys_prof.get("mass", default_mass)), 0.15, 80.0)
+	linear_damp = clampf(float(phys_prof.get("linear_damp", 0.12)), 0.02, 2.0)
+	angular_damp = clampf(float(phys_prof.get("angular_damp", 0.45)), 0.05, 4.0)
+	throw_spin_rad = clampf(float(phys_prof.get("throw_spin", 3.2)), 0.0, 12.0)
+	impact_sfx_id = str(phys_prof.get("impact_sfx", "metallic_safe_thud" if is_heavy_two_handed else "clutter_rattle"))
+	if physics_material_override == null:
+		physics_material_override = PhysicsMaterial.new()
+	physics_material_override.friction = clampf(float(phys_prof.get("friction", 0.72)), 0.05, 1.0)
+	physics_material_override.bounce = clampf(float(phys_prof.get("bounce", 0.14)), 0.0, 0.85)
 
 	if is_stolen_loot:
 		add_to_group("stolen_loot")
@@ -846,4 +990,78 @@ class _FragileDentSparkFX extends Node3D:
 			_cubes[i].position += _vels[i] * delta
 			_cubes[i].scale = Vector3.ONE * fade
 		if _elapsed >= 0.22:
+			queue_free()
+
+
+class _ItemImpactBurst3D extends Node3D:
+	var _elapsed: float = 0.0
+	var _lifetime: float = 0.26
+	var _motels: Array[MeshInstance3D] = []
+	var _vels: Array[Vector3] = []
+	var _mat_class: String = "metal"
+	var _is_heavy: bool = false
+	var _speed: float = 4.0
+
+	func configure(p_class: String, p_heavy: bool, p_speed: float) -> void:
+		_mat_class = p_class
+		_is_heavy = p_heavy
+		_speed = p_speed
+
+	func _ready() -> void:
+		var dust_col := Color(0.66, 0.63, 0.58, 0.85)
+		var spark_col := Color(1.0, 0.84, 0.36, 0.95)
+		if _mat_class == "jewelry":
+			spark_col = Color(1.0, 0.92, 0.44, 0.98)
+		elif _mat_class == "glass_electronics":
+			spark_col = Color(0.46, 0.92, 1.0, 0.95)
+		elif _mat_class == "wood":
+			dust_col = Color(0.56, 0.40, 0.24, 0.90)
+			spark_col = Color(0.72, 0.54, 0.32, 0.92)
+		elif _mat_class == "fabric":
+			spark_col = dust_col
+
+		var dust_mat := StandardMaterial3D.new()
+		dust_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		dust_mat.albedo_color = dust_col
+		var spark_mat := StandardMaterial3D.new()
+		spark_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		spark_mat.albedo_color = spark_col
+
+		var dust_mesh := SphereMesh.new()
+		var base_r: float = 0.055 if _is_heavy else 0.030
+		dust_mesh.radius = base_r
+		dust_mesh.height = base_r * 1.7
+		dust_mesh.radial_segments = 6
+		dust_mesh.rings = 3
+
+		var spark_mesh := BoxMesh.new()
+		spark_mesh.size = Vector3(0.026, 0.026, 0.026) if not _is_heavy else Vector3(0.038, 0.038, 0.038)
+
+		var spd_scale: float = clampf(_speed / 5.5, 0.65, 1.75) * (1.35 if _is_heavy else 0.90)
+		var dirs: Array[Vector3] = [
+			Vector3(1.0, 0.55, 0.25),
+			Vector3(-0.95, 0.60, -0.35),
+			Vector3(0.30, 0.65, 0.95),
+			Vector3(-0.35, 0.50, -0.92),
+			Vector3(0.72, 1.15, -0.58),
+			Vector3(-0.68, 1.25, 0.62),
+		]
+		for idx: int in range(dirs.size()):
+			var mi := MeshInstance3D.new()
+			var use_spark: bool = (idx >= 4) and (_mat_class in ["metal", "jewelry", "glass_electronics"])
+			mi.mesh = spark_mesh if use_spark else dust_mesh
+			mi.material_override = spark_mat if use_spark else dust_mat
+			add_child(mi)
+			_motels.append(mi)
+			_vels.append(dirs[idx] * (1.55 * spd_scale))
+
+	func _process(delta: float) -> void:
+		_elapsed += delta
+		var t: float = clampf(_elapsed / _lifetime, 0.0, 1.0)
+		var fade: float = maxf(1.0 - t, 0.05)
+		for i: int in range(_motels.size()):
+			_vels[i].y -= 7.8 * delta
+			_motels[i].position += _vels[i] * delta
+			_motels[i].scale = Vector3.ONE * fade
+		if _elapsed >= _lifetime:
 			queue_free()

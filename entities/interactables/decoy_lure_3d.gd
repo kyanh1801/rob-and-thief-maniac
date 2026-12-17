@@ -42,6 +42,12 @@ func _ready() -> void:
 	collision_layer = LAYER_LOOT_LIGHT
 	collision_mask = LAYER_WORLD_WALL | LAYER_DOOR_BREAKABLE | LAYER_VEHICLE_BODY
 	mass = 0.85
+	linear_damp = 0.14
+	angular_damp = 0.62
+	var pmat := PhysicsMaterial.new()
+	pmat.friction = 0.54
+	pmat.bounce = 0.26
+	physics_material_override = pmat
 	fuse_remaining = fuse_sec
 	ring_remaining = ring_duration_sec
 	_ensure_nodes_and_visuals()
@@ -77,6 +83,12 @@ func arm_and_toss(by_peer_id: int = 1, impulse: Vector3 = Vector3.ZERO) -> void:
 	freeze = false
 	if impulse.length_squared() > 0.001:
 		apply_central_impulse(impulse)
+		var spin_axis: Vector3 = impulse.cross(Vector3.UP)
+		if spin_axis.length_squared() < 0.001:
+			spin_axis = Vector3.RIGHT
+		else:
+			spin_axis = (spin_axis.normalized() + Vector3(0.25, 0.15, 0.0)).normalized()
+		apply_torque_impulse(spin_axis * 0.016)
 
 
 func step_decoy(delta: float) -> void:

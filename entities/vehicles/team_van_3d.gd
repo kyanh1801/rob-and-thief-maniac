@@ -20,6 +20,13 @@ const LAYER_ZONE_TRIGGER: int = 1 << 7
 
 var _tracked_cargo_items: Array[WorldItem3D] = []
 var _van_cargo_spawn_seq: int = 0
+var _susp_heave: float = 0.0
+var _susp_heave_vel: float = 0.0
+var _susp_pitch: float = 0.0
+var _susp_pitch_vel: float = 0.0
+var _susp_roll: float = 0.0
+var _susp_roll_vel: float = 0.0
+var _idle_phase: float = 0.0
 
 @onready var cargo_area: Area3D = get_node_or_null("CargoArea") as Area3D
 @onready var retreat_button_body: StaticBody3D = get_node_or_null("EarlyRetreatButton") as StaticBody3D
@@ -37,6 +44,45 @@ func _ready() -> void:
 		if not cargo_area.body_exited.is_connected(_on_cargo_body_exited):
 			cargo_area.body_exited.connect(_on_cargo_body_exited)
 	_connect_session_signals()
+
+
+func _process(delta: float) -> void:
+	var dt: float = clampf(delta, 0.0, 0.05)
+	if dt <= 0.0001 or visual_root == null:
+		return
+	_susp_heave_vel += ((-_susp_heave) * 96.0 - _susp_heave_vel * 13.5) * dt
+	_susp_heave = clampf(_susp_heave + _susp_heave_vel * dt, -0.09, 0.05)
+
+	_susp_pitch_vel += ((-_susp_pitch) * 88.0 - _susp_pitch_vel * 12.8) * dt
+	_susp_pitch = clampf(_susp_pitch + _susp_pitch_vel * dt, -deg_to_rad(3.5), deg_to_rad(4.5))
+
+	_susp_roll_vel += ((-_susp_roll) * 88.0 - _susp_roll_vel * 12.8) * dt
+	_susp_roll = clampf(_susp_roll + _susp_roll_vel * dt, -deg_to_rad(3.5), deg_to_rad(3.5))
+
+	var idle_y: float = 0.0
+	var idle_roll: float = 0.0
+	if not is_in_hideout:
+		_idle_phase = fmod(_idle_phase + dt * 34.0, TAU)
+		idle_y = sin(_idle_phase) * 0.0018
+		idle_roll = cos(_idle_phase * 0.5) * deg_to_rad(0.08)
+
+	visual_root.position.y = _susp_heave + idle_y
+	visual_root.rotation = Vector3(_susp_pitch, 0.0, _susp_roll + idle_roll)
+
+
+func trigger_cargo_load_jolt(item_mass: float = 12.0, lateral_x: float = 0.0) -> void:
+	var weight_t: float = clampf(item_mass / 36.0, 0.08, 1.35)
+	_susp_heave_vel -= 0.16 + 0.42 * weight_t
+	_susp_pitch_vel += 0.20 + 0.52 * weight_t
+	_susp_roll_vel -= clampf(lateral_x, -1.0, 1.0) * 0.28 * weight_t
+
+
+func get_suspension_state() -> Dictionary:
+	return {
+		"pitch_rad": _susp_pitch,
+		"roll_rad": _susp_roll,
+		"heave_m": _susp_heave,
+	}
 
 
 func get_interaction_prompt(player: Node = null) -> String:
@@ -211,6 +257,7 @@ func spawn_cargo_from_manifest(manifest: Array, sync_to_clients: bool = false) -
 		wi.configure_from_slot_dict(entry as Dictionary)
 		register_cargo_item(wi)
 		spawned.append(wi)
+		trigger_cargo_load_jolt(wi.mass, float(col - 1) * 0.45)
 		if sync_to_clients and ModelLoaderHelper.is_online_multiplayer(self) and ModelLoaderHelper.is_host_authority(self) and is_inside_tree():
 			_rpc_client_spawn_van_cargo_item.rpc(wi.name, entry as Dictionary, wpos)
 		idx += 1
@@ -254,6 +301,8 @@ func _on_cargo_body_entered(body: Node3D) -> void:
 				unpack_duffle_world_item_into_cargo(wi)
 		if not _tracked_cargo_items.has(wi):
 			_tracked_cargo_items.append(wi)
+			var lat_x: float = to_local(wi.global_position).x if (is_inside_tree() and wi.is_inside_tree()) else 0.0
+			trigger_cargo_load_jolt(wi.mass, lat_x)
 
 
 func unpack_duffle_world_item_into_cargo(bag_wi: WorldItem3D) -> Array[WorldItem3D]:

@@ -163,6 +163,7 @@ func smash_glass(peer_id: int = 1) -> void:
 	was_smashed_loudly = true
 	ModelLoaderHelper.emit_world_noise(self, global_position, smash_noise_radius, "glass_smash", peer_id)
 	ModelLoaderHelper.play_sfx_3d(self, "glass_break", global_position, 1.0, 0.06, false)
+	ModelLoaderHelper.play_sfx_3d(self, "glass_shard_tinkle", global_position, -0.5, 0.08, false)
 	_spawn_glass_shards(false)
 	_sync_visuals()
 	if ModelLoaderHelper.is_online_multiplayer(self) and ModelLoaderHelper.is_host_authority(self):
@@ -206,13 +207,28 @@ func _ensure_nodes() -> void:
 		var bm := BoxMesh.new()
 		bm.size = Vector3(1.4, 1.48, 0.04)
 		glass_mesh.mesh = bm
-		var mat := StandardMaterial3D.new()
-		mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-		mat.albedo_color = Color(0.55, 0.82, 0.95, 0.38)
-		mat.metallic = 0.25
-		mat.roughness = 0.08
-		glass_mesh.material_override = mat
 		add_child(glass_mesh)
+	if glass_mesh != null:
+		glass_mesh.material_override = _make_stylized_glass_material(false)
+
+
+static func _make_stylized_glass_material(is_shard: bool = false) -> Material:
+	if ResourceLoader.exists("res://assets/shaders/stylized_glass.gdshader"):
+		var sh: Shader = load("res://assets/shaders/stylized_glass.gdshader") as Shader
+		if sh != null:
+			var sm := ShaderMaterial.new()
+			sm.shader = sh
+			sm.set_shader_parameter("glass_tint", Color(0.18, 0.32, 0.44, 0.56 if is_shard else 0.34))
+			sm.set_shader_parameter("rim_tint", Color(0.62, 0.90, 1.0, 1.0))
+			sm.set_shader_parameter("fresnel_power", 2.4 if is_shard else 2.8)
+			sm.set_shader_parameter("rim_strength", 0.58 if is_shard else 0.44)
+			return sm
+	var mat := StandardMaterial3D.new()
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.albedo_color = Color(0.58, 0.86, 0.98, 0.64 if is_shard else 0.38)
+	mat.metallic = 0.32
+	mat.roughness = 0.07
+	return mat
 
 
 func _sync_visuals() -> void:
@@ -226,47 +242,122 @@ func _sync_visuals() -> void:
 func _spawn_glass_shards(gentle_cut: bool) -> void:
 	if not is_inside_tree():
 		return
+	if gentle_cut:
+		var lift := _SilentCutGlassLift3D.new()
+		lift.name = "SilentCutGlassLift3D"
+		var pane_sz := Vector3(1.4, 1.48, 0.04)
+		if glass_mesh != null and glass_mesh.mesh is BoxMesh:
+			pane_sz = (glass_mesh.mesh as BoxMesh).size
+		lift.pane_size = pane_sz
+		lift.top_level = true
+		add_child(lift)
+		lift.global_position = global_position
+		lift.global_rotation = global_rotation
+		return
 	var burst := _GlassShardBurst3D.new()
-	burst.gentle_cut = gentle_cut
+	burst.name = "GlassShardBurst3D"
+	burst.gentle_cut = false
 	burst.top_level = true
 	add_child(burst)
 	burst.global_position = global_position
+	burst.global_rotation = global_rotation
+	burst.spawn_physics_shards()
 
 
-class _GlassShardBurst3D extends Node3D:
-	var gentle_cut: bool = false
+class _SilentCutGlassLift3D extends Node3D:
+	const LIFETIME_SEC: float = 0.28
+	var pane_size: Vector3 = Vector3(1.4, 1.48, 0.04)
 	var _elapsed: float = 0.0
-	var _shards: Array[MeshInstance3D] = []
-	var _vels: Array[Vector3] = []
+	var _pane_mi: MeshInstance3D = null
 
 	func _ready() -> void:
-		var mat := StandardMaterial3D.new()
-		mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-		mat.albedo_color = Color(0.58, 0.88, 0.98, 0.68)
-		mat.metallic = 0.35
-		mat.roughness = 0.08
-		var mesh := PrismMesh.new()
-		mesh.size = Vector3(0.14, 0.16, 0.025)
-		var count: int = 5 if gentle_cut else 9
-		var spd: float = 0.9 if gentle_cut else 2.8
-		for i: int in range(count):
-			var mi := MeshInstance3D.new()
-			mi.mesh = mesh
-			mi.material_override = mat
-			var ang: float = float(i) * (TAU / float(count))
-			mi.position = Vector3(cos(ang) * 0.28, sin(ang) * 0.28, 0.0)
-			mi.rotation = Vector3(ang, ang * 0.6, ang * 1.2)
-			add_child(mi)
-			_shards.append(mi)
-			_vels.append(Vector3(cos(ang) * 0.6, 0.5 + sin(ang) * 0.4, (1.0 if i % 2 == 0 else -1.0) * 0.9) * spd)
+		_pane_mi = MeshInstance3D.new()
+		var bm := BoxMesh.new()
+		bm.size = pane_size * 0.92
+		_pane_mi.mesh = bm
+		_pane_mi.material_override = CuttableGlass3D._make_stylized_glass_material(false)
+		add_child(_pane_mi)
 
 	func _process(delta: float) -> void:
 		_elapsed += delta
-		var fade: float = clampf(1.0 - (_elapsed / 0.36), 0.08, 1.0)
-		for i: int in range(_shards.size()):
-			_vels[i].y -= 11.0 * delta
-			_shards[i].position += _vels[i] * delta
-			_shards[i].rotate_z(7.5 * delta)
-			_shards[i].scale = Vector3.ONE * fade
-		if _elapsed >= 0.36:
+		var t: float = clampf(_elapsed / LIFETIME_SEC, 0.0, 1.0)
+		if _pane_mi != null and is_instance_valid(_pane_mi):
+			_pane_mi.position = Vector3(0.0, -0.18 * t, 0.14 * t)
+			_pane_mi.rotation.x = deg_to_rad(18.0 * t)
+			_pane_mi.scale = Vector3.ONE * lerpf(0.96, 0.18, t * t)
+		if _elapsed >= LIFETIME_SEC:
+			queue_free()
+
+
+class _GlassShardBurst3D extends Node3D:
+	const LIFETIME_SEC: float = 4.2
+	var gentle_cut: bool = false
+	var _elapsed: float = 0.0
+	var _rigid_shards: Array[RigidBody3D] = []
+	var _shard_meshes: Array[MeshInstance3D] = []
+
+	func _ready() -> void:
+		add_to_group("glass_shard_burst")
+
+	func spawn_physics_shards() -> void:
+		var shard_mat: Material = CuttableGlass3D._make_stylized_glass_material(true)
+		var phys_mat := PhysicsMaterial.new()
+		phys_mat.friction = 0.36
+		phys_mat.bounce = 0.38
+
+		var shard_mesh := PrismMesh.new()
+		shard_mesh.size = Vector3(0.16, 0.19, 0.028)
+		var shard_shape := BoxShape3D.new()
+		shard_shape.size = Vector3(0.14, 0.16, 0.032)
+
+		var count: int = 4 if gentle_cut else 10
+		var launch_spd: float = 1.05 if gentle_cut else 4.25
+		var basis_world: Basis = global_transform.basis
+
+		for i: int in range(count):
+			var ang: float = float(i) * (TAU / float(count))
+			var rb := RigidBody3D.new()
+			rb.name = "GlassShardRB_%d" % i
+			rb.collision_layer = 0
+			rb.collision_mask = 1 | 2 | 64
+			rb.mass = 0.22
+			rb.linear_damp = 0.08
+			rb.angular_damp = 0.26
+			rb.physics_material_override = phys_mat
+			var ring_r: float = 0.22 if gentle_cut else (0.18 + float(i % 3) * 0.14)
+			rb.position = Vector3(cos(ang) * ring_r, sin(ang) * ring_r, (0.04 if i % 2 == 0 else -0.04))
+			rb.rotation = Vector3(ang, ang * 0.65, ang * 1.15)
+
+			var cs := CollisionShape3D.new()
+			cs.shape = shard_shape
+			rb.add_child(cs)
+
+			var mi := MeshInstance3D.new()
+			mi.mesh = shard_mesh
+			mi.material_override = shard_mat
+			rb.add_child(mi)
+
+			add_child(rb)
+			var z_side: float = 1.0 if (i % 2 == 0) else -1.0
+			if gentle_cut:
+				z_side = 0.35
+			var local_dir := Vector3(cos(ang) * 0.55, 0.35 + sin(ang) * 0.38, z_side * 0.95).normalized()
+			var world_dir: Vector3 = (basis_world * local_dir).normalized()
+			rb.apply_central_impulse(world_dir * (rb.mass * launch_spd))
+			var spin_vec := Vector3(sin(ang) * 6.5, cos(ang) * 4.5, z_side * 7.2) * (0.35 if gentle_cut else 1.0)
+			rb.apply_torque_impulse((basis_world * spin_vec) * 0.008)
+			_rigid_shards.append(rb)
+			_shard_meshes.append(mi)
+
+	func get_active_rigid_shard_count() -> int:
+		return _rigid_shards.size()
+
+	func _process(delta: float) -> void:
+		_elapsed += delta
+		if _elapsed > LIFETIME_SEC - 0.55:
+			var shrink: float = clampf((LIFETIME_SEC - _elapsed) / 0.55, 0.05, 1.0)
+			for sm: MeshInstance3D in _shard_meshes:
+				if sm != null and is_instance_valid(sm):
+					sm.scale = Vector3.ONE * shrink
+		if _elapsed >= LIFETIME_SEC:
 			queue_free()

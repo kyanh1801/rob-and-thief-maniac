@@ -1005,8 +1005,55 @@ func _add_item(d: Dictionary) -> void:
 	item.is_fragile = bool(d.get("is_fragile", false))
 	item.card_min_balance = int(d.get("card_min_balance", 0))
 	item.card_max_balance = int(d.get("card_max_balance", 0))
+	item.material_physics_class = String(
+		d.get("material_physics_class", _infer_material_physics_class(item.id, item.category, item.is_fragile, item.is_heavy()))
+	)
 	item.model_path = String(d.get("model_path", ""))
 	items[item.id] = item
+
+
+func _infer_material_physics_class(
+	item_id: String,
+	category: String,
+	is_fragile_flag: bool,
+	is_heavy_flag: bool
+) -> String:
+	if item_id in ["gold_ring", "gold_watch"]:
+		return "jewelry"
+	if item_id in [
+		"tactical_duffle",
+		"duffle_bag",
+		"cash_bundle",
+		"medkit",
+		"sleep_meat",
+		"arcade_voucher",
+		"ziptie",
+		"secret_dossier_1",
+		"secret_dossier_2",
+		"secret_dossier_3",
+		"classified_dossier",
+	]:
+		return "fabric"
+	if item_id in ["bat"]:
+		return "wood"
+	if is_fragile_flag or item_id in [
+		"flat_tv",
+		"microwave",
+		"luxury_laptop",
+		"crypto_wallet",
+		"hacker_deck",
+		"walkie_talkie",
+		"debit_card",
+		"bank_card",
+		"gold_card",
+		"black_card",
+		"glass_cutter",
+		"decoy_lure",
+	]:
+		return "glass_electronics"
+	if is_heavy_flag or category == "weapon":
+		return "metal"
+	return "metal"
 
 
 func _register_maps() -> void:
@@ -1358,3 +1405,189 @@ func get_armor_price(tier: int) -> int:
 func get_armor_damage_reduction(tier: int) -> float:
 	var meta: Dictionary = get_armor_meta(tier)
 	return float(meta.get("damage_reduction", 0.0))
+
+
+func get_material_physics_class(item_id: String) -> String:
+	_ensure_initialized()
+	var def: ItemDef = get_item(item_id)
+	if def != null and not def.material_physics_class.is_empty():
+		return def.material_physics_class
+	return _infer_material_physics_class(item_id, "", false, false)
+
+
+func get_item_physics_profile(item_id: String) -> Dictionary:
+	_ensure_initialized()
+	var def: ItemDef = get_item(item_id)
+	var mat_class: String = get_material_physics_class(item_id)
+	var is_heavy_flag: bool = def.is_heavy() if def != null else false
+	var item_mass: float = def.mass_kg if def != null else 1.5
+	var friction_val: float = 0.72
+	var bounce_val: float = 0.14
+	var linear_damp_val: float = 0.12
+	var angular_damp_val: float = 0.45
+	var throw_spin_rad: float = 3.2
+	var impact_sfx_id: String = "clutter_rattle"
+
+	if mat_class == "metal":
+		if is_heavy_flag:
+			friction_val = 0.86
+			bounce_val = 0.08
+			linear_damp_val = 0.22
+			angular_damp_val = 0.88
+			throw_spin_rad = 1.15
+			impact_sfx_id = "metallic_safe_thud"
+		else:
+			friction_val = 0.68
+			bounce_val = 0.18
+			linear_damp_val = 0.12
+			angular_damp_val = 0.48
+			throw_spin_rad = 4.2
+			impact_sfx_id = "clutter_rattle"
+	elif mat_class == "glass_electronics":
+		friction_val = 0.52
+		bounce_val = 0.18
+		linear_damp_val = 0.10
+		angular_damp_val = 0.38
+		throw_spin_rad = 2.4 if not is_heavy_flag else 1.25
+		impact_sfx_id = "electronics_dent" if (def != null and def.is_fragile) else "clutter_rattle"
+	elif mat_class == "jewelry":
+		friction_val = 0.44
+		bounce_val = 0.32
+		linear_damp_val = 0.08
+		angular_damp_val = 0.30
+		throw_spin_rad = 5.4
+		impact_sfx_id = "jewelry_clink"
+	elif mat_class == "fabric":
+		friction_val = 0.90
+		bounce_val = 0.14
+		linear_damp_val = 0.18
+		angular_damp_val = 0.82
+		throw_spin_rad = 2.2
+		impact_sfx_id = "fabric_duffle_thud"
+	elif mat_class == "wood":
+		friction_val = 0.74
+		bounce_val = 0.20
+		linear_damp_val = 0.12
+		angular_damp_val = 0.50
+		throw_spin_rad = 4.6
+		impact_sfx_id = "wood_splinter_crack"
+
+	return {
+		"item_id": item_id,
+		"material_physics_class": mat_class,
+		"is_heavy": is_heavy_flag,
+		"mass": clampf(item_mass, 0.15, 80.0),
+		"friction": friction_val,
+		"bounce": bounce_val,
+		"linear_damp": linear_damp_val,
+		"angular_damp": angular_damp_val,
+		"throw_spin": throw_spin_rad,
+		"impact_sfx": impact_sfx_id,
+	}
+
+
+const CLUTTER_PHYSICS_PROFILES: Dictionary = {
+	"traffic_cone": {
+		"prop_kind": "traffic_cone",
+		"display_name_vi": "Cọc Tiêu Giao Thông",
+		"material_physics_class": "rubber_plastic",
+		"model_path": "res://assets/models/props/traffic_cone.glb",
+		"mass": 2.4,
+		"friction": 0.82,
+		"bounce": 0.24,
+		"linear_damp": 0.16,
+		"angular_damp": 0.62,
+		"noise_radius": 7.0,
+		"shatters_on_hard_hit": false,
+		"shatter_speed_threshold": 99.0,
+		"impact_sfx": "rubber_cone_thud",
+	},
+	"cardboard_box": {
+		"prop_kind": "cardboard_box",
+		"display_name_vi": "Thùng Carton Kho",
+		"material_physics_class": "fabric",
+		"model_path": "res://assets/models/props/cardboard_box.glb",
+		"mass": 1.6,
+		"friction": 0.78,
+		"bounce": 0.12,
+		"linear_damp": 0.22,
+		"angular_damp": 0.74,
+		"noise_radius": 6.5,
+		"shatters_on_hard_hit": false,
+		"shatter_speed_threshold": 99.0,
+		"impact_sfx": "cardboard_thud",
+	},
+	"glass_bottle": {
+		"prop_kind": "glass_bottle",
+		"display_name_vi": "Chai Thủy Tinh Dễ Vỡ",
+		"material_physics_class": "glass",
+		"model_path": "res://assets/models/props/glass_bottle.glb",
+		"mass": 0.75,
+		"friction": 0.44,
+		"bounce": 0.30,
+		"linear_damp": 0.08,
+		"angular_damp": 0.28,
+		"noise_radius": 11.0,
+		"shatters_on_hard_hit": true,
+		"shatter_speed_threshold": 5.0,
+		"impact_sfx": "glass_shard_tinkle",
+	},
+	"ceramic_mug": {
+		"prop_kind": "ceramic_mug",
+		"display_name_vi": "Cốc Sứ Bàn Làm Việc",
+		"material_physics_class": "ceramic",
+		"model_path": "res://assets/models/props/ceramic_mug.glb",
+		"mass": 0.45,
+		"friction": 0.50,
+		"bounce": 0.26,
+		"linear_damp": 0.10,
+		"angular_damp": 0.34,
+		"noise_radius": 8.0,
+		"shatters_on_hard_hit": false,
+		"shatter_speed_threshold": 99.0,
+		"impact_sfx": "ceramic_clink",
+	},
+	"trash_bin": {
+		"prop_kind": "trash_bin",
+		"display_name_vi": "Thùng Rác Tôn Mạ Kẽm",
+		"material_physics_class": "metal",
+		"model_path": "res://assets/models/props/trash_bin.glb",
+		"mass": 6.5,
+		"friction": 0.70,
+		"bounce": 0.18,
+		"linear_damp": 0.14,
+		"angular_damp": 0.52,
+		"noise_radius": 10.5,
+		"shatters_on_hard_hit": false,
+		"shatter_speed_threshold": 99.0,
+		"impact_sfx": "clutter_rattle",
+	},
+}
+
+
+func get_clutter_prop_kinds() -> Array[String]:
+	var out: Array[String] = []
+	for k: Variant in CLUTTER_PHYSICS_PROFILES.keys():
+		out.append(String(k))
+	return out
+
+
+func get_clutter_physics_profile(prop_kind: String) -> Dictionary:
+	var clean_kind: String = prop_kind.strip_edges().to_lower()
+	if CLUTTER_PHYSICS_PROFILES.has(clean_kind):
+		return (CLUTTER_PHYSICS_PROFILES[clean_kind] as Dictionary).duplicate(true)
+	return {
+		"prop_kind": clean_kind if not clean_kind.is_empty() else "cardboard_box",
+		"display_name_vi": "Đồ Vật Cản",
+		"material_physics_class": "metal",
+		"model_path": "res://assets/models/props/cardboard_box.glb",
+		"mass": 2.0,
+		"friction": 0.72,
+		"bounce": 0.18,
+		"linear_damp": 0.14,
+		"angular_damp": 0.55,
+		"noise_radius": 7.5,
+		"shatters_on_hard_hit": false,
+		"shatter_speed_threshold": 99.0,
+		"impact_sfx": "clutter_rattle",
+	}

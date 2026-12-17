@@ -53,6 +53,7 @@ signal handcuff_windup_canceled(officer: NPCBrain3D)
 signal player_handcuffed(officer: NPCBrain3D, player: Node3D)
 signal open_door_investigated(npc: NPCBrain3D, door: Node3D)
 signal decoy_lure_investigated(npc: NPCBrain3D, lure_pos: Vector3)
+signal clutter_noise_investigated(npc: NPCBrain3D, clutter_pos: Vector3, source_type: String)
 signal missing_vip_loot_noticed(npc: NPCBrain3D, item_id: String, pedestal_pos: Vector3)
 signal hourly_routine_started(npc: NPCBrain3D, hour: int, target_pos: Vector3)
 signal hourly_routine_completed(npc: NPCBrain3D, hour: int)
@@ -131,6 +132,8 @@ var _active_decoy_lure: bool = false
 var _decoy_arrival_yaw: float = 0.0
 var _has_decoy_arrival_yaw: bool = false
 var _active_smoke_alarm_alert: bool = false
+var _active_clutter_alert: bool = false
+var last_clutter_investigated_pos: Vector3 = Vector3.INF
 var _active_missing_loot_check: bool = false
 var _memorized_vip_loot: Array[Dictionary] = []
 var _vip_loot_memorized_once: bool = false
@@ -146,6 +149,12 @@ var _routine_light_switch: Node3D = null
 var _investigating_open_door: Node3D = null
 var _last_ragdoll_impulse: Vector3 = Vector3.ZERO
 var _ragdoll_settle_tween: Tween = null
+var _hit_stagger_timer: float = 0.0
+var _hit_stagger_vel: Vector3 = Vector3.ZERO
+var _ragdoll_wall_bounced: bool = false
+var _dropped_weapon_spawned: bool = false
+var _dropped_weapon_prop: RigidBody3D = null
+var _dropped_flashlight_prop: RigidBody3D = null
 var attack_cooldown_timer: float = 0.0
 var vision_scan_timer: float = 0.0
 var ping_highlight_timer: float = 0.0
@@ -193,6 +202,7 @@ var _melee_swing_timer: float = 0.0
 var _recoil_kick_timer: float = 0.0
 var _hit_flinch_timer: float = 0.0
 var _hit_flinch_head: bool = false
+var _hit_flinch_roll_sign: float = 1.0
 var _client_prev_pos: Vector3 = Vector3.ZERO
 var _client_horiz_speed: float = 0.0
 
@@ -244,6 +254,10 @@ func _ready() -> void:
 	sync_hitboxes_to_visuals()
 	if role in [NPCRole.CIVILIAN, NPCRole.GUARD]:
 		call_deferred("memorize_nearby_vip_loot")
+
+
+func _exit_tree() -> void:
+	_cleanup_dropped_weapon_props()
 
 
 func _apply_role_defaults() -> void:
@@ -999,7 +1013,17 @@ func compute_effective_noise_radius(noise_pos: Vector3, base_radius: float, sour
 			or src_lower.contains("dog_bark")
 			or src_lower.contains("laser_alarm")
 		)
-		wall_mult = 0.85 if is_piercing_alarm else WALL_SOUND_OCCLUSION_FACTOR
+		var is_sharp_clutter: bool = (
+			src_lower.contains("clutter")
+			or src_lower.contains("bottle_shatter")
+			or src_lower.contains("glass_shatter")
+		)
+		if is_piercing_alarm:
+			wall_mult = 0.85
+		elif is_sharp_clutter:
+			wall_mult = 0.58
+		else:
+			wall_mult = WALL_SOUND_OCCLUSION_FACTOR
 	last_effective_noise_radius = adjusted_base * wall_mult * hearing_sensitivity
 	return last_effective_noise_radius
 
@@ -1019,6 +1043,12 @@ func hear_noise(noise_pos: Vector3, radius: float, source_type: String = "", _pe
 		return false
 
 	var is_decoy_lure: bool = src_lower == "audio_decoy_lure" or src_lower.contains("decoy_lure")
+	var is_clutter_noise: bool = (
+		src_lower == "clutter_noise"
+		or src_lower.contains("clutter")
+		or src_lower.contains("bottle_shatter")
+		or src_lower.contains("trash_bin")
+	)
 	var is_high_alert_alarm: bool = (
 		src_lower.contains("smoke_alarm")
 		or src_lower.contains("dog_bark")
@@ -1032,6 +1062,8 @@ func hear_noise(noise_pos: Vector3, radius: float, source_type: String = "", _pe
 			_apply_decoy_lure_investigation(noise_pos)
 		elif is_high_alert_alarm:
 			_apply_smoke_alarm_investigation(noise_pos)
+		elif is_clutter_noise:
+			_apply_clutter_noise_investigation(noise_pos, source_type)
 		return true
 
 	# 1. Audio Decoy Lure Priority: lures awake Civilian/Guard/Police directly to ringing clock when not seeing a player!
@@ -1052,6 +1084,13 @@ func hear_noise(noise_pos: Vector3, radius: float, source_type: String = "", _pe
 	if is_fake_camera_alarm and state != State.CALLING_POLICE_5S:
 		investigate_point(noise_pos, 9.0)
 		return true
+
+	# 4. Emergent Physics Clutter Noise ("clutter_noise" — knocked-over trash cans, cones, mugs, or shattered bottles!):
+	#    Alert guards/civilians/police snap toward the clatter, raise suspicion, and walk over to inspect!
+	if is_clutter_noise and not is_lured_by_decoy():
+		if state in [State.IDLE_PATROL, State.ALERT_PATROL, State.INVESTIGATING]:
+			_apply_clutter_noise_investigation(noise_pos, source_type)
+			return true
 
 	# Keep NPC focused on an active ringing decoy unless a loud gunshot/explosion (>= 18m) overrides it
 	if is_lured_by_decoy() and radius < 18.0:
@@ -1088,6 +1127,21 @@ func _apply_smoke_alarm_investigation(alarm_pos: Vector3) -> void:
 	_face_world_point(alarm_pos, 12.0, 0.16)
 
 
+func _apply_clutter_noise_investigation(clutter_pos: Vector3, source_type: String = "clutter_noise") -> void:
+	_investigating_open_door = null
+	last_clutter_investigated_pos = clutter_pos
+	investigate_point(clutter_pos, 6.8)
+	_active_clutter_alert = true
+	suspicion_level = maxf(suspicion_level, 0.38)
+	_update_suspicion_billboard()
+	_face_world_point(clutter_pos, 15.0, 0.25)
+	clutter_noise_investigated.emit(self, clutter_pos, source_type)
+
+
+func is_investigating_clutter_noise() -> bool:
+	return state == State.INVESTIGATING and _active_clutter_alert
+
+
 func wake_up_permanently(first_check_pos: Vector3 = Vector3.INF, source_type: String = "noise") -> void:
 	if is_incapacitated():
 		return
@@ -1120,6 +1174,7 @@ func investigate_point(target_pos: Vector3, duration: float = 6.0) -> void:
 	_active_decoy_lure = false
 	_has_decoy_arrival_yaw = false
 	_active_smoke_alarm_alert = false
+	_active_clutter_alert = false
 	_active_missing_loot_check = false
 	var self_pos: Vector3 = _safe_world_pos()
 	investigation_target = Vector3(target_pos.x, self_pos.y, target_pos.z)
@@ -1143,6 +1198,9 @@ func _physics_process(delta: float) -> void:
 		_recoil_kick_timer = maxf(0.0, _recoil_kick_timer - delta)
 	if _hit_flinch_timer > 0.0:
 		_hit_flinch_timer = maxf(0.0, _hit_flinch_timer - delta)
+	if _hit_stagger_timer > 0.0:
+		_hit_stagger_timer = maxf(0.0, _hit_stagger_timer - delta)
+		_hit_stagger_vel = _hit_stagger_vel.move_toward(Vector3.ZERO, 16.0 * delta)
 
 	if is_being_carried:
 		if carrier_node != null and is_instance_valid(carrier_node):
@@ -1162,6 +1220,7 @@ func _physics_process(delta: float) -> void:
 			_client_horiz_speed = lerpf(_client_horiz_speed, clampf(step_h, 0.0, 8.0), minf(1.0, 12.0 * delta))
 		_client_prev_pos = cur_pos
 		if state == State.SLEEPING:
+			_update_sleep_visuals()
 			_animate_sleep_glyphs(delta)
 		_update_procedural_limb_poses(delta, _client_horiz_speed)
 		_update_equipment_visibility()
@@ -1173,8 +1232,9 @@ func _physics_process(delta: float) -> void:
 
 	match state:
 		State.SLEEPING:
-			_animate_sleep_glyphs(delta)
 			_apply_gravity_and_friction(delta)
+			_update_sleep_visuals()
+			_animate_sleep_glyphs(delta)
 		State.IDLE_PATROL, State.ALERT_PATROL:
 			_process_patrol(delta)
 			_process_vision_checks(delta)
@@ -1206,19 +1266,50 @@ func _physics_process(delta: float) -> void:
 
 func _apply_gravity_and_friction(delta: float) -> void:
 	if not is_on_floor():
-		if state == State.SLEEPING and not _has_floor_below_point(_safe_world_pos()):
+		if (state == State.SLEEPING or is_incapacitated()) and not _has_floor_below_point(_safe_world_pos()):
 			velocity.y = 0.0
 		else:
 			velocity.y -= 18.0 * delta
 	elif velocity.y < 0.0:
 		velocity.y = 0.0
-	velocity.x = move_toward(velocity.x, 0.0, 14.0 * delta)
-	velocity.z = move_toward(velocity.z, 0.0, 14.0 * delta)
+
+	var friction_rate: float = 9.2 if is_incapacitated() else 14.0
+	velocity.x = move_toward(velocity.x, 0.0, friction_rate * delta)
+	velocity.z = move_toward(velocity.z, 0.0, friction_rate * delta)
+
 	if velocity.length_squared() > 0.0004:
-		if _is_in_hourly_routine and not Engine.is_in_physics_frame():
-			move_and_collide(velocity * delta)
+		var pre_horiz: Vector3 = Vector3(velocity.x, 0.0, velocity.z)
+		var pre_spd: float = pre_horiz.length()
+		if (_is_in_hourly_routine or is_incapacitated()) and not Engine.is_in_physics_frame():
+			var horiz_hit: KinematicCollision3D = move_and_collide(Vector3(velocity.x, 0.0, velocity.z) * delta)
+			if horiz_hit != null and is_incapacitated() and pre_spd > 1.35:
+				var wn: Vector3 = horiz_hit.get_normal()
+				if absf(wn.y) < 0.55:
+					var bounce_v: Vector3 = pre_horiz.bounce(Vector3(wn.x, 0.0, wn.z).normalized()) * 0.45
+					velocity.x = bounce_v.x
+					velocity.z = bounce_v.z
+					if not _ragdoll_wall_bounced:
+						_ragdoll_wall_bounced = true
+						_play_sfx_3d("ragdoll_body_thud", _safe_world_pos(), -3.0)
+			if is_incapacitated():
+				_clamp_ragdoll_head_clear_of_walls()
+			if absf(velocity.y) > 0.0001:
+				var v_hit: KinematicCollision3D = move_and_collide(Vector3(0.0, velocity.y * delta, 0.0))
+				if v_hit != null and velocity.y < 0.0:
+					velocity.y = 0.0
 		else:
 			move_and_slide()
+			if is_incapacitated() and is_on_wall() and pre_spd > 1.35:
+				var wn2: Vector3 = get_wall_normal()
+				if absf(wn2.y) < 0.55:
+					var bounce_v2: Vector3 = pre_horiz.bounce(Vector3(wn2.x, 0.0, wn2.z).normalized()) * 0.45
+					velocity.x = bounce_v2.x
+					velocity.z = bounce_v2.z
+					if not _ragdoll_wall_bounced:
+						_ragdoll_wall_bounced = true
+						_play_sfx_3d("ragdoll_body_thud", _safe_world_pos(), -3.0)
+			if is_incapacitated():
+				_clamp_ragdoll_head_clear_of_walls()
 
 
 func _move_toward_point(target_pos: Vector3, move_spd: float, delta: float) -> float:
@@ -1237,8 +1328,9 @@ func _move_toward_point(target_pos: Vector3, move_spd: float, delta: float) -> f
 		return direct_dist
 
 	var desired_dir: Vector3 = _compute_nav_and_steered_dir(target_pos, flat_delta / direct_dist, delta)
-	velocity.x = desired_dir.x * move_spd
-	velocity.z = desired_dir.z * move_spd
+	var stagger_damp: float = 0.42 if _hit_stagger_timer > 0.0 else 1.0
+	velocity.x = desired_dir.x * move_spd * stagger_damp + _hit_stagger_vel.x
+	velocity.z = desired_dir.z * move_spd * stagger_damp + _hit_stagger_vel.z
 
 	if visual_root != null and not is_incapacitated() and desired_dir.length_squared() > 0.001:
 		var target_yaw: float = atan2(-desired_dir.x, -desired_dir.z) - rotation.y
@@ -1440,7 +1532,7 @@ func _process_investigating(delta: float) -> void:
 	var move_mult: float = 1.18
 	if _active_smoke_alarm_alert:
 		move_mult = 1.35
-	elif _active_decoy_lure:
+	elif _active_decoy_lure or _active_clutter_alert:
 		move_mult = 1.24
 
 	var dist: float = _move_toward_point(investigation_target, patrol_speed * move_mult, delta)
@@ -1459,6 +1551,7 @@ func _process_investigating(delta: float) -> void:
 		_active_decoy_lure = false
 		_has_decoy_arrival_yaw = false
 		_active_smoke_alarm_alert = false
+		_active_clutter_alert = false
 		_active_missing_loot_check = false
 		_set_state(State.ALERT_PATROL)
 
@@ -1832,6 +1925,7 @@ func spot_player(player: Node3D) -> void:
 	_active_decoy_lure = false
 	_has_decoy_arrival_yaw = false
 	_active_smoke_alarm_alert = false
+	_active_clutter_alert = false
 	_active_missing_loot_check = false
 	suspicion_level = 1.0
 	lost_los_timer = 0.0
@@ -2329,7 +2423,7 @@ func take_weapon_hit(hit_info: Dictionary = {}) -> Dictionary:
 func on_cheap_melee_deflected(impulse: Vector3, attacker_peer_id: int) -> void:
 	_check_station_attack_escalation(false)
 	_play_sfx_3d("armor_deflect", _safe_world_pos(), -3.0)
-	apply_ragdoll_impulse(impulse * 0.15)
+	_apply_standing_hit_stagger(impulse * 0.22)
 	if not is_incapacitated():
 		_react_to_non_fatal_attack(attacker_peer_id)
 
@@ -2363,7 +2457,7 @@ func apply_non_lethal_stun_damage(
 	if ko_hp <= 0.0:
 		knockout_npc(impulse, ko_duration_seconds, attacker_peer_id, weapon_id)
 	else:
-		apply_ragdoll_impulse(impulse * 0.25)
+		_apply_standing_hit_stagger(impulse * 0.42)
 		_react_to_non_fatal_attack(attacker_peer_id)
 
 
@@ -2383,7 +2477,7 @@ func apply_lethal_damage(
 	if hp <= 0.0:
 		eliminate_npc(impulse, attacker_peer_id, weapon_id)
 	else:
-		apply_ragdoll_impulse(impulse * 0.3)
+		_apply_standing_hit_stagger(impulse * 0.48)
 		if not is_incapacitated():
 			_react_to_non_fatal_attack(attacker_peer_id)
 
@@ -2410,12 +2504,16 @@ func knockout_npc(
 
 	_play_sfx_3d("hit_ko_thud", _safe_world_pos(), -1.5)
 	_investigating_open_door = null
+	_ragdoll_wall_bounced = false
+	_hit_stagger_timer = 0.0
+	_hit_stagger_vel = Vector3.ZERO
 	ko_recovery_timer = maxf(duration, 0.1)
 	is_heavy_carryable = true
 	add_to_group("carryable_corpse")
 	_set_state(State.KNOCKED_OUT)
 	_set_ragdoll_pose(true, impulse)
 	apply_ragdoll_impulse(impulse)
+	_spawn_dropped_weapon_props(impulse)
 	_update_physics_layers_for_state()
 	_sync_major_state_to_peers(weapon_id)
 	npc_knocked_out.emit(self, ko_recovery_timer)
@@ -2479,6 +2577,9 @@ func eliminate_npc(
 
 	_play_sfx_3d("hit_blade", _safe_world_pos(), -1.5)
 	_investigating_open_door = null
+	_ragdoll_wall_bounced = false
+	_hit_stagger_timer = 0.0
+	_hit_stagger_vel = Vector3.ZERO
 	_was_ever_knocked_out = true
 	hp = 0.0
 	ko_hp = 0.0
@@ -2488,6 +2589,7 @@ func eliminate_npc(
 	_set_state(State.ELIMINATED)
 	_set_ragdoll_pose(true, impulse)
 	apply_ragdoll_impulse(impulse)
+	_spawn_dropped_weapon_props(impulse)
 	_update_physics_layers_for_state()
 	_sync_major_state_to_peers(weapon_id)
 	npc_eliminated.emit(self, weapon_id)
@@ -2502,6 +2604,7 @@ func _recover_from_knockout() -> void:
 	ko_hp = max_ko_hp
 	is_heavy_carryable = false
 	is_hidden_in_cover = false
+	_cleanup_dropped_weapon_props()
 	remove_from_group("carryable_corpse")
 	_set_ragdoll_pose(false)
 	_update_physics_layers_for_state()
@@ -2733,7 +2836,131 @@ func record_shot_id(shot_id: int) -> void:
 func apply_ragdoll_impulse(impulse: Vector3) -> void:
 	if impulse.length_squared() > 0.001:
 		_last_ragdoll_impulse = impulse
-	velocity += Vector3(impulse.x, maxf(impulse.y, 0.0), impulse.z)
+	var scale_h: float = 0.92 if is_incapacitated() else 1.0
+	var horiz: Vector3 = Vector3(impulse.x, 0.0, impulse.z) * scale_h
+	if horiz.length() > 7.8:
+		horiz = horiz.normalized() * 7.8
+	var up_hop: float = clampf(impulse.y * 0.55, 0.0, 2.8)
+	if is_incapacitated() and up_hop < 0.85 and horiz.length_squared() > 0.25 and _has_floor_below_point(_safe_world_pos()):
+		up_hop = 1.05
+	velocity += Vector3(horiz.x, up_hop, horiz.z)
+
+
+func _apply_standing_hit_stagger(stagger_impulse: Vector3) -> void:
+	var flat: Vector3 = Vector3(stagger_impulse.x, 0.0, stagger_impulse.z)
+	if flat.length_squared() <= 0.0004:
+		return
+	if flat.length() > 3.6:
+		flat = flat.normalized() * 3.6
+	_hit_stagger_vel = flat
+	_hit_stagger_timer = 0.24
+	_hit_flinch_roll_sign = 1.0 if (flat.x + flat.z) >= 0.0 else -1.0
+	velocity.x += flat.x * 0.65
+	velocity.z += flat.z * 0.65
+
+
+func get_dropped_weapon_prop() -> RigidBody3D:
+	if _dropped_weapon_prop != null and is_instance_valid(_dropped_weapon_prop):
+		return _dropped_weapon_prop
+	return null
+
+
+func _cleanup_dropped_weapon_props() -> void:
+	_dropped_weapon_spawned = false
+	if _dropped_weapon_prop != null and is_instance_valid(_dropped_weapon_prop):
+		_dropped_weapon_prop.queue_free()
+	_dropped_weapon_prop = null
+	if _dropped_flashlight_prop != null and is_instance_valid(_dropped_flashlight_prop):
+		_dropped_flashlight_prop.queue_free()
+	_dropped_flashlight_prop = null
+
+
+func _spawn_dropped_weapon_props(impulse: Vector3) -> void:
+	if _dropped_weapon_spawned or role == NPCRole.CIVILIAN:
+		return
+	if not is_inside_tree():
+		return
+	var drop_parent: Node = get_parent()
+	if drop_parent == null:
+		return
+
+	var w_glb: String = ""
+	var w_kind: String = ""
+	var w_box_size: Vector3 = Vector3(0.08, 0.08, 0.44)
+	var w_mass: float = 1.4
+	match role:
+		NPCRole.GUARD:
+			w_glb = NPC_BATON_GLB_PATH
+			w_kind = "baton"
+			w_box_size = Vector3(0.07, 0.07, 0.50)
+			w_mass = 1.1
+		NPCRole.POLICE:
+			if _should_police_hold_baton():
+				w_glb = NPC_BATON_GLB_PATH
+				w_kind = "baton"
+				w_box_size = Vector3(0.07, 0.07, 0.50)
+				w_mass = 1.1
+			else:
+				w_glb = NPC_TASER_GLB_PATH
+				w_kind = "taser"
+				w_box_size = Vector3(0.08, 0.11, 0.24)
+				w_mass = 0.85
+		NPCRole.SWAT:
+			w_glb = NPC_SWAT_RIFLE_GLB_PATH
+			w_kind = "swat_rifle"
+			w_box_size = Vector3(0.08, 0.16, 0.68)
+			w_mass = 3.4
+		_:
+			return
+
+	_dropped_weapon_spawned = true
+	var spawn_origin: Vector3 = _safe_world_pos() + Vector3(0.24, 0.96, -0.18)
+	if weapon_grip_socket != null and weapon_grip_socket.is_inside_tree():
+		spawn_origin = weapon_grip_socket.global_position + Vector3(0.0, 0.08, 0.0)
+
+	var rb := RigidBody3D.new()
+	rb.name = "%s_DroppedWeapon" % name
+	rb.add_to_group("npc_dropped_weapon")
+	rb.collision_layer = 0
+	rb.collision_mask = LAYER_WORLD_WALL | LAYER_DOOR_BREAKABLE | LAYER_VEHICLE_BODY
+	rb.mass = w_mass
+	rb.linear_damp = 1.15
+	rb.angular_damp = 1.35
+	var pmat := PhysicsMaterial.new()
+	pmat.friction = 0.72
+	pmat.bounce = 0.24
+	rb.physics_material_override = pmat
+
+	var cshape := CollisionShape3D.new()
+	var box_sh := BoxShape3D.new()
+	box_sh.size = w_box_size
+	cshape.shape = box_sh
+	rb.add_child(cshape)
+
+	var vis_mesh: Node3D = _build_or_load_npc_weapon(w_glb, w_kind)
+	vis_mesh.name = "DroppedWeaponMesh"
+	rb.add_child(vis_mesh)
+
+	drop_parent.add_child(rb)
+	rb.global_position = spawn_origin
+	var kb_dir: Vector3 = Vector3(impulse.x, 0.0, impulse.z)
+	if kb_dir.length_squared() < 0.04:
+		kb_dir = Vector3(0.65, 0.0, -0.55)
+	else:
+		kb_dir = kb_dir.normalized()
+	var side_ortho: Vector3 = Vector3(-kb_dir.z, 0.0, kb_dir.x)
+	rb.linear_velocity = kb_dir * clampf(impulse.length() * 0.42, 1.4, 3.8) + side_ortho * 0.85 + Vector3(0.0, 1.75, 0.0)
+	rb.angular_velocity = Vector3(7.5, 4.2, -9.0)
+	_dropped_weapon_prop = rb
+	_play_sfx_3d("metal_clatter", spawn_origin, -3.5)
+
+	var cleanup_timer: SceneTreeTimer = get_tree().create_timer(12.0)
+	var weak_rb: WeakRef = weakref(rb)
+	cleanup_timer.timeout.connect(func() -> void:
+		var obj: Object = weak_rb.get_ref()
+		if obj is Node and is_instance_valid(obj):
+			(obj as Node).queue_free()
+	)
 
 
 func _set_ragdoll_pose(downed: bool, knockback_dir: Vector3 = Vector3.ZERO) -> void:
@@ -2766,16 +2993,21 @@ func _set_ragdoll_pose(downed: bool, knockback_dir: Vector3 = Vector3.ZERO) -> v
 			side_sign = 1.0 if kb_flat.x >= 0.0 else -1.0
 
 		visual_root.rotation.x = deg_to_rad(-86.0)
-		visual_root.rotation.z = deg_to_rad(4.5 * side_sign)
-		visual_root.position.y = 0.24
+		visual_root.rotation.z = deg_to_rad((6.5 + 3.0 * asym_a) * side_sign)
+		visual_root.position.y = 0.14
+		_clamp_ragdoll_head_clear_of_walls()
 
 		if _torso_node != null:
-			_torso_node.rotation = Vector3(0.0, deg_to_rad(5.0 * side_sign), deg_to_rad(5.5 * side_sign))
+			_torso_node.rotation = Vector3(
+				deg_to_rad(-3.5 * asym_b),
+				deg_to_rad((8.0 + 5.0 * asym_a) * side_sign),
+				deg_to_rad((6.0 + 3.5 * asym_b) * side_sign)
+			)
 		if _head_node != null:
 			_head_node.rotation = Vector3(
-				deg_to_rad(-6.0),
-				deg_to_rad((26.0 + 14.0 * asym_a) * side_sign),
-				deg_to_rad(9.0 * side_sign)
+				deg_to_rad(-6.0 - 4.0 * asym_b),
+				deg_to_rad((28.0 + 16.0 * asym_a) * side_sign),
+				deg_to_rad((9.0 + 4.0 * asym_a) * side_sign)
 			)
 
 		if is_zip_tied:
@@ -2785,37 +3017,39 @@ func _set_ragdoll_pose(downed: bool, knockback_dir: Vector3 = Vector3.ZERO) -> v
 			if _right_arm_node != null:
 				_right_arm_node.rotation = Vector3(deg_to_rad(-24.0), deg_to_rad(-14.0), deg_to_rad(-20.0))
 		else:
+			# Splay arms naturally outward in the horizontal floor plane (local Y abduction + minimal X/Z so 0 upward antenna lift!)
 			if _left_arm_node != null:
 				_left_arm_node.rotation = Vector3(
-					deg_to_rad(-8.0 - 6.0 * asym_a),
-					deg_to_rad(18.0 + 12.0 * asym_b),
-					deg_to_rad(-36.0 - 46.0 * asym_a)
+					deg_to_rad(-6.0 - 8.0 * asym_a),
+					deg_to_rad(-34.0 - 38.0 * asym_a),
+					deg_to_rad(-8.0 - 10.0 * asym_b)
 				)
 			if _right_arm_node != null:
 				_right_arm_node.rotation = Vector3(
-					deg_to_rad(-6.0 - 8.0 * asym_b),
-					deg_to_rad(-20.0 - 10.0 * asym_a),
-					deg_to_rad(30.0 + 52.0 * asym_b)
+					deg_to_rad(-5.0 - 9.0 * asym_b),
+					deg_to_rad(30.0 + 42.0 * asym_b),
+					deg_to_rad(7.0 + 11.0 * asym_a)
 				)
 
 		if _left_leg_node != null:
 			_left_leg_node.rotation = Vector3(
-				deg_to_rad(-5.0),
-				deg_to_rad(10.0),
-				deg_to_rad(-13.0 - 16.0 * asym_b)
+				deg_to_rad(-6.0 - 8.0 * asym_a),
+				deg_to_rad(-12.0 - 10.0 * asym_b),
+				deg_to_rad(-6.0 - 8.0 * asym_b)
 			)
 		if _right_leg_node != null:
 			_right_leg_node.rotation = Vector3(
-				deg_to_rad(4.0),
-				deg_to_rad(-12.0),
-				deg_to_rad(16.0 + 18.0 * asym_a)
+				deg_to_rad(5.0 + 7.0 * asym_b),
+				deg_to_rad(14.0 + 12.0 * asym_a),
+				deg_to_rad(7.0 + 9.0 * asym_a)
 			)
 
 		# Crisp 0.18s settle bounce Tween keeping HeadHitbox/BodyHitbox synced on every tick!
+		visual_root.position.z = 0.0
 		if is_inside_tree() and get_tree() != null:
 			_ragdoll_settle_tween = create_tween()
 			_ragdoll_settle_tween.set_trans(Tween.TRANS_BOUNCE).set_ease(Tween.EASE_OUT)
-			_ragdoll_settle_tween.tween_method(_apply_ragdoll_bounce_y, 0.32, 0.24, 0.18)
+			_ragdoll_settle_tween.tween_method(_apply_ragdoll_bounce_y, 0.23, 0.14, 0.18)
 	else:
 		if _torso_node != null:
 			_torso_node.rotation = Vector3.ZERO
@@ -2831,17 +3065,97 @@ func _set_ragdoll_pose(downed: bool, knockback_dir: Vector3 = Vector3.ZERO) -> v
 			_right_leg_node.rotation = Vector3.ZERO
 
 		if state == State.SLEEPING and not has_woken_permanently:
-			visual_root.rotation.x = deg_to_rad(-72.0)
-			visual_root.rotation.z = deg_to_rad(4.0)
-			visual_root.position.y = 0.50
+			_apply_sleeping_mattress_transform()
 		else:
 			visual_root.rotation.x = 0.0
 			visual_root.rotation.z = 0.0
-			visual_root.position.y = 0.0
+			visual_root.position = Vector3.ZERO
 		if ziptie_visual != null:
 			ziptie_visual.visible = is_zip_tied
 	_update_equipment_visibility()
 	sync_hitboxes_to_visuals()
+
+
+func _clamp_ragdoll_head_clear_of_walls() -> void:
+	if visual_root == null or not is_inside_tree() or get_world_3d() == null:
+		return
+	var space: PhysicsDirectSpaceState3D = get_world_3d().direct_space_state
+	if space == null:
+		return
+
+	# Rotating local +Y by rotation.x = -86 deg tips the head forward along local -Z!
+	# In world space, a Node3D with yaw = world_yaw has local -Z pointing along (-sin(world_yaw), 0, -cos(world_yaw))!
+	var world_yaw: float = rotation.y + visual_root.rotation.y
+	var head_dir: Vector3 = Vector3(-sin(world_yaw), 0.0, -cos(world_yaw))
+	if head_dir.length_squared() < 0.001:
+		head_dir = Vector3.FORWARD
+	else:
+		head_dir = head_dir.normalized()
+
+	var probe_dist: float = 1.72
+	var origin: Vector3 = global_position + Vector3(0.0, 0.35, 0.0)
+	var wall_mask: int = LAYER_WORLD_WALL | LAYER_DOOR_BREAKABLE
+	var excl: Array[RID] = [get_rid()]
+
+	var q: PhysicsRayQueryParameters3D = PhysicsRayQueryParameters3D.create(
+		origin, origin + head_dir * probe_dist, wall_mask
+	)
+	q.collide_with_areas = false
+	q.collide_with_bodies = true
+	q.exclude = excl
+	var hit: Dictionary = space.intersect_ray(q)
+	if hit.is_empty():
+		return
+
+	var hit_pt: Vector3 = hit["position"] as Vector3
+	var hit_dist: float = Vector2(hit_pt.x - origin.x, hit_pt.z - origin.z).length()
+	var needed_slide: float = probe_dist - hit_dist + 0.14
+
+	# 1. Slide NPC feet inward away from the wall along -head_dir if clear behind feet!
+	if needed_slide > 0.01:
+		var back_q: PhysicsRayQueryParameters3D = PhysicsRayQueryParameters3D.create(
+			origin, origin - head_dir * (needed_slide + 0.36), wall_mask
+		)
+		back_q.collide_with_areas = false
+		back_q.collide_with_bodies = true
+		back_q.exclude = excl
+		var back_hit: Dictionary = space.intersect_ray(back_q)
+		var max_back: float = needed_slide
+		if not back_hit.is_empty():
+			var back_pt: Vector3 = back_hit["position"] as Vector3
+			max_back = maxf(0.0, Vector2(back_pt.x - origin.x, back_pt.z - origin.z).length() - 0.36)
+		if max_back > 0.01:
+			var slide_step: float = minf(needed_slide, max_back)
+			global_position -= head_dir * slide_step
+			needed_slide -= slide_step
+		var vel_into_wall: float = Vector3(velocity.x, 0.0, velocity.z).dot(head_dir)
+		if vel_into_wall > 0.0:
+			var clamped_v: Vector3 = Vector3(velocity.x, 0.0, velocity.z) - head_dir * (vel_into_wall * 1.25)
+			velocity.x = clamped_v.x
+			velocity.z = clamped_v.z
+
+	# 2. If a tight corridor/alcove still blocks full 1.72m head span, rotate collapse yaw into the room's widest open direction!
+	if needed_slide > 0.05:
+		var best_yaw: float = world_yaw
+		var best_free: float = hit_dist
+		var new_origin: Vector3 = global_position + Vector3(0.0, 0.35, 0.0)
+		for cand_deg: float in [180.0, 90.0, -90.0, 135.0, -135.0, 45.0, -45.0]:
+			var cand_yaw: float = world_yaw + deg_to_rad(cand_deg)
+			var cand_dir: Vector3 = Vector3(-sin(cand_yaw), 0.0, -cos(cand_yaw))
+			var cq: PhysicsRayQueryParameters3D = PhysicsRayQueryParameters3D.create(
+				new_origin, new_origin + cand_dir * probe_dist, wall_mask
+			)
+			cq.collide_with_areas = false
+			cq.collide_with_bodies = true
+			cq.exclude = excl
+			var ch: Dictionary = space.intersect_ray(cq)
+			var free_d: float = probe_dist if ch.is_empty() else Vector2((ch["position"] as Vector3).x - new_origin.x, (ch["position"] as Vector3).z - new_origin.z).length()
+			if free_d > best_free + 0.08:
+				best_free = free_d
+				best_yaw = cand_yaw
+				if free_d >= probe_dist - 0.02:
+					break
+		visual_root.rotation.y = wrapf(best_yaw - rotation.y, -PI, PI)
 
 
 func _apply_ragdoll_bounce_y(y_pos: float) -> void:
@@ -2851,19 +3165,29 @@ func _apply_ragdoll_bounce_y(y_pos: float) -> void:
 	sync_hitboxes_to_visuals()
 
 
+func _apply_sleeping_mattress_transform() -> void:
+	if visual_root == null:
+		return
+	visual_root.rotation.x = -PI * 0.5
+	visual_root.rotation.z = 0.0
+	# Jolt pushes CharacterBody3D onto top of SingleBed (local y ~ 0.567m); keep VisualRoot world y flush on mattress (~0.56m)!
+	var elev_above_spawn: float = maxf(0.0, _safe_world_pos().y - _spawn_origin.y)
+	visual_root.position.y = clampf(0.56 - elev_above_spawn, -0.08, 0.56)
+	# Shift feet to foot of SingleBed (+0.78m South) so head (-1.65m along -Z) rests squarely on pillows (-0.87m) with 0mm headboard/WallNorth clip!
+	visual_root.position.z = 0.78
+
+
 func _update_sleep_visuals() -> void:
 	var sleeping_now: bool = (state == State.SLEEPING and not has_woken_permanently and not is_incapacitated())
 	if sleep_indicator_label != null:
 		sleep_indicator_label.visible = sleeping_now
 	if visual_root != null and not is_incapacitated():
 		if sleeping_now:
-			visual_root.rotation.x = deg_to_rad(-72.0)
-			visual_root.rotation.z = deg_to_rad(4.0)
-			visual_root.position.y = 0.50
+			_apply_sleeping_mattress_transform()
 		else:
 			visual_root.rotation.x = 0.0
 			visual_root.rotation.z = 0.0
-			visual_root.position.y = 0.0
+			visual_root.position = Vector3.ZERO
 	_update_equipment_visibility()
 	sync_hitboxes_to_visuals()
 
@@ -2947,14 +3271,17 @@ func _update_procedural_limb_poses(delta: float, horiz_spd: float) -> void:
 			_head_node.rotation = Vector3.ZERO
 		return
 
-	# 1. Hit-flinch upper-body & head recoil
-	var flinch_ratio: float = clampf(_hit_flinch_timer / 0.20, 0.0, 1.0)
+	# 1. Hit-flinch & physical stagger upper-body / head recoil + shoulder twist
+	var flinch_ratio: float = clampf(_hit_flinch_timer / 0.22, 0.0, 1.0)
 	var flinch_curve: float = sin(flinch_ratio * PI)
 	if _torso_node != null:
-		_torso_node.rotation.x = deg_to_rad(-14.0) * flinch_curve
+		_torso_node.rotation.x = deg_to_rad(-17.0) * flinch_curve
+		_torso_node.rotation.y = deg_to_rad(11.0 * _hit_flinch_roll_sign) * flinch_curve
+		_torso_node.rotation.z = deg_to_rad(7.5 * _hit_flinch_roll_sign) * flinch_curve
 	if _head_node != null:
-		var head_deg: float = -28.0 if _hit_flinch_head else -18.0
+		var head_deg: float = -30.0 if _hit_flinch_head else -19.0
 		_head_node.rotation.x = deg_to_rad(head_deg) * flinch_curve
+		_head_node.rotation.z = deg_to_rad(9.0 * _hit_flinch_roll_sign) * flinch_curve
 
 	# 2. Walk / Sprint leg stride cycle
 	if horiz_spd > 0.08:
@@ -3221,6 +3548,7 @@ func _set_state(new_state: State) -> void:
 		_active_decoy_lure = false
 		_has_decoy_arrival_yaw = false
 		_active_smoke_alarm_alert = false
+		_active_clutter_alert = false
 		_active_missing_loot_check = false
 	if state == new_state:
 		_update_sleep_visuals()
