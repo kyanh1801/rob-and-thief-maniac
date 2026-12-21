@@ -33,7 +33,7 @@ grow_horizontal = 2
 grow_vertical = 2
 
 [node name="WindowCard" type="PanelContainer" parent="RootControl/CenterContainer"]
-custom_minimum_size = Vector2(1060, 640)
+custom_minimum_size = Vector2(1080, 644)
 layout_mode = 2
 
 [node name="MainVBox" type="VBoxContainer" parent="RootControl/CenterContainer/WindowCard"]
@@ -48,7 +48,7 @@ theme_override_constants/separation = 14
 layout_mode = 2
 size_flags_horizontal = 3
 theme_override_colors/font_color = Color(1, 0.85, 0.25, 1)
-theme_override_font_sizes/font_size = 21
+theme_override_font_sizes/font_size = 20
 text = "HỆ THỐNG ĐIỀU HÀNH CĂN CỨ"
 
 [node name="WalletHeaderLabel" type="Label" parent="RootControl/CenterContainer/WindowCard/MainVBox/HeaderRow"]
@@ -64,19 +64,19 @@ text = "[ESC] Đóng"
 
 [node name="TabButtonsRow" type="HBoxContainer" parent="RootControl/CenterContainer/WindowCard/MainVBox"]
 layout_mode = 2
-theme_override_constants/separation = 10
+theme_override_constants/separation = 8
 
 [node name="BtnTabShop" type="Button" parent="RootControl/CenterContainer/WindowCard/MainVBox/TabButtonsRow"]
 custom_minimum_size = Vector2(0, 40)
 layout_mode = 2
 size_flags_horizontal = 3
-text = "1. CỬA HÀNG TRANG BỊ"
+text = "1. CỬA HÀNG"
 
 [node name="BtnTabSkills" type="Button" parent="RootControl/CenterContainer/WindowCard/MainVBox/TabButtonsRow"]
 custom_minimum_size = Vector2(0, 40)
 layout_mode = 2
 size_flags_horizontal = 3
-text = "2. BẢNG 8 NHÁNH SKILL"
+text = "2. BẢNG 8 SKILL"
 
 [node name="BtnTabMaps" type="Button" parent="RootControl/CenterContainer/WindowCard/MainVBox/TabButtonsRow"]
 custom_minimum_size = Vector2(0, 40)
@@ -89,6 +89,12 @@ custom_minimum_size = Vector2(0, 40)
 layout_mode = 2
 size_flags_horizontal = 3
 text = "4. HỢP ĐỒNG ĐÊM"
+
+[node name="BtnTabVanUpgrades" type="Button" parent="RootControl/CenterContainer/WindowCard/MainVBox/TabButtonsRow"]
+custom_minimum_size = Vector2(0, 40)
+layout_mode = 2
+size_flags_horizontal = 3
+text = "5. NÂNG CẤP XE TẢI"
 
 [node name="ContentStack" type="Control" parent="RootControl/CenterContainer/WindowCard/MainVBox"]
 layout_mode = 2
@@ -105,7 +111,7 @@ theme_override_constants/separation = 8
 
 [node name="ShopTopBar" type="HBoxContainer" parent="RootControl/CenterContainer/WindowCard/MainVBox/ContentStack/ShopView"]
 layout_mode = 2
-theme_override_constants/separation = 14
+theme_override_constants/separation = 12
 
 [node name="ShopNote" type="Label" parent="RootControl/CenterContainer/WindowCard/MainVBox/ContentStack/ShopView/ShopTopBar"]
 layout_mode = 2
@@ -119,7 +125,7 @@ autowrap_mode = 3
 custom_minimum_size = Vector2(360, 34)
 layout_mode = 2
 toggle_mode = true
-text = "☐ Xuất ra Bàn Nhận Đồ (để chất sẵn lên Xe Tải)"
+text = "[ ] Xuất ra Khay Tiếp Tế (chất lên Xe Tải)"
 
 [node name="ShopScroll" type="ScrollContainer" parent="RootControl/CenterContainer/WindowCard/MainVBox/ContentStack/ShopView"]
 layout_mode = 2
@@ -212,7 +218,32 @@ theme_override_constants/h_separation = 10
 theme_override_constants/v_separation = 10
 columns = 2
 
+[node name="VanUpgradesView" type="VBoxContainer" parent="RootControl/CenterContainer/WindowCard/MainVBox/ContentStack"]
+visible = false
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+theme_override_constants/separation = 8
+
+[node name="VanUpgradesNote" type="Label" parent="RootControl/CenterContainer/WindowCard/MainVBox/ContentStack/VanUpgradesView"]
+layout_mode = 2
+theme_override_colors/font_color = Color(0.42, 0.94, 0.72, 1)
+theme_override_font_sizes/font_size = 13
+text = "Nâng cấp Xe Tải Chỉ Huy áp dụng cho toàn bộ đội hình ở cả Căn Cứ lẫn ngay tại trận Phi Vụ Đêm (đồng bộ Co-op trực tiếp):"
+
+[node name="VanUpgradesScroll" type="ScrollContainer" parent="RootControl/CenterContainer/WindowCard/MainVBox/ContentStack/VanUpgradesView"]
+layout_mode = 2
+size_flags_vertical = 3
+
+[node name="VanUpgradesList" type="VBoxContainer" parent="RootControl/CenterContainer/WindowCard/MainVBox/ContentStack/VanUpgradesView/VanUpgradesScroll"]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_constants/separation = 10
+
 [node name="FeedbackLabel" type="Label" parent="RootControl/CenterContainer/WindowCard/MainVBox"]
 layout_mode = 2
 theme_override_font_sizes/font_size = 14
-text = "Chọn mục mua sắm, nâng Skill cá nhân hoặc chọn Bản đồ để bắt đầu phi vụ đêm!"
+text = "Chọn mục mua sắm, nâng Skill cá nhân, nâng cấp Xe Tải Chỉ Huy hoặc chọn Bản đồ phi vụ!"

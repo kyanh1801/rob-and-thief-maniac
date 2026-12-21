@@ -388,6 +388,14 @@ static func add_static_box(
 	return mesh_only
 
 
+## Tags a floor StaticBody3D with explicit `footstep_surface` & `surface_type` metadata (`asphalt`, `concrete`, `wood`, `grass`, `metal`).
+static func tag_footstep_surface(node: Node, surface_kind: String) -> Node:
+	if node != null and not surface_kind.is_empty():
+		node.set_meta("footstep_surface", surface_kind)
+		node.set_meta("surface_type", surface_kind)
+	return node
+
+
 ## Adds a pitched triangular gable roof (`PrismMesh`) with overhanging eaves, ridge cap, and optional brick chimney!
 static func add_pitched_gable_roof(
 	parent: Node3D,
@@ -415,6 +423,27 @@ static func add_pitched_gable_roof(
 	prism_mi.position = Vector3(0.0, ridge_h * 0.5, 0.0)
 	prism_mi.material_override = roof_mat
 	roof_root.add_child(prism_mi)
+
+	# Solid ConvexPolygonShape3D gable roof collider so pitched roofs are 100% solid (0 thin/hollow attic pass-through!)
+	var roof_body: StaticBody3D = StaticBody3D.new()
+	roof_body.name = "RoofPrismCollider"
+	roof_body.collision_layer = LAYER_WORLD_WALL
+	roof_body.collision_mask = 0
+	var roof_cs: CollisionShape3D = CollisionShape3D.new()
+	var roof_conv: ConvexPolygonShape3D = ConvexPolygonShape3D.new()
+	var hx: float = span_x * 0.5
+	var hz: float = span_z * 0.5
+	roof_conv.points = PackedVector3Array([
+		Vector3(-hx, 0.0, -hz),
+		Vector3(hx, 0.0, -hz),
+		Vector3(0.0, ridge_h, -hz),
+		Vector3(-hx, 0.0, hz),
+		Vector3(hx, 0.0, hz),
+		Vector3(0.0, ridge_h, hz),
+	])
+	roof_cs.shape = roof_conv
+	roof_body.add_child(roof_cs)
+	roof_root.add_child(roof_body)
 
 	# Overhanging eave fascia & ridge beam
 	add_static_box(roof_root, "EaveLeft", Vector3(-span_x * 0.5, 0.06, 0.0), Vector3(0.18, 0.16, span_z + 0.16), trim_mat, false)
@@ -895,6 +924,140 @@ static func _build_procedural_prop_fallback(parent: Node3D, glb_path: String, cs
 		sh_mi.position = Vector3(0.0, 1.52, 0.0)
 		sh_mi.material_override = shade_mat
 		root_f.add_child(sh_mi)
+		return
+
+	if glb_path.ends_with("street_hydrant.glb"):
+		var hyd_mat: StandardMaterial3D = make_flat_mat(Color(0.78, 0.16, 0.14), 0.46, 0.36)
+		var cap_mat: StandardMaterial3D = make_flat_mat(Color(0.78, 0.82, 0.86), 0.38, 0.72)
+		var h_mi: MeshInstance3D = MeshInstance3D.new()
+		var h_cyl: CylinderMesh = CylinderMesh.new()
+		h_cyl.top_radius = 0.13
+		h_cyl.bottom_radius = 0.15
+		h_cyl.height = 0.68
+		h_cyl.radial_segments = 10
+		h_mi.mesh = h_cyl
+		h_mi.position = Vector3(0.0, 0.34, 0.0)
+		h_mi.material_override = hyd_mat
+		root_f.add_child(h_mi)
+		add_static_box(root_f, "HydrantNozzleBar", Vector3(0.0, 0.46, 0.0), Vector3(0.38, 0.10, 0.10), cap_mat, false)
+		add_static_box(root_f, "HydrantBonnet", Vector3(0.0, 0.72, 0.0), Vector3(0.16, 0.10, 0.16), cap_mat, false)
+		return
+
+	if glb_path.ends_with("potted_plant.glb"):
+		var pot_mat: StandardMaterial3D = make_flat_mat(Color(0.58, 0.32, 0.20), 0.78, 0.04)
+		var plant_mat: StandardMaterial3D = make_flat_mat(Color(0.20, 0.50, 0.26), 0.82, 0.02)
+		add_static_box(root_f, "PotBase", Vector3(0.0, 0.20, 0.0), Vector3(0.36, 0.40, 0.36), pot_mat, false)
+		add_static_box(root_f, "FoliageCrown", Vector3(0.0, 0.62, 0.0), Vector3(0.46, 0.52, 0.46), plant_mat, false)
+		return
+
+	if glb_path.ends_with("bookshelf_tall.glb"):
+		var shelf_wood: StandardMaterial3D = make_textured_mat("wood_planks.png", Color(0.40, 0.26, 0.16), 0.85, 0.78, 0.05)
+		var book_red: StandardMaterial3D = make_flat_mat(Color(0.68, 0.20, 0.22), 0.82, 0.02)
+		var book_blue: StandardMaterial3D = make_flat_mat(Color(0.20, 0.38, 0.64), 0.82, 0.02)
+		var book_gold: StandardMaterial3D = make_flat_mat(Color(0.84, 0.68, 0.28), 0.55, 0.35)
+		add_static_box(root_f, "BackPanel", Vector3(0.0, 1.0, 0.17), Vector3(1.14, 1.96, 0.04), shelf_wood, false)
+		add_static_box(root_f, "SideL", Vector3(-0.55, 1.0, 0.0), Vector3(0.05, 1.98, 0.38), shelf_wood, false)
+		add_static_box(root_f, "SideR", Vector3(0.55, 1.0, 0.0), Vector3(0.05, 1.98, 0.38), shelf_wood, false)
+		for sy: float in [0.06, 0.46, 0.86, 1.26, 1.64, 1.96]:
+			add_static_box(root_f, "Shelf_%d" % int(sy * 100.0), Vector3(0.0, sy, 0.0), Vector3(1.14, 0.04, 0.38), shelf_wood, false)
+		add_static_box(root_f, "BookBankA", Vector3(-0.24, 1.04, -0.02), Vector3(0.42, 0.26, 0.24), book_red, false)
+		add_static_box(root_f, "BookBankB", Vector3(0.22, 1.44, -0.02), Vector3(0.44, 0.26, 0.24), book_blue, false)
+		add_static_box(root_f, "BookBankC", Vector3(-0.18, 0.64, -0.02), Vector3(0.48, 0.25, 0.24), book_gold, false)
+		return
+
+	if glb_path.ends_with("server_rack.glb"):
+		var cab_mat: StandardMaterial3D = make_flat_mat(Color(0.13, 0.16, 0.21), 0.56, 0.62)
+		var led_cyan: StandardMaterial3D = make_flat_mat(Color(0.24, 0.86, 0.98), 0.35, 0.1, Color(0.20, 0.78, 0.95), 1.15)
+		var led_amber: StandardMaterial3D = make_flat_mat(Color(0.98, 0.74, 0.22), 0.35, 0.1, Color(0.95, 0.68, 0.18), 1.05)
+		add_static_box(root_f, "RackBody", Vector3(0.0, 0.98, 0.02), Vector3(0.72, 1.96, 0.74), cab_mat, false)
+		for bi: int in range(6):
+			var by: float = 0.32 + float(bi) * 0.26
+			add_static_box(root_f, "BladeLed_%d" % bi, Vector3(0.16, by, -0.36), Vector3(0.18, 0.025, 0.02), led_cyan if (bi % 2 == 0) else led_amber, false)
+		return
+
+	if glb_path.ends_with("war_table_heist.glb"):
+		var wt_wood: StandardMaterial3D = make_textured_mat("wood_planks.png", Color(0.36, 0.24, 0.15), 0.8, 0.76, 0.06)
+		var wt_steel: StandardMaterial3D = make_flat_mat(Color(0.18, 0.21, 0.26), 0.48, 0.72)
+		var wt_map: StandardMaterial3D = make_flat_mat(Color(0.14, 0.32, 0.54), 0.78, 0.04, Color(0.08, 0.20, 0.36), 0.45)
+		var wt_pin: StandardMaterial3D = make_flat_mat(Color(0.95, 0.24, 0.22), 0.45, 0.1, Color(0.88, 0.18, 0.16), 0.95)
+		add_static_box(root_f, "TableTop", Vector3(0.0, 0.82, 0.0), Vector3(2.10, 0.08, 1.24), wt_wood, false)
+		for lx: float in [-0.90, 0.90]:
+			for lz: float in [-0.48, 0.48]:
+				add_static_box(root_f, "Leg_%d_%d" % [int(lx * 10.0), int(lz * 10.0)], Vector3(lx, 0.40, lz), Vector3(0.09, 0.80, 0.09), wt_steel, false)
+		add_static_box(root_f, "BlueprintSheet", Vector3(0.0, 0.868, 0.0), Vector3(1.62, 0.016, 0.92), wt_map, false)
+		add_static_box(root_f, "DioramaVaultBlock", Vector3(-0.22, 0.93, -0.08), Vector3(0.34, 0.11, 0.26), wt_steel, false)
+		add_static_box(root_f, "RoutePinA", Vector3(-0.22, 1.00, -0.08), Vector3(0.04, 0.05, 0.04), wt_pin, false)
+		add_static_box(root_f, "RoutePinB", Vector3(0.38, 0.90, 0.14), Vector3(0.04, 0.05, 0.04), wt_pin, false)
+		return
+
+	if glb_path.ends_with("crystal_chandelier.glb"):
+		var ch_gold: StandardMaterial3D = make_flat_mat(Color(0.94, 0.76, 0.26), 0.28, 0.86)
+		var ch_bulb: StandardMaterial3D = make_flat_mat(Color(1.0, 0.90, 0.64), 0.22, 0.08, Color(1.0, 0.84, 0.48), 1.65)
+		add_static_box(root_f, "Canopy", Vector3(0.0, 0.89, 0.0), Vector3(0.22, 0.06, 0.22), ch_gold, false)
+		add_static_box(root_f, "Stem", Vector3(0.0, 0.56, 0.0), Vector3(0.05, 0.62, 0.05), ch_gold, false)
+		var ring_mi: MeshInstance3D = MeshInstance3D.new()
+		var ring_cyl: CylinderMesh = CylinderMesh.new()
+		ring_cyl.top_radius = 0.38
+		ring_cyl.bottom_radius = 0.34
+		ring_cyl.height = 0.08
+		ring_cyl.radial_segments = 12
+		ring_mi.mesh = ring_cyl
+		ring_mi.position = Vector3(0.0, 0.30, 0.0)
+		ring_mi.material_override = ch_gold
+		root_f.add_child(ring_mi)
+		for ang_i: int in range(6):
+			var ang: float = float(ang_i) * TAU / 6.0
+			add_static_box(root_f, "Candle_%d" % ang_i, Vector3(cos(ang) * 0.36, 0.40, sin(ang) * 0.36), Vector3(0.05, 0.12, 0.05), ch_bulb, false)
+		return
+
+	if glb_path.ends_with("bedside_lamp.glb"):
+		var ns_wood: StandardMaterial3D = make_textured_mat("wood_planks.png", Color(0.42, 0.28, 0.18), 0.9, 0.80, 0.04)
+		var ns_shade: StandardMaterial3D = make_flat_mat(Color(1.0, 0.88, 0.62), 0.60, 0.04, Color(0.96, 0.76, 0.40), 1.15)
+		var ns_brass: StandardMaterial3D = make_flat_mat(Color(0.86, 0.70, 0.28), 0.32, 0.84)
+		add_static_box(root_f, "NightstandBody", Vector3(0.0, 0.29, 0.0), Vector3(0.50, 0.58, 0.42), ns_wood, false)
+		add_static_box(root_f, "DrawerPull", Vector3(0.0, 0.40, -0.22), Vector3(0.14, 0.03, 0.03), ns_brass, false)
+		add_static_box(root_f, "LampStem", Vector3(0.0, 0.69, 0.0), Vector3(0.05, 0.22, 0.05), ns_brass, false)
+		add_static_box(root_f, "LampShade", Vector3(0.0, 0.86, 0.0), Vector3(0.24, 0.20, 0.24), ns_shade, false)
+		return
+
+	if glb_path.ends_with("kitchen_fridge.glb"):
+		var fr_steel: StandardMaterial3D = make_flat_mat(Color(0.74, 0.78, 0.82), 0.38, 0.62)
+		var fr_dark: StandardMaterial3D = make_flat_mat(Color(0.18, 0.20, 0.24), 0.52, 0.45)
+		add_static_box(root_f, "FridgeCabinet", Vector3(0.0, 0.94, 0.02), Vector3(0.84, 1.86, 0.72), fr_steel, false)
+		add_static_box(root_f, "HandleUpper", Vector3(-0.32, 1.50, -0.37), Vector3(0.03, 0.36, 0.04), fr_dark, false)
+		add_static_box(root_f, "HandleLower", Vector3(-0.32, 0.78, -0.37), Vector3(0.03, 0.64, 0.04), fr_dark, false)
+		add_static_box(root_f, "DispenserRecess", Vector3(0.18, 1.02, -0.35), Vector3(0.20, 0.26, 0.03), fr_dark, false)
+		return
+
+	if glb_path.ends_with("tool_chest_red.glb"):
+		var tc_red: StandardMaterial3D = make_flat_mat(Color(0.76, 0.16, 0.16), 0.42, 0.38)
+		var tc_chrome: StandardMaterial3D = make_flat_mat(Color(0.80, 0.84, 0.88), 0.30, 0.82)
+		add_static_box(root_f, "ChestCabinet", Vector3(0.0, 0.58, 0.0), Vector3(0.96, 1.12, 0.50), tc_red, false)
+		for dy_i: int in range(5):
+			add_static_box(root_f, "DrawerTrim_%d" % dy_i, Vector3(0.0, 0.22 + float(dy_i) * 0.20, -0.26), Vector3(0.84, 0.03, 0.02), tc_chrome, false)
+		return
+
+	if glb_path.ends_with("dining_table_set.glb"):
+		var dt_wood: StandardMaterial3D = make_textured_mat("wood_planks.png", Color(0.44, 0.29, 0.18), 0.85, 0.78, 0.05)
+		var dt_cloth: StandardMaterial3D = make_flat_mat(Color(0.88, 0.84, 0.76), 0.88, 0.02)
+		add_static_box(root_f, "DiningTop", Vector3(0.0, 0.74, 0.0), Vector3(1.58, 0.06, 0.94), dt_wood, false)
+		add_static_box(root_f, "TableRunner", Vector3(0.0, 0.775, 0.0), Vector3(1.28, 0.01, 0.28), dt_cloth, false)
+		for lx: float in [-0.68, 0.68]:
+			for lz: float in [-0.38, 0.38]:
+				add_static_box(root_f, "TableLeg_%d_%d" % [int(lx * 10.0), int(lz * 10.0)], Vector3(lx, 0.36, lz), Vector3(0.06, 0.72, 0.06), dt_wood, false)
+		for cz: float in [-0.52, 0.52]:
+			for cx: float in [-0.40, 0.40]:
+				add_static_box(root_f, "ChairSeat_%d_%d" % [int(cx * 10.0), int(cz * 10.0)], Vector3(cx, 0.44, cz), Vector3(0.40, 0.04, 0.38), dt_wood, false)
+		return
+
+	if glb_path.ends_with("street_sign_post.glb"):
+		var sp_pole: StandardMaterial3D = make_flat_mat(Color(0.18, 0.21, 0.26), 0.46, 0.72)
+		var sp_green: StandardMaterial3D = make_flat_mat(Color(0.12, 0.44, 0.28), 0.52, 0.18)
+		var sp_bol: StandardMaterial3D = make_flat_mat(Color(0.92, 0.72, 0.16), 0.55, 0.16)
+		add_static_box(root_f, "SignPole", Vector3(0.0, 1.22, 0.0), Vector3(0.07, 2.44, 0.07), sp_pole, false)
+		add_static_box(root_f, "BladeEW", Vector3(0.0, 2.24, 0.0), Vector3(0.64, 0.14, 0.03), sp_green, false)
+		add_static_box(root_f, "BladeNS", Vector3(0.0, 2.06, 0.0), Vector3(0.03, 0.14, 0.64), sp_green, false)
+		add_static_box(root_f, "CornerBollard", Vector3(0.26, 0.42, 0.0), Vector3(0.14, 0.84, 0.14), sp_bol, false)
 		return
 
 	var fallback_mat: StandardMaterial3D = make_textured_mat("wood_planks.png", base_col, 0.75, 0.82, 0.08)
@@ -1728,3 +1891,544 @@ void fragment() {
 	star_mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	dome.add_child(star_mmi)
 	return dome
+
+
+## Stacked slatted Euro shipping pallets (`1.20 x 0.14 x 0.80m`) with optional strapped cargo crate for warehouse corners.
+static func add_wooden_pallet_stack(
+	parent: Node3D,
+	node_name: String,
+	pos: Vector3,
+	rot_y_deg: float,
+	pallet_tiers: int,
+	with_strapped_crate: bool,
+	wood_mat: Material,
+	strap_mat: Material
+) -> Node3D:
+	var tiers: int = maxi(pallet_tiers, 1)
+	var p_root: Node3D = Node3D.new()
+	p_root.name = node_name
+	p_root.position = pos
+	p_root.rotation_degrees.y = rot_y_deg
+	parent.add_child(p_root)
+
+	var tier_h: float = 0.14
+	for t_i: int in range(tiers):
+		var base_y: float = float(t_i) * tier_h
+		for sx: float in [-0.50, 0.0, 0.50]:
+			add_static_box(p_root, "Stringer_%d_%d" % [t_i, int((sx + 1.0) * 10.0)], Vector3(sx, base_y + 0.05, 0.0), Vector3(0.10, 0.10, 0.80), wood_mat, false)
+		for slat_i: int in range(5):
+			var sz: float = -0.32 + float(slat_i) * 0.16
+			add_static_box(p_root, "DeckSlat_%d_%d" % [t_i, slat_i], Vector3(0.0, base_y + 0.12, sz), Vector3(1.20, 0.036, 0.11), wood_mat, false)
+
+	var total_h: float = float(tiers) * tier_h
+	if with_strapped_crate:
+		var crate_h: float = 0.68
+		add_static_box(p_root, "CargoCrate", Vector3(0.0, total_h + crate_h * 0.5, 0.0), Vector3(0.96, crate_h, 0.66), wood_mat, false)
+		for strap_x: float in [-0.28, 0.28]:
+			add_static_box(p_root, "SteelStrap_%s" % ("L" if strap_x < 0.0 else "R"), Vector3(strap_x, total_h + crate_h * 0.5, 0.0), Vector3(0.035, crate_h + 0.03, 0.68), strap_mat, false)
+		total_h += crate_h
+
+	var col_body: StaticBody3D = StaticBody3D.new()
+	col_body.name = "PalletCollider"
+	col_body.collision_layer = LAYER_WORLD_WALL
+	col_body.collision_mask = 0
+	var cs: CollisionShape3D = CollisionShape3D.new()
+	var box: BoxShape3D = BoxShape3D.new()
+	box.size = Vector3(1.22, total_h, 0.82)
+	cs.shape = box
+	cs.position = Vector3(0.0, total_h * 0.5, 0.0)
+	col_body.add_child(cs)
+	p_root.add_child(col_body)
+	return p_root
+
+
+## Ribbed 200L cylindrical steel industrial oil drum (`r = 0.29m, h = 0.88m`) with rolling hoops & bung cap.
+static func add_industrial_oil_drum(
+	parent: Node3D,
+	node_name: String,
+	pos: Vector3,
+	drum_color: Color = Color(0.18, 0.34, 0.52),
+	rim_color: Color = Color(0.68, 0.72, 0.78)
+) -> StaticBody3D:
+	var body: StaticBody3D = StaticBody3D.new()
+	body.name = node_name
+	body.position = pos
+	body.collision_layer = LAYER_WORLD_WALL
+	body.collision_mask = 0
+	parent.add_child(body)
+
+	var cs: CollisionShape3D = CollisionShape3D.new()
+	var cyl_shape: CylinderShape3D = CylinderShape3D.new()
+	cyl_shape.radius = 0.30
+	cyl_shape.height = 0.88
+	cs.shape = cyl_shape
+	cs.position = Vector3(0.0, 0.44, 0.0)
+	body.add_child(cs)
+
+	var drum_mat: StandardMaterial3D = make_flat_mat(drum_color, 0.48, 0.45)
+	var rim_mat: StandardMaterial3D = make_flat_mat(rim_color, 0.36, 0.78)
+
+	var cyl_mi: MeshInstance3D = MeshInstance3D.new()
+	cyl_mi.name = "DrumShell"
+	var cyl: CylinderMesh = CylinderMesh.new()
+	cyl.top_radius = 0.285
+	cyl.bottom_radius = 0.285
+	cyl.height = 0.86
+	cyl.radial_segments = 14
+	cyl_mi.mesh = cyl
+	cyl_mi.position = Vector3(0.0, 0.43, 0.0)
+	cyl_mi.material_override = drum_mat
+	body.add_child(cyl_mi)
+
+	for ry: float in [0.03, 0.30, 0.57, 0.85]:
+		var hoop_mi: MeshInstance3D = MeshInstance3D.new()
+		var hoop: CylinderMesh = CylinderMesh.new()
+		hoop.top_radius = 0.298
+		hoop.bottom_radius = 0.298
+		hoop.height = 0.032
+		hoop.radial_segments = 14
+		hoop_mi.mesh = hoop
+		hoop_mi.position = Vector3(0.0, ry, 0.0)
+		hoop_mi.material_override = rim_mat
+		body.add_child(hoop_mi)
+
+	add_static_box(body, "BungPlug", Vector3(0.14, 0.875, -0.06), Vector3(0.06, 0.03, 0.06), rim_mat, false)
+	return body
+
+
+## Heavy yellow-and-black striped industrial safety bollard (`h = 0.94m`) with bolted base flange.
+static func add_safety_bollard(
+	parent: Node3D,
+	node_name: String,
+	pos: Vector3,
+	yellow_mat: Material,
+	dark_mat: Material
+) -> StaticBody3D:
+	var body: StaticBody3D = StaticBody3D.new()
+	body.name = node_name
+	body.position = pos
+	body.collision_layer = LAYER_WORLD_WALL
+	body.collision_mask = 0
+	parent.add_child(body)
+
+	var cs: CollisionShape3D = CollisionShape3D.new()
+	var cyl_s: CylinderShape3D = CylinderShape3D.new()
+	cyl_s.radius = 0.10
+	cyl_s.height = 0.94
+	cs.shape = cyl_s
+	cs.position = Vector3(0.0, 0.47, 0.0)
+	body.add_child(cs)
+
+	add_static_box(body, "BaseFlange", Vector3(0.0, 0.02, 0.0), Vector3(0.28, 0.04, 0.28), dark_mat, false)
+	var post_mi: MeshInstance3D = MeshInstance3D.new()
+	post_mi.name = "BollardPost"
+	var post_cyl: CylinderMesh = CylinderMesh.new()
+	post_cyl.top_radius = 0.088
+	post_cyl.bottom_radius = 0.092
+	post_cyl.height = 0.90
+	post_cyl.radial_segments = 12
+	post_mi.mesh = post_cyl
+	post_mi.position = Vector3(0.0, 0.47, 0.0)
+	post_mi.material_override = yellow_mat
+	body.add_child(post_mi)
+
+	for band_y: float in [0.56, 0.76]:
+		var band_mi: MeshInstance3D = MeshInstance3D.new()
+		var band_cyl: CylinderMesh = CylinderMesh.new()
+		band_cyl.top_radius = 0.094
+		band_cyl.bottom_radius = 0.094
+		band_cyl.height = 0.085
+		band_cyl.radial_segments = 12
+		band_mi.mesh = band_cyl
+		band_mi.position = Vector3(0.0, band_y, 0.0)
+		band_mi.material_override = dark_mat
+		body.add_child(band_mi)
+	return body
+
+
+## Non-colliding galvanized steel wall conduit pipe + saddle clamps & junction box along X or Z walls.
+static func add_wall_conduit_pipe_run(
+	parent: Node3D,
+	node_name: String,
+	start_pos: Vector3,
+	end_pos: Vector3,
+	pipe_mat: Material,
+	clamp_mat: Material
+) -> Node3D:
+	var run_root: Node3D = Node3D.new()
+	run_root.name = node_name
+	parent.add_child(run_root)
+
+	var mid: Vector3 = (start_pos + end_pos) * 0.5
+	var diff: Vector3 = end_pos - start_pos
+	var pipe_d: float = 0.055
+	var sz: Vector3 = Vector3(
+		maxf(absf(diff.x), pipe_d),
+		maxf(absf(diff.y), pipe_d),
+		maxf(absf(diff.z), pipe_d)
+	)
+	add_static_box(run_root, "ConduitPipe", mid, sz, pipe_mat, false)
+	add_static_box(run_root, "JunctionStart", start_pos, Vector3(0.16, 0.18, 0.11), clamp_mat, false)
+	add_static_box(run_root, "JunctionEnd", end_pos, Vector3(0.14, 0.14, 0.10), clamp_mat, false)
+	for t_clamp: float in [0.25, 0.50, 0.75]:
+		var cp: Vector3 = start_pos.lerp(end_pos, t_clamp)
+		add_static_box(run_root, "SaddleClamp_%d" % int(t_clamp * 100.0), cp, Vector3(0.085, 0.085, 0.085), clamp_mat, false)
+	return run_root
+
+
+## Flush street-facing architectural window along a Z-axis wall with warm backlit curtain glow & low-specular lawn light spill.
+static func add_backlit_facade_window_z(
+	parent: Node3D,
+	node_name: String,
+	center_pos: Vector3,
+	face_sign_x: float,
+	win_w_z: float,
+	win_h_y: float,
+	frame_mat: Material,
+	glow_color: Color = Color(1.0, 0.78, 0.44),
+	spawn_spill_light: bool = true
+) -> Node3D:
+	var w_root: Node3D = Node3D.new()
+	w_root.name = node_name
+	w_root.position = center_pos
+	parent.add_child(w_root)
+
+	var pane_mat: StandardMaterial3D = make_flat_mat(
+		glow_color.darkened(0.10),
+		0.86,
+		0.02,
+		glow_color,
+		0.95
+	)
+	var shade_top_mat: StandardMaterial3D = make_flat_mat(
+		glow_color.darkened(0.42),
+		0.90,
+		0.02,
+		glow_color.darkened(0.35),
+		0.42
+	)
+	var out_x: float = face_sign_x * 0.035
+
+	add_static_box(w_root, "WarmGlassPane", Vector3(out_x, 0.0, 0.0), Vector3(0.03, win_h_y, win_w_z), pane_mat, false)
+	add_static_box(w_root, "UpperCurtainValance", Vector3(out_x + face_sign_x * 0.008, win_h_y * 0.28, 0.0), Vector3(0.025, win_h_y * 0.36, win_w_z - 0.04), shade_top_mat, false)
+	add_static_box(w_root, "FrameTop", Vector3(out_x + face_sign_x * 0.02, win_h_y * 0.5 + 0.055, 0.0), Vector3(0.09, 0.11, win_w_z + 0.22), frame_mat, false)
+	add_static_box(w_root, "SillLedge", Vector3(out_x + face_sign_x * 0.03, -win_h_y * 0.5 - 0.045, 0.0), Vector3(0.13, 0.09, win_w_z + 0.24), frame_mat, false)
+	for side_z: float in [-1.0, 1.0]:
+		add_static_box(
+			w_root,
+			"Jamb_%s" % ("N" if side_z < 0.0 else "S"),
+			Vector3(out_x + face_sign_x * 0.018, 0.0, side_z * (win_w_z * 0.5 + 0.045)),
+			Vector3(0.08, win_h_y + 0.04, 0.09),
+			frame_mat,
+			false
+		)
+	add_static_box(w_root, "MullionV", Vector3(out_x + face_sign_x * 0.018, 0.0, 0.0), Vector3(0.04, win_h_y, 0.045), frame_mat, false)
+	add_static_box(w_root, "MullionH", Vector3(out_x + face_sign_x * 0.018, -0.04, 0.0), Vector3(0.04, 0.045, win_w_z), frame_mat, false)
+
+	if spawn_spill_light:
+		var spill: OmniLight3D = OmniLight3D.new()
+		spill.name = "WindowWarmSpill"
+		spill.position = Vector3(face_sign_x * 0.62, -0.10, 0.0)
+		spill.light_color = glow_color
+		spill.light_energy = 0.36
+		spill.light_specular = 0.10
+		spill.omni_range = 3.8
+		spill.omni_attenuation = 1.35
+		w_root.add_child(spill)
+	return w_root
+
+
+## Wrought-iron porch wall sconce lantern mounted on a Z-axis front facade.
+static func add_porch_wall_sconce_z(
+	parent: Node3D,
+	node_name: String,
+	pos: Vector3,
+	face_sign_x: float,
+	iron_mat: Material,
+	glow_color: Color = Color(1.0, 0.84, 0.52)
+) -> Node3D:
+	var sc_root: Node3D = Node3D.new()
+	sc_root.name = node_name
+	sc_root.position = pos
+	parent.add_child(sc_root)
+
+	var glass_mat: StandardMaterial3D = make_flat_mat(glow_color, 0.35, 0.05, glow_color, 1.45)
+	add_static_box(sc_root, "WallBackplate", Vector3(0.0, 0.0, 0.0), Vector3(0.03, 0.24, 0.14), iron_mat, false)
+	add_static_box(sc_root, "BracketArm", Vector3(face_sign_x * 0.09, -0.04, 0.0), Vector3(0.18, 0.035, 0.04), iron_mat, false)
+	add_static_box(sc_root, "LanternGlass", Vector3(face_sign_x * 0.16, 0.05, 0.0), Vector3(0.12, 0.18, 0.12), glass_mat, false)
+	add_static_box(sc_root, "LanternCap", Vector3(face_sign_x * 0.16, 0.16, 0.0), Vector3(0.17, 0.04, 0.17), iron_mat, false)
+
+	var omni: OmniLight3D = OmniLight3D.new()
+	omni.name = "SconceWarmLight"
+	omni.position = Vector3(face_sign_x * 0.38, 0.02, 0.0)
+	omni.light_color = glow_color
+	omni.light_energy = 0.48
+	omni.light_specular = 0.12
+	omni.omni_range = 4.2
+	sc_root.add_child(omni)
+	return sc_root
+
+
+## Collidable painted wood picket front-yard fence span along the Z axis (leaves wide open front walkway gate).
+static func add_picket_fence_segment_z(
+	parent: Node3D,
+	node_name: String,
+	fence_x: float,
+	z_start: float,
+	z_end: float,
+	picket_mat: Material
+) -> Node3D:
+	var z_min: float = minf(z_start, z_end)
+	var z_max: float = maxf(z_start, z_end)
+	var span_z: float = z_max - z_min
+	if span_z < 0.25:
+		return null
+	var mid_z: float = (z_min + z_max) * 0.5
+
+	var f_body: StaticBody3D = StaticBody3D.new()
+	f_body.name = node_name
+	f_body.position = Vector3(fence_x, 0.0, mid_z)
+	f_body.collision_layer = LAYER_WORLD_WALL
+	f_body.collision_mask = 0
+	f_body.add_to_group("nav_wall_obstacle")
+	f_body.set_meta("nav_box_size", Vector3(0.16, 0.88, span_z))
+	parent.add_child(f_body)
+
+	var cs: CollisionShape3D = CollisionShape3D.new()
+	var box: BoxShape3D = BoxShape3D.new()
+	box.size = Vector3(0.14, 0.88, span_z)
+	cs.shape = box
+	cs.position = Vector3(0.0, 0.44, 0.0)
+	f_body.add_child(cs)
+
+	for end_s: float in [-1.0, 1.0]:
+		add_static_box(f_body, "FencePost_%s" % ("N" if end_s < 0.0 else "S"), Vector3(0.0, 0.47, end_s * span_z * 0.5), Vector3(0.13, 0.94, 0.13), picket_mat, false)
+	add_static_box(f_body, "RailLower", Vector3(0.0, 0.24, 0.0), Vector3(0.05, 0.06, span_z), picket_mat, false)
+	add_static_box(f_body, "RailUpper", Vector3(0.0, 0.68, 0.0), Vector3(0.05, 0.06, span_z), picket_mat, false)
+
+	var p_cnt: int = maxi(int(floor(span_z / 0.28)), 2)
+	for p_i: int in range(1, p_cnt):
+		var local_pz: float = -span_z * 0.5 + (float(p_i) / float(p_cnt)) * span_z
+		add_static_box(f_body, "Picket_%d" % p_i, Vector3(0.02, 0.43, local_pz), Vector3(0.028, 0.82, 0.085), picket_mat, false)
+	return f_body
+
+
+## Collidable luxury wrought-iron & stone-pillar estate fence span along the Z axis (leaves wide open driveway & foyer gates).
+static func add_wrought_iron_fence_segment_z(
+	parent: Node3D,
+	node_name: String,
+	fence_x: float,
+	z_start: float,
+	z_end: float,
+	iron_mat: Material,
+	pillar_mat: Material,
+	cap_mat: Material
+) -> Node3D:
+	var z_min: float = minf(z_start, z_end)
+	var z_max: float = maxf(z_start, z_end)
+	var span_z: float = z_max - z_min
+	if span_z < 0.35:
+		return null
+	var mid_z: float = (z_min + z_max) * 0.5
+
+	var f_body: StaticBody3D = StaticBody3D.new()
+	f_body.name = node_name
+	f_body.position = Vector3(fence_x, 0.0, mid_z)
+	f_body.collision_layer = LAYER_WORLD_WALL
+	f_body.collision_mask = 0
+	f_body.add_to_group("nav_wall_obstacle")
+	f_body.set_meta("nav_box_size", Vector3(0.28, 1.34, span_z))
+	parent.add_child(f_body)
+
+	var cs: CollisionShape3D = CollisionShape3D.new()
+	var box: BoxShape3D = BoxShape3D.new()
+	box.size = Vector3(0.22, 1.34, span_z)
+	cs.shape = box
+	cs.position = Vector3(0.0, 0.67, 0.0)
+	f_body.add_child(cs)
+
+	for end_s: float in [-1.0, 1.0]:
+		var p_tag: String = "N" if end_s < 0.0 else "S"
+		var pz_off: float = end_s * span_z * 0.5
+		add_static_box(f_body, "StonePillar_%s" % p_tag, Vector3(0.0, 0.68, pz_off), Vector3(0.32, 1.36, 0.32), pillar_mat, false)
+		add_static_box(f_body, "GoldCap_%s" % p_tag, Vector3(0.0, 1.40, pz_off), Vector3(0.38, 0.08, 0.38), cap_mat, false)
+
+	add_static_box(f_body, "StonePlinth", Vector3(0.0, 0.11, 0.0), Vector3(0.22, 0.22, span_z), pillar_mat, false)
+	add_static_box(f_body, "IronRailLow", Vector3(0.0, 0.30, 0.0), Vector3(0.05, 0.05, span_z), iron_mat, false)
+	add_static_box(f_body, "IronRailTop", Vector3(0.0, 1.18, 0.0), Vector3(0.05, 0.05, span_z), iron_mat, false)
+
+	var bar_cnt: int = maxi(int(floor(span_z / 0.26)), 3)
+	for b_i: int in range(1, bar_cnt):
+		var bz: float = -span_z * 0.5 + (float(b_i) / float(bar_cnt)) * span_z
+		add_static_box(f_body, "IronSpear_%d" % b_i, Vector3(0.0, 0.76, bz), Vector3(0.032, 1.06, 0.032), iron_mat, false)
+	return f_body
+
+
+## Flush non-colliding stone/marble stepping walkway slabs connecting front porch to sidewalk along X.
+static func add_stone_walkway_slabs_x(
+	parent: Node3D,
+	node_name: String,
+	x_from: float,
+	x_to: float,
+	center_z: float,
+	width_z: float,
+	stone_mat: Material,
+	border_mat: Material = null
+) -> Node3D:
+	var w_root: Node3D = Node3D.new()
+	w_root.name = node_name
+	parent.add_child(w_root)
+
+	var x_min: float = minf(x_from, x_to)
+	var x_max: float = maxf(x_from, x_to)
+	var span_x: float = x_max - x_min
+	if span_x < 0.25:
+		return w_root
+
+	var slab_cnt: int = maxi(int(round(span_x / 0.72)), 2)
+	var step_x: float = span_x / float(slab_cnt)
+	for s_i: int in range(slab_cnt):
+		var sx: float = x_min + (float(s_i) + 0.5) * step_x
+		add_static_box(w_root, "WalkSlab_%d" % s_i, Vector3(sx, 0.018, center_z), Vector3(step_x * 0.84, 0.024, width_z), stone_mat, false)
+	if border_mat != null:
+		for bz_s: float in [-1.0, 1.0]:
+			add_static_box(
+				w_root,
+				"WalkCurb_%s" % ("N" if bz_s < 0.0 else "S"),
+				Vector3((x_min + x_max) * 0.5, 0.020, center_z + bz_s * (width_z * 0.5 + 0.05)),
+				Vector3(span_x, 0.028, 0.07),
+				border_mat,
+				false
+			)
+	return w_root
+
+
+## Flush non-colliding amber-and-charcoal hazard floor striping framing dual-beam security laser gates.
+static func add_laser_hazard_floor_striping(
+	parent: Node3D,
+	node_name: String,
+	gate_center: Vector3,
+	span_along_z: bool,
+	span_len: float,
+	offset_from_beam: float = 0.54
+) -> Node3D:
+	var h_root: Node3D = Node3D.new()
+	h_root.name = node_name
+	h_root.position = Vector3(gate_center.x, 0.025, gate_center.z)
+	parent.add_child(h_root)
+
+	var dark_plate_mat: StandardMaterial3D = make_flat_mat(Color(0.10, 0.11, 0.14), 0.78, 0.16)
+	var amber_stripe_mat: StandardMaterial3D = make_flat_mat(
+		Color(0.98, 0.74, 0.16), 0.62, 0.12, Color(0.86, 0.56, 0.08), 0.36
+	)
+
+	var stripe_cnt: int = maxi(int(floor(span_len / 0.42)), 4)
+	for side_s: float in [-1.0, 1.0]:
+		var s_tag: String = "A" if side_s < 0.0 else "B"
+		if span_along_z:
+			add_static_box(h_root, "HazardPlate_%s" % s_tag, Vector3(side_s * offset_from_beam, 0.0, 0.0), Vector3(0.30, 0.010, span_len), dark_plate_mat, false)
+			for i: int in range(stripe_cnt):
+				var pz: float = -span_len * 0.5 + (float(i) + 0.5) * (span_len / float(stripe_cnt))
+				add_static_box(h_root, "AmberBar_%s_%d" % [s_tag, i], Vector3(side_s * offset_from_beam, 0.004, pz), Vector3(0.24, 0.012, 0.20), amber_stripe_mat, false)
+		else:
+			add_static_box(h_root, "HazardPlate_%s" % s_tag, Vector3(0.0, 0.0, side_s * offset_from_beam), Vector3(span_len, 0.010, 0.30), dark_plate_mat, false)
+			for i: int in range(stripe_cnt):
+				var px: float = -span_len * 0.5 + (float(i) + 0.5) * (span_len / float(stripe_cnt))
+				add_static_box(h_root, "AmberBar_%s_%d" % [s_tag, i], Vector3(px, 0.004, side_s * offset_from_beam), Vector3(0.20, 0.012, 0.24), amber_stripe_mat, false)
+	return h_root
+
+
+## Non-colliding 360-degree distant multi-tier city skyline & pine ridge silhouettes (`|x| = 68..92m, |z| = 88..112m`) with subtle scattered window grids.
+static func add_distant_night_horizon_ring(parent: Node3D) -> Node3D:
+	if parent.get_node_or_null("DistantNightSkyline") != null:
+		return parent.get_node_or_null("DistantNightSkyline") as Node3D
+	var sky_ring: Node3D = Node3D.new()
+	sky_ring.name = "DistantNightSkyline"
+	parent.add_child(sky_ring)
+
+	var tower_dark_mat: StandardMaterial3D = make_flat_mat(Color(0.035, 0.052, 0.098), 0.94, 0.06)
+	var tower_mid_mat: StandardMaterial3D = make_flat_mat(Color(0.052, 0.078, 0.142), 0.92, 0.08)
+	var ridge_mat: StandardMaterial3D = make_flat_mat(Color(0.032, 0.068, 0.060), 0.96, 0.0)
+	var win_amber_mat: StandardMaterial3D = make_flat_mat(
+		Color(0.95, 0.76, 0.44), 0.86, 0.02, Color(0.92, 0.68, 0.34), 0.46
+	)
+	var win_cyan_mat: StandardMaterial3D = make_flat_mat(
+		Color(0.44, 0.76, 0.96), 0.86, 0.02, Color(0.32, 0.66, 0.88), 0.42
+	)
+	var beacon_red_mat: StandardMaterial3D = make_flat_mat(
+		Color(0.94, 0.20, 0.22), 0.55, 0.05, Color(0.90, 0.16, 0.18), 1.15
+	)
+
+	# Distant West & East rolling ridge embankments + pine treeline silhouettes
+	add_static_box(sky_ring, "HorizonRidgeWest", Vector3(-54.0, 2.1, -4.0), Vector3(11.0, 5.0, 158.0), ridge_mat, false)
+	add_static_box(sky_ring, "HorizonRidgeEast", Vector3(54.0, 2.3, -4.0), Vector3(11.0, 5.4, 158.0), ridge_mat, false)
+	for tr_i: int in range(8):
+		var tz: float = -54.0 + float(tr_i) * 15.5
+		add_scenic_prop(sky_ring, "HorizonPineW_%d" % tr_i, Vector3(-45.5 - float(tr_i % 2) * 2.5, 0.0, tz), float(tr_i * 41), "res://assets/models/props/pine_tree.glb", Vector3(0.5, 2.6, 0.5), Color(0.10, 0.28, 0.16), false, false, 1.55)
+		add_scenic_prop(sky_ring, "HorizonPineE_%d" % tr_i, Vector3(45.5 + float((tr_i + 1) % 2) * 2.5, 0.0, tz + 5.0), float(tr_i * 29), "res://assets/models/props/pine_tree.glb", Vector3(0.5, 2.6, 0.5), Color(0.10, 0.28, 0.16), false, false, 1.55)
+
+	# Multi-tier stepped downtown skyscrapers pushed deep onto the fogged horizon (varied heights, setbacks & scattered small office windows — 0 barcode bars!)
+	var tower_specs: Array[Dictionary] = [
+		{"pos": Vector3(-34.0, 0.0, -92.0), "size": Vector3(8.5, 19.0, 8.0), "face_z": 1.0, "cyan": false},
+		{"pos": Vector3(-19.5, 0.0, -98.0), "size": Vector3(10.5, 31.0, 9.5), "face_z": 1.0, "cyan": true},
+		{"pos": Vector3(-4.5, 0.0, -106.0), "size": Vector3(12.5, 42.0, 10.5), "face_z": 1.0, "cyan": false},
+		{"pos": Vector3(12.0, 0.0, -96.0), "size": Vector3(9.5, 27.0, 9.0), "face_z": 1.0, "cyan": true},
+		{"pos": Vector3(28.5, 0.0, -89.0), "size": Vector3(8.0, 17.5, 7.8), "face_z": 1.0, "cyan": false},
+		{"pos": Vector3(-28.0, 0.0, 92.0), "size": Vector3(9.0, 21.0, 8.5), "face_z": -1.0, "cyan": true},
+		{"pos": Vector3(-10.5, 0.0, 102.0), "size": Vector3(11.5, 35.0, 9.5), "face_z": -1.0, "cyan": false},
+		{"pos": Vector3(8.5, 0.0, 96.0), "size": Vector3(10.0, 26.0, 9.0), "face_z": -1.0, "cyan": true},
+		{"pos": Vector3(25.0, 0.0, 88.0), "size": Vector3(8.2, 16.5, 8.0), "face_z": -1.0, "cyan": false},
+		{"pos": Vector3(-74.0, 0.0, -32.0), "size": Vector3(9.0, 25.0, 10.5), "face_x": 1.0, "cyan": false},
+		{"pos": Vector3(-82.0, 0.0, -4.0), "size": Vector3(11.0, 36.0, 11.5), "face_x": 1.0, "cyan": true},
+		{"pos": Vector3(-72.0, 0.0, 24.0), "size": Vector3(8.5, 19.5, 9.5), "face_x": 1.0, "cyan": false},
+		{"pos": Vector3(74.0, 0.0, -26.0), "size": Vector3(9.5, 28.0, 10.5), "face_x": -1.0, "cyan": true},
+		{"pos": Vector3(84.0, 0.0, 4.0), "size": Vector3(11.5, 38.0, 11.5), "face_x": -1.0, "cyan": false},
+		{"pos": Vector3(72.0, 0.0, 28.0), "size": Vector3(8.5, 18.5, 9.5), "face_x": -1.0, "cyan": true},
+	]
+	for t_i: int in range(tower_specs.size()):
+		var spec: Dictionary = tower_specs[t_i]
+		var tpos: Vector3 = spec["pos"] as Vector3
+		var tsz: Vector3 = spec["size"] as Vector3
+		var tmat: Material = tower_mid_mat if (t_i % 2 == 0) else tower_dark_mat
+		var alt_mat: Material = tower_dark_mat if (t_i % 2 == 0) else tower_mid_mat
+		# Lower architectural podium + main tower shaft + recessed upper penthouse tier
+		add_static_box(sky_ring, "SkylinePodium_%d" % t_i, tpos + Vector3(0.0, tsz.y * 0.18 - 0.5, 0.0), Vector3(tsz.x * 1.24, tsz.y * 0.36, tsz.z * 1.22), alt_mat, false)
+		add_static_box(sky_ring, "SkylineTower_%d" % t_i, tpos + Vector3(0.0, tsz.y * 0.5 - 0.5, 0.0), tsz, tmat, false)
+		var crown_h: float = tsz.y * 0.18
+		var crown_off_x: float = (0.12 if (t_i % 3 == 0) else (-0.10 if (t_i % 3 == 1) else 0.0)) * tsz.x
+		add_static_box(
+			sky_ring, "SkylineCrown_%d" % t_i,
+			tpos + Vector3(crown_off_x, tsz.y + crown_h * 0.5 - 0.55, 0.0),
+			Vector3(tsz.x * 0.64, crown_h, tsz.z * 0.64),
+			alt_mat, false
+		)
+
+		# Scattered small individual lit office window panes across a staggered grid (no horizontal barcode bars!)
+		var floor_rows: int = clampi(int(tsz.y / 4.6), 3, 7)
+		if spec.has("face_z"):
+			var fz: float = float(spec["face_z"])
+			var wz_face: float = tpos.z + fz * (tsz.z * 0.5 + 0.06)
+			for r_i: int in range(floor_rows):
+				var wy: float = tsz.y * (0.34 + float(r_i) * (0.56 / float(maxi(floor_rows, 1))))
+				for c_i: int in range(-2, 3):
+					if ((t_i * 7 + r_i * 5 + c_i * 3 + 11) % 3) != 0:
+						continue
+					var wx_pane: float = tpos.x + float(c_i) * (tsz.x * 0.17)
+					var p_mat: Material = win_cyan_mat if (((r_i + c_i + t_i) % 4 == 0) and bool(spec.get("cyan", false))) else win_amber_mat
+					add_static_box(sky_ring, "SkyPaneZ_%d_%d_%d" % [t_i, r_i, c_i + 2], Vector3(wx_pane, wy, wz_face), Vector3(0.92, 0.56, 0.07), p_mat, false)
+		elif spec.has("face_x"):
+			var fx: float = float(spec["face_x"])
+			var wx_face: float = tpos.x + fx * (tsz.x * 0.5 + 0.06)
+			for r_i: int in range(floor_rows):
+				var wy2: float = tsz.y * (0.34 + float(r_i) * (0.56 / float(maxi(floor_rows, 1))))
+				for c_i: int in range(-2, 3):
+					if ((t_i * 5 + r_i * 7 + c_i * 3 + 13) % 3) != 0:
+						continue
+					var wz_pane: float = tpos.z + float(c_i) * (tsz.z * 0.17)
+					var p_mat2: Material = win_cyan_mat if (((r_i + c_i + t_i) % 4 == 0) and bool(spec.get("cyan", false))) else win_amber_mat
+					add_static_box(sky_ring, "SkyPaneX_%d_%d_%d" % [t_i, r_i, c_i + 2], Vector3(wx_face, wy2, wz_pane), Vector3(0.07, 0.56, 0.92), p_mat2, false)
+
+		if tsz.y >= 30.0:
+			add_static_box(sky_ring, "TowerSpire_%d" % t_i, tpos + Vector3(crown_off_x, tsz.y + crown_h + 1.8, 0.0), Vector3(0.20, 4.4, 0.20), tower_mid_mat, false)
+			add_static_box(sky_ring, "TowerBeacon_%d" % t_i, tpos + Vector3(crown_off_x, tsz.y + crown_h + 4.1, 0.0), Vector3(0.30, 0.30, 0.30), beacon_red_mat, false)
+	return sky_ring

@@ -3,7 +3,7 @@
 [ext_resource type="Script" path="res://entities/vehicles/stealable_car_3d.gd" id="1_car"]
 
 [sub_resource type="BoxShape3D" id="BoxShape3D_car"]
-size = Vector3(1.95, 1.35, 4.2)
+size = Vector3(1.94, 1.4, 4.36)
 
 [sub_resource type="BoxMesh" id="BoxMesh_car"]
 size = Vector3(1.9, 1.15, 4.1)
@@ -14,7 +14,7 @@ collision_mask = 67
 script = ExtResource("1_car")
 
 [node name="CollisionShape3D" type="CollisionShape3D" parent="."]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.75, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.71, 0)
 shape = SubResource("BoxShape3D_car")
 
 [node name="DriverSeatMarker" type="Marker3D" parent="."]

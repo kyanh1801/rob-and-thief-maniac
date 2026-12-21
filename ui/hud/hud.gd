@@ -96,6 +96,7 @@ var _last_dir_hit_msec: int = -1000
 var _cached_evading: bool = false
 var _cached_evade_rem: float = 0.0
 var _cached_evade_tot: float = 0.0
+var _prompt_style_mode: int = -1
 
 
 func _ready() -> void:
@@ -132,19 +133,19 @@ func _ready() -> void:
 
 
 func _apply_styles() -> void:
-	var sleek_bg: Color = Color(0.05, 0.07, 0.11, 0.78)
-	var sleek_border: Color = Color(0.86, 0.91, 0.98, 0.78)
-	UIThemeBuilder.style_panel(wanted_card, Color(0.08, 0.05, 0.09, 0.88), UIThemeBuilder.ACCENT_RED, 2, 6, 6)
-	UIThemeBuilder.style_panel(suspicion_card, Color(0.06, 0.07, 0.11, 0.86), UIThemeBuilder.ACCENT_GOLD, 1, 6, 5)
-	UIThemeBuilder.style_panel(gas_warn_card, Color(0.04, 0.14, 0.19, 0.90), UIThemeBuilder.ACCENT_CYAN, 2, 6, 5)
-	UIThemeBuilder.style_panel(economy_card, sleek_bg, sleek_border, 1, 6, 7)
+	var sleek_bg: Color = Color(0.05, 0.08, 0.13, 0.82)
+	var sleek_border: Color = Color(0.88, 0.93, 1.0, 0.84)
+	UIThemeBuilder.style_panel(wanted_card, Color(0.08, 0.05, 0.09, 0.88), UIThemeBuilder.ACCENT_RED, 2, 7, 6)
+	UIThemeBuilder.style_panel(suspicion_card, Color(0.06, 0.07, 0.11, 0.86), UIThemeBuilder.ACCENT_GOLD, 1, 7, 5)
+	UIThemeBuilder.style_panel(gas_warn_card, Color(0.04, 0.14, 0.19, 0.90), UIThemeBuilder.ACCENT_CYAN, 2, 7, 5)
+	UIThemeBuilder.style_panel(economy_card, sleek_bg, sleek_border, 1, 7, 7)
 	if daily_perk_chip != null:
-		UIThemeBuilder.style_panel(daily_perk_chip, Color(0.12, 0.16, 0.10, 0.92), UIThemeBuilder.ACCENT_GOLD, 1, 4, 4)
-	UIThemeBuilder.style_panel(status_card, sleek_bg, sleek_border, 1, 6, 7)
-	UIThemeBuilder.style_panel(hotbar_card, sleek_bg, sleek_border, 1, 6, 6)
-	UIThemeBuilder.style_panel(mic_warn_card, Color(0.24, 0.05, 0.06, 0.92), UIThemeBuilder.ACCENT_RED, 2, 5, 5)
-	UIThemeBuilder.style_panel(prompt_card, Color(0.04, 0.06, 0.10, 0.84), sleek_border, 1, 6, 6)
-	UIThemeBuilder.style_panel(toast_card, Color(0.08, 0.09, 0.14, 0.90), UIThemeBuilder.ACCENT_GOLD, 1, 6, 7)
+		UIThemeBuilder.style_panel(daily_perk_chip, Color(0.12, 0.16, 0.10, 0.92), UIThemeBuilder.ACCENT_GOLD, 1, 5, 4)
+	UIThemeBuilder.style_panel(status_card, sleek_bg, sleek_border, 1, 7, 7)
+	UIThemeBuilder.style_panel(hotbar_card, sleek_bg, sleek_border, 1, 7, 6)
+	UIThemeBuilder.style_panel(mic_warn_card, Color(0.24, 0.05, 0.06, 0.92), UIThemeBuilder.ACCENT_RED, 2, 6, 5)
+	UIThemeBuilder.style_panel(prompt_card, Color(0.04, 0.07, 0.12, 0.86), sleek_border, 1, 7, 6)
+	UIThemeBuilder.style_panel(toast_card, Color(0.08, 0.09, 0.14, 0.90), UIThemeBuilder.ACCENT_GOLD, 1, 7, 7)
 
 	UIThemeBuilder.style_panel(util_lockpick_panel, UIThemeBuilder.BG_CARD, UIThemeBuilder.ACCENT_GOLD, 1, 5, 4)
 	UIThemeBuilder.style_panel(util_ziptie_panel, UIThemeBuilder.BG_CARD, UIThemeBuilder.ACCENT_CYAN, 1, 5, 4)
@@ -1155,16 +1156,21 @@ func _resolve_item_short_name(entry: Variant) -> String:
 
 func _update_contextual_prompts(local_player: Node) -> void:
 	var prompt_str: String = _external_prompt_override
+	var has_direct_interact_target: bool = not prompt_str.is_empty()
 	if prompt_str.is_empty() and _is_player_hidden_in_spot(local_player):
 		prompt_str = "[E] / [WASD] Chui ra khỏi chỗ nấp"
 
 	if prompt_str.is_empty() and local_player != null:
+		var ray_prompt: String = ""
 		if local_player.has_method("get_interaction_prompt"):
-			prompt_str = str(local_player.call("get_interaction_prompt"))
+			ray_prompt = str(local_player.call("get_interaction_prompt"))
 		elif "current_prompt_text" in local_player:
-			prompt_str = str(local_player.get("current_prompt_text"))
+			ray_prompt = str(local_player.get("current_prompt_text"))
 		elif "interaction_prompt" in local_player:
-			prompt_str = str(local_player.get("interaction_prompt"))
+			ray_prompt = str(local_player.get("interaction_prompt"))
+		if not ray_prompt.is_empty():
+			prompt_str = ray_prompt
+			has_direct_interact_target = true
 
 	if prompt_str.is_empty() and _is_player_carrying_light_loot(local_player):
 		var pps_p: Node = AutoloadBridge.get_autoload(get_tree(), "PlayerProfileStore")
@@ -1174,9 +1180,29 @@ func _update_contextual_prompts(local_player: Node) -> void:
 		else:
 			prompt_str = "[G] Ném / Thả  |  [B] Cất vào túi"
 
+	var is_tech_target: bool = has_direct_interact_target and (
+		prompt_str.contains("Máy Tính")
+		or prompt_str.contains("Chỉ Huy")
+		or prompt_str.contains("Cửa Hàng")
+		or prompt_str.contains("Bảng")
+		or prompt_str.contains("Trạm")
+		or prompt_str.contains("Mật Mã")
+		or prompt_str.contains("Cầu Dao")
+		or prompt_str.contains("Camera")
+		or prompt_str.contains("Lái")
+	)
+	if combat_fx_drawer != null and combat_fx_drawer.has_method("set_interactable_focus"):
+		combat_fx_drawer.call("set_interactable_focus", has_direct_interact_target and root_control.visible, is_tech_target)
+
 	if not prompt_str.is_empty():
+		var desired_mode: int = 2 if is_tech_target else (1 if has_direct_interact_target else 0)
+		if desired_mode != _prompt_style_mode:
+			_prompt_style_mode = desired_mode
+			var p_border: Color = UIThemeBuilder.ACCENT_CYAN if desired_mode == 2 else (UIThemeBuilder.ACCENT_GOLD if desired_mode == 1 else Color(0.88, 0.93, 1.0, 0.84))
+			UIThemeBuilder.style_panel(prompt_card, Color(0.04, 0.07, 0.12, 0.88), p_border, 1, 7, 6)
 		prompt_card.visible = true
 		prompt_label.text = prompt_str
+		prompt_label.add_theme_color_override("font_color", UIThemeBuilder.ACCENT_CYAN if is_tech_target else UIThemeBuilder.ACCENT_GOLD)
 		sub_hints_label.visible = not (prompt_str.contains("[B] Cất") or prompt_str.contains("Chui ra khỏi chỗ nấp"))
 	else:
 		prompt_card.visible = false

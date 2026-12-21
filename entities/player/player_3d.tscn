@@ -42,6 +42,9 @@ properties/9/replication_mode = 2
 [node name="Player3D" type="CharacterBody3D"]
 collision_layer = 4
 collision_mask = 67
+floor_constant_speed = true
+floor_max_angle = 0.837758
+floor_snap_length = 0.3
 script = ExtResource("1_player")
 
 [node name="BodyCollision" type="CollisionShape3D" parent="."]
@@ -55,7 +58,8 @@ transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.52, 0)
 
 [node name="FPCamera" type="Camera3D" parent="HeadPivot"]
 current = true
-fov = 78.0
+fov = 75.0
+near = 0.035
 
 [node name="FPHandsRoot" type="Node3D" parent="HeadPivot/FPCamera"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.2, -0.42)
@@ -79,6 +83,7 @@ collide_with_areas = true
 
 [node name="SpringArm3P" type="SpringArm3D" parent="."]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.55, 0)
+collision_mask = 67
 spring_length = 3.8
 
 [node name="TPCamera" type="Camera3D" parent="SpringArm3P"]

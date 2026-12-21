@@ -1,4 +1,4 @@
-[gd_scene load_steps=15 format=3]
+[gd_scene load_steps=16 format=3]
 
 [ext_resource type="Script" path="res://maps/shared/heist_map_controller.gd" id="1_ctrl"]
 [ext_resource type="PackedScene" path="res://entities/vehicles/team_van_3d.tscn" id="2_van"]
@@ -14,6 +14,7 @@
 [ext_resource type="PackedScene" path="res://entities/npc/hiding_spot_3d.tscn" id="12_hide"]
 [ext_resource type="PackedScene" path="res://entities/police_station/police_station.tscn" id="13_station"]
 [ext_resource type="PackedScene" path="res://ui/hud/hud.tscn" id="14_hud"]
+[ext_resource type="PackedScene" path="res://ui/terminals/hideout_terminals_ui.tscn" id="15_term_ui"]
 
 [node name="Suburb01Map" type="Node3D"]
 script = ExtResource("1_ctrl")
@@ -162,7 +163,7 @@ transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 16.5, 0, 6)
 npc_display_name_vi = "Bảo Vệ Nhà Giàu #1"
 
 [node name="RichGuardCourtyard" parent="RichHouse_01" instance=ExtResource("10_guard")]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 11.2, 0, -1.5)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 11.2, 0, 1.9)
 npc_display_name_vi = "Bảo Vệ Gara #1"
 
 [node name="GarageStealableCar" parent="RichHouse_01" instance=ExtResource("4_car")]
@@ -236,3 +237,5 @@ transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -16.8, 1.05, -10.6)
 item_id = "flat_tv"
 
 [node name="HUD" parent="." instance=ExtResource("14_hud")]
+
+[node name="HideoutTerminalsUI" parent="." instance=ExtResource("15_term_ui")]

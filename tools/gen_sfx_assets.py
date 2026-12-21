@@ -1446,6 +1446,88 @@ def sfx_cardboard_thud() -> List[float]:
     return out
 
 
+# =============================================================================
+# 5. Season 3 Wave Q1 Surface-Aware Footstep & Command Van Foley (4 Patches)
+# =============================================================================
+
+def sfx_step_metal() -> List[float]:
+    """Tactile boot step on diamond-plate steel Command Van ramp & cargo deck."""
+    rng = random.Random(501)
+    dur = 0.16
+    n = int(dur * SAMPLE_RATE)
+    raw = [rng.uniform(-1.0, 1.0) for _ in range(n)]
+    plate_mid = biquad_bandpass(raw, 640.0, q=2.6)
+    tread_hi = biquad_bandpass(raw, 1920.0, q=2.4)
+    out = [0.0] * n
+    phase = 0.0
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        freq = 210.0 * math.exp(-t * 28.0) + 118.0
+        phase += TWO_PI * freq / SAMPLE_RATE
+        heel = math.sin(phase) * env_exp(t, 0.0008, 0.032)
+        ring = (0.55 * math.sin(TWO_PI * 585.0 * t) + 0.35 * math.sin(TWO_PI * 930.0 * t)) * env_exp(t, 0.001, 0.026)
+        scrape = (0.65 * plate_mid[i] + 0.42 * tread_hi[i]) * env_exp(t - 0.012, 0.002, 0.030)
+        out[i] = soft_clip(0.95 * heel + 0.52 * ring + 0.75 * scrape, 1.65)
+    return out
+
+
+def sfx_step_wood() -> List[float]:
+    """Warm hollow hardwood plank step inside suburban houses & mansions."""
+    rng = random.Random(502)
+    dur = 0.15
+    n = int(dur * SAMPLE_RATE)
+    raw = [rng.uniform(-1.0, 1.0) for _ in range(n)]
+    plank = biquad_bandpass(raw, 360.0, q=2.2)
+    scuff = biquad_bandpass(raw, 1180.0, q=1.8)
+    out = [0.0] * n
+    phase = 0.0
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        freq = 165.0 * math.exp(-t * 26.0) + 82.0
+        phase += TWO_PI * freq / SAMPLE_RATE
+        thock = (0.82 * math.sin(phase) + 0.60 * plank[i]) * env_exp(t, 0.001, 0.034)
+        toe = scuff[i] * env_exp(t - 0.022, 0.002, 0.024) * 0.45
+        out[i] = soft_clip(1.10 * thock + toe, 1.60)
+    return out
+
+
+def sfx_step_grass() -> List[float]:
+    """Soft dewy lawn & yard foliage boot rustle."""
+    rng = random.Random(503)
+    dur = 0.17
+    n = int(dur * SAMPLE_RATE)
+    raw = [rng.uniform(-1.0, 1.0) for _ in range(n)]
+    turf_lo = biquad_bandpass(raw, 240.0, q=1.4)
+    blades_hi = biquad_bandpass(raw, 3150.0, q=1.5)
+    out = [0.0] * n
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        pad = turf_lo[i] * env_exp(t, 0.003, 0.036)
+        brush = blades_hi[i] * env_ad(t, 0.012, 0.125, 1.45)
+        out[i] = soft_clip(0.85 * pad + 0.95 * brush, 1.55)
+    return out
+
+
+def sfx_step_concrete() -> List[float]:
+    """Crisp rubber-sole tap & grit scuff on warehouse concrete & wet asphalt."""
+    rng = random.Random(504)
+    dur = 0.14
+    n = int(dur * SAMPLE_RATE)
+    raw = [rng.uniform(-1.0, 1.0) for _ in range(n)]
+    grit = biquad_bandpass(raw, 2450.0, q=1.9)
+    tap = biquad_bandpass(raw, 720.0, q=1.8)
+    out = [0.0] * n
+    phase = 0.0
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        freq = 195.0 * math.exp(-t * 32.0) + 68.0
+        phase += TWO_PI * freq / SAMPLE_RATE
+        heel = (0.75 * math.sin(phase) + 0.55 * tap[i]) * env_exp(t, 0.0007, 0.024)
+        sole_grit = grit[i] * env_exp(t - 0.018, 0.002, 0.026) * 0.58
+        out[i] = soft_clip(1.05 * heel + sole_grit, 1.60)
+    return out
+
+
 SFX_MANIFEST: List[Tuple[str, Callable[[], List[float]]]] = [
     ("step_walk.wav", sfx_step_walk),
     ("step_sprint.wav", sfx_step_sprint),
@@ -1511,6 +1593,10 @@ SFX_MANIFEST: List[Tuple[str, Callable[[], List[float]]]] = [
     ("glass_shard_tinkle.wav", sfx_glass_shard_tinkle),
     ("wood_splinter_crack.wav", sfx_wood_splinter_crack),
     ("cardboard_thud.wav", sfx_cardboard_thud),
+    ("step_metal.wav", sfx_step_metal),
+    ("step_wood.wav", sfx_step_wood),
+    ("step_grass.wav", sfx_step_grass),
+    ("step_concrete.wav", sfx_step_concrete),
 ]
 
 

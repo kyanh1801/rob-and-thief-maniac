@@ -192,6 +192,26 @@ func play_3d(
 		_rpc_play_3d_remote.rpc(sfx_id, pos, vol_db, pitch_jitter)
 
 
+func play_surface_footstep(
+	surface_kind: String,
+	pos: Vector3,
+	is_sprinting: bool = false,
+	is_crouching: bool = false,
+	sync_rpc: bool = false
+) -> void:
+	var clean_surf: String = surface_kind.strip_edges().to_lower()
+	var sfx_id: String = "step_concrete"
+	if clean_surf in ["metal", "steel", "van", "team_van", "ramp"]:
+		sfx_id = "step_metal"
+	elif clean_surf in ["wood", "plank", "planks", "floor_wood", "interior_wood"]:
+		sfx_id = "step_wood"
+	elif clean_surf in ["grass", "lawn", "turf", "foliage", "bush"]:
+		sfx_id = "step_grass"
+	var vol_db: float = -8.5 if is_crouching else (-1.0 if is_sprinting else -4.2)
+	var jitter: float = 0.06 if is_crouching else (0.11 if is_sprinting else 0.08)
+	play_3d(sfx_id, pos, vol_db, jitter, sync_rpc)
+
+
 @rpc("any_peer", "call_remote", "unreliable")
 func _rpc_play_3d_remote(
 	sfx_id: String,
@@ -594,6 +614,48 @@ func _synthesize_fallback_stream(sfx_id: String) -> AudioStreamWAV:
 		end_freq = 240.0
 		noise_mix = 0.50
 		gain = 0.50
+	elif sfx_id == "van_terminal_boot":
+		duration = 0.18
+		base_freq = 540.0
+		end_freq = 1080.0
+		noise_mix = 0.08
+		gain = 0.38
+	elif sfx_id == "supply_drop_chime":
+		duration = 0.22
+		base_freq = 760.0
+		end_freq = 1140.0
+		noise_mix = 0.14
+		gain = 0.44
+	elif sfx_id == "vehicle_bumper_thud":
+		duration = 0.24
+		base_freq = 135.0
+		end_freq = 44.0
+		noise_mix = 0.58
+		gain = 0.56
+	elif sfx_id == "footstep_metal_deck" or sfx_id == "step_metal":
+		duration = 0.11
+		base_freq = 480.0
+		end_freq = 195.0
+		noise_mix = 0.36
+		gain = 0.34
+	elif sfx_id == "footstep_wood_plank" or sfx_id == "step_wood":
+		duration = 0.12
+		base_freq = 230.0
+		end_freq = 105.0
+		noise_mix = 0.42
+		gain = 0.34
+	elif sfx_id == "footstep_grass_soft" or sfx_id == "step_grass":
+		duration = 0.13
+		base_freq = 310.0
+		end_freq = 140.0
+		noise_mix = 0.82
+		gain = 0.26
+	elif sfx_id == "footstep_asphalt" or sfx_id == "step_concrete":
+		duration = 0.10
+		base_freq = 290.0
+		end_freq = 130.0
+		noise_mix = 0.56
+		gain = 0.32
 	elif sfx_id.contains("glass") or sfx_id.contains("door") or sfx_id == "heavy_thud":
 		duration = 0.22
 		base_freq = 220.0

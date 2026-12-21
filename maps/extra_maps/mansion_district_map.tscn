@@ -1,4 +1,4 @@
-[gd_scene load_steps=14 format=3]
+[gd_scene load_steps=15 format=3]
 
 [ext_resource type="Script" path="res://maps/shared/heist_map_controller.gd" id="1_ctrl"]
 [ext_resource type="PackedScene" path="res://entities/vehicles/team_van_3d.tscn" id="2_van"]
@@ -13,6 +13,7 @@
 [ext_resource type="PackedScene" path="res://entities/npc/hiding_spot_3d.tscn" id="11_hide"]
 [ext_resource type="PackedScene" path="res://entities/police_station/police_station.tscn" id="12_station"]
 [ext_resource type="PackedScene" path="res://ui/hud/hud.tscn" id="13_hud"]
+[ext_resource type="PackedScene" path="res://ui/terminals/hideout_terminals_ui.tscn" id="14_term_ui"]
 
 [node name="MansionDistrictMap" type="Node3D"]
 script = ExtResource("1_ctrl")
@@ -52,7 +53,7 @@ transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 16.5, 0, 22)
 npc_display_name_vi = "Vệ Sĩ Biệt Thự Đông Nam"
 
 [node name="GuardA2" parent="Mansion_East_A" instance=ExtResource("9_guard")]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 11.2, 0, 14)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 11.2, 0, 17.4)
 npc_display_name_vi = "Vệ Sĩ Gara Đông Nam"
 
 [node name="LuxuryCarA" parent="Mansion_East_A" instance=ExtResource("4_car")]
@@ -181,3 +182,5 @@ transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 23.2, 0.90, -7.8)
 item_id = "secret_dossier_3"
 
 [node name="HUD" parent="." instance=ExtResource("13_hud")]
+
+[node name="HideoutTerminalsUI" parent="." instance=ExtResource("14_term_ui")]

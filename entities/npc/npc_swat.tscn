@@ -33,7 +33,7 @@ size = Vector2(1, 0.1)
 
 [node name="NPCSwat" type="CharacterBody3D"]
 collision_layer = 0
-collision_mask = 3
+collision_mask = 67
 script = ExtResource("1_brain")
 role = 3
 npc_display_name_vi = "Đặc Nhiệm SWAT"
