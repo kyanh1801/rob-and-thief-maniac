@@ -1381,7 +1381,7 @@ func get_skill_max_level(skill_id: String) -> int:
 	return int(meta.get("max_level", 0))
 
 
-func get_skill_upgrade_cost(skill_id: String, current_lv: int) -> int:
+func get_skill_upgrade_cost(skill_id: String, current_lv: int = 0) -> int:
 	var meta: Dictionary = get_skill_meta(skill_id)
 	if meta.is_empty():
 		return -1
@@ -1641,7 +1641,7 @@ func get_van_upgrade_meta(upgrade_id: String) -> Dictionary:
 	return {}
 
 
-func get_van_upgrade_cost(upgrade_id: String, current_lv: int) -> int:
+func get_van_upgrade_cost(upgrade_id: String, current_lv: int = 0) -> int:
 	var meta: Dictionary = get_van_upgrade_meta(upgrade_id)
 	if meta.is_empty():
 		return -1

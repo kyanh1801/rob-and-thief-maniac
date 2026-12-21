@@ -339,9 +339,12 @@ func close_terminal() -> void:
 	is_open = false
 	root_control.visible = false
 	AutoloadBridge.play_ui_click(get_tree())
-	AutoloadBridge.set_world_labels_visible(get_tree(), true)
-	if DisplayServer.get_name() != "headless":
-		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+	if not AutoloadBridge.is_any_blocking_modal_open(get_tree(), self):
+		AutoloadBridge.set_world_labels_visible(get_tree(), true)
+		if DisplayServer.get_name() != "headless":
+			Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+	elif DisplayServer.get_name() != "headless":
+		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	terminal_closed.emit()
 
 
@@ -1449,7 +1452,7 @@ func _populate_van_upgrades_tab(_peer_id: int, wallet: int) -> void:
 
 		var next_cost: int = -1
 		if gs != null and gs.has_method("get_van_upgrade_cost"):
-			next_cost = int(gs.call("get_van_upgrade_cost", uid))
+			next_cost = int(gs.call("get_van_upgrade_cost", uid, cur_lv))
 		elif cur_lv < max_lv and u_def.get("costs") is Array:
 			var c_arr: Array = u_def.get("costs") as Array
 			if cur_lv < c_arr.size():

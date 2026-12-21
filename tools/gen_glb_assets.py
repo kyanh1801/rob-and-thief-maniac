@@ -6173,12 +6173,17 @@ def verify_glb_file(glb_path: Path, expected_nodes: Sequence[str]) -> Tuple[int,
         return out, acc
 
     total_tris = 0
+    total_prims = 0
     scene_min = [float("inf"), float("inf"), float("inf")]
     scene_max = [float("-inf"), float("-inf"), float("-inf")]
     for mesh in meshes:
         prims = mesh.get("primitives", [])
         if not prims:
             raise ValueError(f"{glb_path.name}: empty mesh '{mesh.get('name')}'")
+        prim_mats = [p.get("material") for p in prims]
+        if len(set(prim_mats)) != len(prim_mats):
+            raise ValueError(f"{glb_path.name}: unmerged duplicate material primitives in mesh '{mesh.get('name')}'")
+        total_prims += len(prims)
         for prim in prims:
             attrs = prim.get("attributes", {})
             if "POSITION" not in attrs or "NORMAL" not in attrs:

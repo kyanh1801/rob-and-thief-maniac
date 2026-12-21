@@ -22,6 +22,11 @@ func _ready() -> void:
 
 
 func get_interaction_prompt(_player: Node = null) -> String:
+	var sm: Node = AutoloadBridge.get_autoload(get_tree(), "SettingsManager") if is_inside_tree() else null
+	if sm != null and sm.has_method("get_action_key_label"):
+		var k_lbl: String = str(sm.call("get_action_key_label", "interact")).strip_edges()
+		if not k_lbl.is_empty() and k_lbl != "?" and prompt_text_vi.begins_with("[E] "):
+			return "[%s] %s" % [k_lbl, prompt_text_vi.trim_prefix("[E] ")]
 	return prompt_text_vi
 
 
@@ -82,7 +87,9 @@ func _build_station_visuals() -> void:
 		accent_omni.light_color = screen_color.lerp(Color(1.0, 0.92, 0.78), 0.45)
 		accent_omni.light_energy = 0.75
 		accent_omni.omni_range = 3.8
+		MapArchBuilder.configure_light_distance_fade(accent_omni, 22.0, 8.0)
 		vroot.add_child(accent_omni)
+		MapArchBuilder.apply_visibility_range_recursive(vroot, 36.0)
 
 
 func _build_diegetic_fallback(vroot: Node3D) -> void:

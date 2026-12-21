@@ -55,12 +55,12 @@ func _resolve_custom_owner() -> Node3D:
 		return custom_hit_owner
 	if not npc_brain_path.is_empty() and is_inside_tree():
 		var target: Node = get_node_or_null(npc_brain_path)
-		if target is Node3D and not (target is NPCBrain3D) and target.has_method("receive_hitbox_weapon_hit"):
+		if target is Node3D and not (target is NPCBrain3D) and (target.has_method("receive_hitbox_weapon_hit") or target.has_method("apply_vehicle_impact")):
 			custom_hit_owner = target as Node3D
 			return custom_hit_owner
 	var cursor: Node = get_parent()
 	while cursor != null:
-		if cursor is Node3D and not (cursor is NPCBrain3D) and cursor.has_method("receive_hitbox_weapon_hit"):
+		if cursor is Node3D and not (cursor is NPCBrain3D) and (cursor.has_method("receive_hitbox_weapon_hit") or cursor.has_method("apply_vehicle_impact")):
 			custom_hit_owner = cursor as Node3D
 			return custom_hit_owner
 		cursor = cursor.get_parent()
@@ -284,7 +284,16 @@ func apply_vehicle_impact(
 		return brain.apply_vehicle_impact(impulse, damage, by_peer_id, vehicle_node)
 	var alt_owner: Node3D = _resolve_custom_owner()
 	if alt_owner != null and alt_owner.has_method("apply_vehicle_impact"):
-		var res: Variant = alt_owner.call("apply_vehicle_impact", impulse, damage, by_peer_id, vehicle_node)
+		var arity: Vector2i = NPCBrain3D.get_cached_method_arity(alt_owner, "apply_vehicle_impact")
+		var res: Variant = null
+		if arity.y >= 4:
+			res = alt_owner.call("apply_vehicle_impact", impulse, damage, by_peer_id, vehicle_node)
+		elif arity.y == 3:
+			res = alt_owner.call("apply_vehicle_impact", impulse, damage, by_peer_id)
+		elif arity.y == 2:
+			res = alt_owner.call("apply_vehicle_impact", impulse, damage)
+		else:
+			res = alt_owner.call("apply_vehicle_impact", impulse)
 		return res as Dictionary if res is Dictionary else {"handled": true}
 	return {"handled": false, "reason": "no_npc_brain"}
 

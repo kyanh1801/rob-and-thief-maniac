@@ -64,6 +64,13 @@ func _ready() -> void:
 			if not nm.is_connected("player_info_updated", icb):
 				nm.connect("player_info_updated", icb)
 
+	var sm: Node = AutoloadBridge.get_autoload(get_tree(), "SettingsManager")
+	if sm != null and sm.has_signal("settings_changed"):
+		var scb: Callable = Callable(self, "_on_settings_changed")
+		if not sm.is_connected("settings_changed", scb):
+			sm.connect("settings_changed", scb)
+	MapArchBuilder.apply_live_scene_graphics(self)
+
 
 func _process(_delta: float) -> void:
 	var gs: Node = AutoloadBridge.get_autoload(get_tree(), "GameSession")
@@ -129,7 +136,23 @@ func update_sky_for_night_progress(progress_0_to_1: float) -> void:
 
 
 func _exit_tree() -> void:
+	var sm: Node = AutoloadBridge.get_autoload(get_tree(), "SettingsManager") if get_tree() != null else null
+	if sm != null and sm.has_signal("settings_changed"):
+		var scb: Callable = Callable(self, "_on_settings_changed")
+		if sm.is_connected("settings_changed", scb):
+			sm.disconnect("settings_changed", scb)
 	MapArchBuilder.release_world_environments_recursive(self)
+
+
+func _on_settings_changed(section: String, key: String, _val: Variant) -> void:
+	var tree: SceneTree = get_tree()
+	var sm: Node = AutoloadBridge.get_autoload(tree, "SettingsManager") if tree != null else null
+	if not MapArchBuilder.is_scene_visual_setting(section, key, sm):
+		return
+	if tree != null and tree.current_scene == self:
+		MapArchBuilder.sync_motes_fast_after_manager_pass(self)
+	else:
+		MapArchBuilder.apply_live_scene_graphics(self)
 
 
 func _on_peers_changed(_peers: Array) -> void:
@@ -445,6 +468,7 @@ func _build_police_facade_accents(arch: Node3D, station_center_z: float) -> void
 	sign_wash.light_energy = 0.85
 	sign_wash.light_specular = 0.18
 	sign_wash.omni_range = 6.8
+	MapArchBuilder.configure_light_distance_fade(sign_wash, 32.0, 10.0)
 	p_root.add_child(sign_wash)
 
 	var red_mat: StandardMaterial3D = MapArchBuilder.make_flat_mat(Color(1.0, 0.16, 0.18), 0.2, 0.1, Color(1.0, 0.12, 0.14), 2.8)
@@ -457,6 +481,7 @@ func _build_police_facade_accents(arch: Node3D, station_center_z: float) -> void
 	r_light.light_color = Color(1.0, 0.18, 0.20)
 	r_light.light_energy = 1.15
 	r_light.omni_range = 7.5
+	MapArchBuilder.configure_light_distance_fade(r_light, 32.0, 10.0)
 	p_root.add_child(r_light)
 
 	MapArchBuilder.add_static_box(p_root, "BeaconBaseBlue", Vector3(3.35, 3.52, 0.18), Vector3(0.32, 0.22, 0.16), mount_mat, false)
@@ -466,6 +491,7 @@ func _build_police_facade_accents(arch: Node3D, station_center_z: float) -> void
 	b_light.light_color = Color(0.20, 0.52, 1.0)
 	b_light.light_energy = 1.15
 	b_light.omni_range = 7.5
+	MapArchBuilder.configure_light_distance_fade(b_light, 32.0, 10.0)
 	p_root.add_child(b_light)
 
 	var bol_blue_mat: StandardMaterial3D = MapArchBuilder.make_flat_mat(Color(0.20, 0.54, 0.96), 0.42, 0.28)
@@ -583,6 +609,7 @@ func _build_suburban_house_shell(
 	south_win_glow.light_energy = 0.44
 	south_win_glow.light_specular = 0.10
 	south_win_glow.omni_range = 4.0
+	MapArchBuilder.configure_light_distance_fade(south_win_glow, 24.0, 8.0)
 	h_root.add_child(south_win_glow)
 
 	# Front Stone Stepping Walkway & Painted Picket Front-Yard Fence (`|x| = 8.15`, 1.05m clear of GuardDog at `|x| = 9.2`, 3.1m wide open gate!)
@@ -609,6 +636,7 @@ func _build_suburban_house_shell(
 	bedside_glow.light_energy = 0.42
 	bedside_glow.light_specular = 0.10
 	bedside_glow.omni_range = 3.6
+	MapArchBuilder.configure_light_distance_fade(bedside_glow, 22.0, 8.0)
 	h_root.add_child(bedside_glow)
 
 	MapArchBuilder.add_furniture_prop(
@@ -649,6 +677,7 @@ func _build_suburban_house_shell(
 	warm_lamp.light_color = Color(1.0, 0.84, 0.56)
 	warm_lamp.light_energy = 0.92
 	warm_lamp.omni_range = 9.5
+	MapArchBuilder.configure_light_distance_fade(warm_lamp, 26.0, 9.0)
 	h_root.add_child(warm_lamp)
 
 	# Wave 5 Deep Simulation Props: Searchable Drawer Desk, Kitchen Cabinet, Room Light Switch, & Backyard AC Unit!
@@ -837,6 +866,7 @@ func _build_rich_villa_shell(
 	gar_light.light_energy = 1.12
 	gar_light.light_specular = 0.32
 	gar_light.omni_range = 8.8
+	MapArchBuilder.configure_light_distance_fade(gar_light, 28.0, 10.0)
 	v_root.add_child(gar_light)
 
 	MapArchBuilder.tag_footstep_surface(
@@ -889,6 +919,7 @@ func _build_rich_villa_shell(
 	v_south_glow.light_energy = 0.46
 	v_south_glow.light_specular = 0.10
 	v_south_glow.omni_range = 4.2
+	MapArchBuilder.configure_light_distance_fade(v_south_glow, 25.0, 8.0)
 	v_root.add_child(v_south_glow)
 
 	MapArchBuilder.add_furniture_prop(
@@ -913,6 +944,7 @@ func _build_rich_villa_shell(
 	v_bed_glow.light_energy = 0.44
 	v_bed_glow.light_specular = 0.10
 	v_bed_glow.omni_range = 3.8
+	MapArchBuilder.configure_light_distance_fade(v_bed_glow, 22.0, 8.0)
 	v_root.add_child(v_bed_glow)
 
 	MapArchBuilder.add_static_box(v_root, "VillaDiningRug", Vector3(front_sign * 1.35, 0.043, -2.35), Vector3(2.15, 0.012, 1.65), rug_mat, false)
@@ -948,6 +980,7 @@ func _build_rich_villa_shell(
 	chandelier.light_energy = 1.24
 	chandelier.light_specular = 0.22
 	chandelier.omni_range = 12.2
+	MapArchBuilder.configure_light_distance_fade(chandelier, 28.0, 10.0)
 	v_root.add_child(chandelier)
 
 	MapArchBuilder.add_scenic_prop(
@@ -961,6 +994,7 @@ func _build_rich_villa_shell(
 	vault_chand_light.light_energy = 0.88
 	vault_chand_light.light_specular = 0.18
 	vault_chand_light.omni_range = 8.8
+	MapArchBuilder.configure_light_distance_fade(vault_chand_light, 26.0, 9.0)
 	v_root.add_child(vault_chand_light)
 
 	# Wave 5 + Wave C3 Deep Simulation Props: MountedSafe3D, Searchable Drawer & Cabinet, LightSwitch, BreakerBox, AlarmKeypad + Desk PIN Note, ACUnit, & Melee-Reachable Ceiling SmokeDetector3D (`y = 3.15m`)!
@@ -1418,6 +1452,7 @@ func _build_secret_vault_geometry(arch: Node3D) -> void:
 		fac_spot.light_energy = 1.65
 		fac_spot.spot_range = 12.0
 		fac_spot.spot_angle = 56.0
+		MapArchBuilder.configure_light_distance_fade(fac_spot, 32.0, 10.0)
 		vault.add_child(fac_spot)
 
 	MapArchBuilder.add_furniture_prop(
@@ -1567,6 +1602,7 @@ func _build_secret_vault_geometry(arch: Node3D) -> void:
 		vf_omni.light_specular = 0.24
 		vf_omni.omni_range = 19.5
 		vf_omni.omni_attenuation = 1.25
+		MapArchBuilder.configure_light_distance_fade(vf_omni, 30.0, 10.0)
 		vault.add_child(vf_omni)
 
 	MapArchBuilder.populate_lawn_grass_multimesh(

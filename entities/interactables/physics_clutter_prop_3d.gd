@@ -35,6 +35,8 @@ var impact_sfx: String = "clutter_rattle"
 var is_shattered: bool = false
 var last_disturber_peer_id: int = 1
 
+const BASE_CLUTTER_VISIBILITY_RANGE_M: float = 34.0
+
 var _is_configured_once: bool = false
 var _spawn_grace_timer: float = 0.40
 var _impact_cooldown: float = 0.0
@@ -42,6 +44,7 @@ var _bump_cooldown: float = 0.0
 var _armed_clutter_impact: bool = false
 var _prev_linear_velocity: Vector3 = Vector3.ZERO
 var _peak_airborne_speed: float = 0.0
+var _overlapping_players: Array[Node3D] = []
 
 @onready var collision_shape: CollisionShape3D = get_node_or_null("CollisionShape3D") as CollisionShape3D
 @onready var visual_root: Node3D = get_node_or_null("VisualRoot") as Node3D
@@ -77,11 +80,23 @@ func _ready() -> void:
 	max_contacts_reported = 4
 	if not body_entered.is_connected(_on_body_entered):
 		body_entered.connect(_on_body_entered)
+	_connect_settings_manager()
 	_ensure_child_nodes()
 	_apply_prop_profile_and_visuals()
 
 
 func _physics_process(delta: float) -> void:
+	if (
+		(sleeping or freeze)
+		and _overlapping_players.is_empty()
+		and _spawn_grace_timer <= 0.0
+		and _impact_cooldown <= 0.0
+		and _bump_cooldown <= 0.0
+	):
+		_prev_linear_velocity = Vector3.ZERO
+		_peak_airborne_speed = 0.0
+		return
+
 	if _spawn_grace_timer > 0.0:
 		_spawn_grace_timer = maxf(0.0, _spawn_grace_timer - delta)
 	if _impact_cooldown > 0.0:
@@ -96,8 +111,12 @@ func _physics_process(delta: float) -> void:
 		_prev_linear_velocity = Vector3.ZERO
 		_peak_airborne_speed = 0.0
 
-	if _bump_cooldown <= 0.0 and bump_sensor_area != null and bump_sensor_area.monitoring:
-		for body: Node3D in bump_sensor_area.get_overlapping_bodies():
+	if _bump_cooldown <= 0.0 and not _overlapping_players.is_empty():
+		for idx: int in range(_overlapping_players.size() - 1, -1, -1):
+			var body: Node3D = _overlapping_players[idx]
+			if body == null or not is_instance_valid(body) or not body.is_inside_tree():
+				_overlapping_players.remove_at(idx)
+				continue
 			if _try_handle_player_overlap_bump(body):
 				break
 
@@ -284,7 +303,16 @@ func try_player_bump(player: Node3D) -> bool:
 
 
 func _on_bump_body_entered(body: Node3D) -> void:
+	if body != null and is_instance_valid(body) and (body.is_in_group("player") or body is CharacterBody3D):
+		if not _overlapping_players.has(body):
+			_overlapping_players.append(body)
 	_try_handle_player_overlap_bump(body)
+
+
+func _on_bump_body_exited(body: Node3D) -> void:
+	var idx: int = _overlapping_players.find(body)
+	if idx >= 0:
+		_overlapping_players.remove_at(idx)
 
 
 func _try_handle_player_overlap_bump(body: Node3D) -> bool:
@@ -527,6 +555,8 @@ func _ensure_child_nodes() -> void:
 		add_child(bump_sensor_area)
 	if not bump_sensor_area.body_entered.is_connected(_on_bump_body_entered):
 		bump_sensor_area.body_entered.connect(_on_bump_body_entered)
+	if not bump_sensor_area.body_exited.is_connected(_on_bump_body_exited):
+		bump_sensor_area.body_exited.connect(_on_bump_body_exited)
 
 
 func _apply_prop_profile_and_visuals() -> void:
@@ -577,6 +607,26 @@ func _apply_prop_profile_and_visuals() -> void:
 		visual_root.add_child(glb_inst)
 	else:
 		_build_procedural_clutter_fallback(col_sz)
+	apply_visibility_range_from_settings()
+
+
+func _connect_settings_manager() -> void:
+	var sm: Node = ModelLoaderHelper.get_autoload(self, "SettingsManager")
+	if sm != null and sm.has_signal("settings_changed"):
+		var cb := Callable(self, "_on_settings_manager_changed")
+		if not sm.is_connected("settings_changed", cb):
+			sm.connect("settings_changed", cb)
+
+
+func _on_settings_manager_changed(_a: Variant = null, _b: Variant = null, _c: Variant = null, _d: Variant = null) -> void:
+	apply_visibility_range_from_settings()
+
+
+func apply_visibility_range_from_settings() -> void:
+	if visual_root == null:
+		return
+	var end_dist: float = BASE_CLUTTER_VISIBILITY_RANGE_M * ModelLoaderHelper.get_view_distance_scale(self)
+	ModelLoaderHelper.apply_visibility_range_recursive(visual_root, end_dist, 4.0, BASE_CLUTTER_VISIBILITY_RANGE_M)
 
 
 func _build_procedural_clutter_fallback(col_sz: Vector3) -> void:

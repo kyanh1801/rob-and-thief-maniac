@@ -36,19 +36,24 @@ var selected_mask_color: Color = Color(0.88, 0.20, 0.24, 1.0)
 @onready var btn_join: Button = $CenterContainer/MainCard/RootVBox/BodyHBox/RightColumn/PlayCard/VBox/BtnJoinCoop
 @onready var ip_edit: LineEdit = $CenterContainer/MainCard/RootVBox/BodyHBox/RightColumn/PlayCard/VBox/NetRow/IpEdit
 @onready var port_edit: LineEdit = $CenterContainer/MainCard/RootVBox/BodyHBox/RightColumn/PlayCard/VBox/NetRow/PortEdit
+@onready var guide_body_label: Label = get_node_or_null("CenterContainer/MainCard/RootVBox/BodyHBox/RightColumn/GuideCard/VBox/GuideBody") as Label
+@onready var btn_settings: Button = get_node_or_null("CenterContainer/MainCard/RootVBox/FooterRow/BtnSettings") as Button
 @onready var btn_quit: Button = $CenterContainer/MainCard/RootVBox/FooterRow/BtnQuit
 @onready var status_label: Label = $CenterContainer/MainCard/RootVBox/FooterRow/StatusLabel
 
 var _swatch_buttons: Array[Button] = []
+var _settings_overlay: Node = null
 
 
 func _ready() -> void:
+	add_to_group("main_menu")
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	_apply_theme_styles()
 	_build_mask_swatches()
 	_connect_signals()
 	_select_game_mode(false)
 	_select_mask_index(0)
+	_refresh_guide_key_labels()
 
 
 func _apply_theme_styles() -> void:
@@ -65,6 +70,8 @@ func _apply_theme_styles() -> void:
 	UIThemeBuilder.style_button(btn_solo, UIThemeBuilder.ACCENT_GREEN, Color(0.10, 0.24, 0.16, 0.95), 17)
 	UIThemeBuilder.style_button(btn_host, UIThemeBuilder.ACCENT_GOLD, Color(0.24, 0.19, 0.08, 0.95), 17)
 	UIThemeBuilder.style_button(btn_join, UIThemeBuilder.ACCENT_CYAN, Color(0.09, 0.19, 0.28, 0.95), 16)
+	if btn_settings != null:
+		UIThemeBuilder.style_button(btn_settings, UIThemeBuilder.ACCENT_CYAN, Color(0.09, 0.19, 0.28, 0.95), 15)
 	UIThemeBuilder.style_button(btn_quit, UIThemeBuilder.ACCENT_RED, Color(0.24, 0.10, 0.12, 0.92), 15)
 
 
@@ -103,7 +110,13 @@ func _connect_signals() -> void:
 	btn_solo.pressed.connect(_on_solo_pressed)
 	btn_host.pressed.connect(_on_host_pressed)
 	btn_join.pressed.connect(_on_join_pressed)
+	if btn_settings != null:
+		btn_settings.pressed.connect(_on_settings_pressed)
 	btn_quit.pressed.connect(_on_quit_pressed)
+
+	var sm: Node = AutoloadBridge.get_autoload(get_tree(), "SettingsManager")
+	if sm != null and sm.has_signal("keybind_changed"):
+		sm.connect("keybind_changed", _on_keybind_changed)
 
 	var nm: Node = AutoloadBridge.get_autoload(get_tree(), "NetworkManager")
 	if nm != null:
@@ -128,7 +141,7 @@ func _select_game_mode(hardcore: bool) -> void:
 			Color(0.10, 0.12, 0.16, 0.85),
 			15
 		)
-		mode_desc_label.text = "✓ CHẾ ĐỘ THƯỜNG (Checkpoint): Đầu mỗi chu kỳ Quota tự lưu Snapshot. Nếu hết Ngày 3 thiếu Quota, cả đội chỉ tua về Ngày 1 của chính mốc hiện tại (giữ nguyên thành quả mốc trước, chống cày tiền vô hạn)."
+		mode_desc_label.text = "[CHẾ ĐỘ THƯỜNG — CHECKPOINT]: Đầu mỗi chu kỳ Quota tự lưu Snapshot. Nếu hết Ngày 3 thiếu Quota, cả đội chỉ tua về Ngày 1 của chính mốc hiện tại (giữ nguyên thành quả mốc trước, chống cày tiền vô hạn)."
 		mode_desc_label.modulate = Color(0.82, 0.98, 0.88, 1.0)
 	else:
 		UIThemeBuilder.style_button(
@@ -143,7 +156,7 @@ func _select_game_mode(hardcore: bool) -> void:
 			Color(0.32, 0.10, 0.12, 0.96),
 			15
 		)
-		mode_desc_label.text = "☠ CHẾ ĐỘ HARDCORE (Xóa Trắng): Trượt bất kỳ mốc Quota nào sẽ XÓA TRẮNG 100% tiền ví riêng, vũ khí, bản đồ đã mở và toàn bộ 8 nhánh Skill về con số 0!"
+		mode_desc_label.text = "[CHẾ ĐỘ HARDCORE — XÓA TRẮNG]: Trượt bất kỳ mốc Quota nào sẽ XÓA TRẮNG 100% tiền ví riêng, vũ khí, bản đồ đã mở và toàn bộ 8 nhánh Skill về con số 0!"
 		mode_desc_label.modulate = Color(1.0, 0.72, 0.72, 1.0)
 
 
@@ -238,3 +251,55 @@ func _on_connection_failed_reason(reason: String = "") -> void:
 
 func _on_quit_pressed() -> void:
 	AutoloadBridge.safe_quit_game(get_tree())
+
+
+func _on_settings_pressed() -> void:
+	open_settings_menu(0)
+
+
+func open_settings_menu(tab_idx: int = 0) -> Node:
+	AutoloadBridge.play_ui_click(get_tree())
+	_settings_overlay = AutoloadBridge.open_settings_ui(self, tab_idx)
+	return _settings_overlay
+
+
+func _on_keybind_changed(_act: String, _lbl: String, _swapped: String) -> void:
+	_refresh_guide_key_labels()
+
+
+func _key_tag(sm: Node, action_name: String, fallback_str: String) -> String:
+	if sm != null and sm.has_method("get_action_key_label"):
+		var lbl: String = String(sm.call("get_action_key_label", action_name)).strip_edges()
+		if not lbl.is_empty():
+			return lbl
+	return fallback_str
+
+
+func _refresh_guide_key_labels() -> void:
+	if guide_body_label == null:
+		return
+	var sm: Node = AutoloadBridge.get_autoload(get_tree(), "SettingsManager")
+	var k_w: String = _key_tag(sm, "move_forward", "W")
+	var k_a: String = _key_tag(sm, "move_left", "A")
+	var k_s: String = _key_tag(sm, "move_back", "S")
+	var k_d: String = _key_tag(sm, "move_right", "D")
+	var k_sp: String = _key_tag(sm, "sprint", "Shift")
+	var k_cr: String = _key_tag(sm, "crouch", "Ctrl")
+	var k_rl: String = _key_tag(sm, "reload", "R")
+	var k_in: String = _key_tag(sm, "interact", "E")
+	var k_dr: String = _key_tag(sm, "drop_throw", "G")
+	var k_ut: String = _key_tag(sm, "use_utility", "F")
+	var k_pg: String = _key_tag(sm, "ping_mark", "Q")
+	var k_mm: String = _key_tag(sm, "toggle_mic_mute", "M")
+	var k_rd: String = _key_tag(sm, "push_to_radio", "T")
+	var k_cm: String = _key_tag(sm, "toggle_camera", "V")
+	guide_body_label.text = (
+		"• [%s/%s/%s/%s] Di chuyển | [%s] Chạy | [%s] Ngồi chui cửa sổ | [%s] Nạp đạn\n"
+		% [k_w, k_a, k_s, k_d, k_sp, k_cr, k_rl]
+		+ "• [%s] Nhặt / Gạt cần bán / Rút lui / Giấu xác | [%s] Ném đồ | [ESC] Tạm dừng\n"
+		% [k_in, k_dr]
+		+ "• [%s] Cạy khóa / Trói dây rút / Cắt kính | [%s] Ping đỏ 5s | [%s] Tắt/Bật Mic\n"
+		% [k_ut, k_pg, k_mm]
+		+ "• [%s] Giữ nói Bộ đàm | [%s] Đổi góc nhìn khi lái xe / bò lết"
+		% [k_rd, k_cm]
+	)

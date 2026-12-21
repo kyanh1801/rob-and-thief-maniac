@@ -168,6 +168,7 @@ func _run_suite() -> void:
 	await _test_phase_19_team1_wave_q1_mobile_command_van_bumper_and_surfaces()
 	await _test_phase_20_team1_wave_q2_aisle_van_gt_coupe_and_lived_in_world()
 	await _test_phase_21_team1_wave_q3_masterpiece_counterattack_zero_flaw()
+	await _test_phase_22_team1_season4_crash_fix_settings_and_anti_lag()
 
 	var vrb_end: Node = root.get_node_or_null("VoiceRadioBus")
 	var sfx_end: Node = root.get_node_or_null("SfxManager")
@@ -7009,6 +7010,424 @@ func _test_phase_21_team1_wave_q3_masterpiece_counterattack_zero_flaw() -> void:
 		"secret_vault_map upgrades hiding spots to armored VaultSteelSecurityLocker & sculpts collared PlinthBase gold pillars"
 	)
 	vault_q3.queue_free()
+
+	MapArchBuilder.clear_static_gpu_caches()
+	await _step_frames(3)
+
+
+func _test_phase_22_team1_season4_crash_fix_settings_and_anti_lag() -> void:
+	_current_phase = "Phase22-Season4-CrashFixSettingsAndAntiLag"
+	print("--- Running %s ---" % _current_phase)
+
+	var gs: Node = root.get_node_or_null("GameSession")
+	var pps: Node = root.get_node_or_null("PlayerProfileStore")
+	var reg: Node = root.get_node_or_null("GameRegistry")
+	var sm: Node = root.get_node_or_null("SettingsManager")
+	_assert_true(
+		gs != null and pps != null and reg != null and sm != null,
+		"Core autoloads + SettingsManager registered for Season 4 QA"
+	)
+
+	# --------------------------------------------------------------------------
+	# 22A. P0 BreakerBox3D 3-Arg Crash Fix, Runtime .call() Arity Hardening &
+	#      Ambience Bus Verification (#354 #1)
+	# --------------------------------------------------------------------------
+	_assert_true(
+		AudioServer.get_bus_index("Ambience") >= 0 and AudioServer.get_bus_index("SFX") >= 0,
+		"AudioServer registers dedicated 'Ambience' & 'SFX' buses cleanly"
+	)
+
+	pps.call("reset_profile", 1)
+	pps.call("set_skill_level", 1, "hotbar_slots_lv", 2)
+	var ammo_1arg: int = int(pps.call("get_magazine_ammo", "silenced_pistol"))
+	var ammo_2arg: int = int(pps.call("get_magazine_ammo", 1, "silenced_pistol"))
+	_assert_eq(ammo_1arg, ammo_2arg, "PlayerProfileStore.get_magazine_ammo accepts both 1-arg & 2-arg calls cleanly")
+
+	var cost_1arg: int = int(reg.call("get_van_upgrade_cost", "armored_cargo_shelves"))
+	var cost_2arg: int = int(reg.call("get_van_upgrade_cost", "armored_cargo_shelves", 0))
+	_assert_true(cost_1arg > 0 and cost_1arg == cost_2arg, "GameRegistry.get_van_upgrade_cost accepts both 1-arg & 2-arg calls cleanly")
+
+	var bb_ps: PackedScene = load("res://entities/interactables/breaker_box_3d.tscn") as PackedScene
+	var bb_inst: Node3D = bb_ps.instantiate() as Node3D
+	root.add_child(bb_inst)
+	await _step_frames(1)
+	# Direct 3-arg call matching NPCBrain3D._set_routine_light_switch_on ("Expected 2 argument(s)" user crash!)
+	bb_inst.call("set_lights_state", false, 1, true)
+	_assert_eq(bool(bb_inst.get("lights_on")), false, "BreakerBox3D.set_lights_state(false, 1, true) 3-arg call turns lights off with 0 error")
+	bb_inst.call("set_lights_state", true, 1, false)
+	_assert_eq(bool(bb_inst.get("lights_on")), true, "BreakerBox3D.set_lights_state(true, 1, false) 3-arg call turns lights on with 0 error")
+	bb_inst.queue_free()
+	await _step_frames(1)
+
+	# --------------------------------------------------------------------------
+	# 22B. SettingsManager Persistence, Quality Presets, 18 Rebindable Actions +
+	#      Conflict Swap, [ESC] Rejection & Live PlayerController3D Sync
+	# --------------------------------------------------------------------------
+	var tmp_cfg_path: String = "user://qa_phase22_settings_test.cfg"
+	sm.call("reset_all_to_defaults", false)
+
+	var acts: Array = sm.call("get_rebindable_actions") as Array
+	_assert_eq(acts.size(), 18, "SettingsManager exposes all 18 rebindable gameplay actions")
+
+	sm.call("apply_quality_preset", "low", false)
+	_assert_true(
+		String(sm.call("get_quality_preset")) == "low"
+		and not bool(sm.call("get_ssao_enabled"))
+		and absf(float(sm.call("get_grass_density")) - 0.35) < 0.02
+		and absf(float(sm.call("get_view_distance_scale")) - 0.60) < 0.02,
+		"SettingsManager 'low' quality preset disables SSAO and scales grass_density=0.35 & view_distance_scale=0.60"
+	)
+
+	sm.call("set_base_fov", 88.0)
+	sm.call("set_mouse_sensitivity", 1.65)
+	sm.call("set_invert_y", true)
+	sm.call("set_toggle_crouch", true)
+	sm.call("set_toggle_sprint", true)
+	sm.call("set_show_fps_overlay", true)
+	sm.call("set_ambience_vol", 55.0)
+	_assert_eq(bool(sm.call("save_settings", tmp_cfg_path)), true, "SettingsManager saves custom config to user://")
+
+	# Rebind conflict swap ("interact" E <-> "use_utility" F) & [ESC] rejection
+	var orig_interact_lbl: String = String(sm.call("get_action_key_label", "interact"))
+	var orig_util_code: String = String(sm.call("get_action_binding_code", "use_utility"))
+	var swap_res: Dictionary = sm.call("rebind_action_code", "interact", orig_util_code, false) as Dictionary
+	_assert_true(
+		bool(swap_res.get("ok", false))
+		and String(swap_res.get("swapped_with", "")) == "use_utility"
+		and String(sm.call("get_action_key_label", "use_utility")) == orig_interact_lbl,
+		"SettingsManager.rebind_action_code swaps conflicting 'interact' <-> 'use_utility' bindings cleanly"
+	)
+
+	var esc_ev := InputEventKey.new()
+	esc_ev.physical_keycode = KEY_ESCAPE
+	esc_ev.keycode = KEY_ESCAPE
+	var esc_res: Dictionary = sm.call("rebind_action_from_event", "jump", esc_ev, false) as Dictionary
+	_assert_eq(bool(esc_res.get("ok", true)), false, "SettingsManager rejects reserved KEY_ESCAPE from gameplay keybinding")
+
+	# Reload persisted values from disk after an in-memory reset
+	sm.call("reset_all_to_defaults", false)
+	_assert_eq(bool(sm.call("load_settings", tmp_cfg_path)), true, "SettingsManager reloads persisted user:// config cleanly")
+	_assert_true(
+		absf(float(sm.call("get_base_fov")) - 88.0) < 0.1
+		and absf(float(sm.call("get_mouse_sensitivity")) - 1.65) < 0.02
+		and bool(sm.call("get_invert_y"))
+		and bool(sm.call("get_show_fps_overlay")),
+		"Reloaded SettingsManager config restores base_fov=88, mouse_sensitivity=1.65, invert_y=true & show_fps_overlay=true"
+	)
+	if FileAccess.file_exists(tmp_cfg_path):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(tmp_cfg_path))
+
+	var ply_ps: PackedScene = load("res://entities/player/player_3d.tscn") as PackedScene
+	var s4_ply: CharacterBody3D = ply_ps.instantiate() as CharacterBody3D
+	s4_ply.position = Vector3(0.0, 2260.0, 0.0)
+	root.add_child(s4_ply)
+	s4_ply.set_physics_process(false)
+	await _step_frames(1)
+	if s4_ply.has_method("sync_from_settings_manager"):
+		s4_ply.call("sync_from_settings_manager")
+	s4_ply.set("is_sprinting", false)
+	var ply_base_fov: float = float(s4_ply.call("get_target_fp_fov"))
+	s4_ply.set("is_sprinting", true)
+	var ply_sprint_fov: float = float(s4_ply.call("get_target_fp_fov"))
+	_assert_true(
+		absf(ply_base_fov - 88.0) < 0.25 and absf(ply_sprint_fov - 92.5) < 0.25,
+		"PlayerController3D syncs live base_fov=88.0 & sprint FOV offset=92.5 from SettingsManager"
+	)
+	s4_ply.queue_free()
+	await _step_frames(1)
+
+	# --------------------------------------------------------------------------
+	# 22C. 3-Tab SettingsUI, MainMenuUI BtnSettings, PauseMenuUI Multi-Step [ESC]
+	#      Stack & Toggleable HUD FpsOverlayCard
+	# --------------------------------------------------------------------------
+	var mm_ps: PackedScene = load("res://ui/main_menu/main_menu.tscn") as PackedScene
+	var mm_inst: Node = mm_ps.instantiate()
+	root.add_child(mm_inst)
+	await _step_frames(1)
+	_assert_true(_find_node_named(mm_inst, "BtnSettings") != null, "MainMenuUI mounts 'BtnSettings' button opening 3-tab SettingsUI")
+	mm_inst.queue_free()
+	await _step_frames(1)
+
+	var pause_ps: PackedScene = load("res://ui/hud/pause_menu.tscn") as PackedScene
+	var pause_inst: Node = pause_ps.instantiate()
+	root.add_child(pause_inst)
+	await _step_frames(1)
+	_assert_true(_find_node_named(pause_inst, "BtnOpenSettings") != null, "PauseMenuUI mounts 'BtnOpenSettings' button")
+	pause_inst.call("open_pause_menu")
+	pause_inst.call("open_settings_menu")
+	_assert_eq(bool(pause_inst.call("is_settings_open")), true, "PauseMenuUI opens embedded 3-tab SettingsUI")
+	var sui: Node = root.get_tree().get_first_node_in_group("settings_ui")
+	if sui != null:
+		sui.call("select_tab", 2)
+		sui.call("_begin_rebind_for_action", "jump")
+	_assert_eq(bool(pause_inst.call("is_settings_capturing_keybind")), true, "SettingsUI enters live keybind capture state")
+	# Step 1 [ESC]: cancels keybind capture WITHOUT closing SettingsUI or PauseMenuUI!
+	pause_inst.call("toggle_pause_menu")
+	_assert_true(
+		not bool(pause_inst.call("is_settings_capturing_keybind")) and bool(pause_inst.call("is_settings_open")) and bool(pause_inst.get("is_open")),
+		"1st [ESC] cancels keybind capture while keeping SettingsUI & PauseMenuUI open"
+	)
+	# Step 2 [ESC]: closes SettingsUI back to PauseMenuUI!
+	pause_inst.call("toggle_pause_menu")
+	_assert_true(
+		not bool(pause_inst.call("is_settings_open")) and bool(pause_inst.get("is_open")),
+		"2nd [ESC] closes SettingsUI back to PauseMenuUI cleanly"
+	)
+	# Step 3 [ESC]: closes PauseMenuUI back to gameplay!
+	pause_inst.call("toggle_pause_menu")
+	_assert_eq(bool(pause_inst.get("is_open")), false, "3rd [ESC] closes PauseMenuUI cleanly back to gameplay")
+	if sui != null and is_instance_valid(sui) and sui.get_parent() != pause_inst:
+		sui.queue_free()
+	pause_inst.queue_free()
+	await _step_frames(1)
+
+	var hud_ps: PackedScene = load("res://ui/hud/hud.tscn") as PackedScene
+	var hud_inst: Node = hud_ps.instantiate()
+	root.add_child(hud_inst)
+	await _step_frames(1)
+	sm.call("set_show_fps_overlay", true)
+	hud_inst.call("_process", 0.05)
+	var fps_vis_on: bool = bool(hud_inst.call("is_fps_overlay_visible")) if hud_inst.has_method("is_fps_overlay_visible") else false
+	var fps_txt: String = String(hud_inst.call("get_fps_overlay_text")) if hud_inst.has_method("get_fps_overlay_text") else ""
+	sm.call("set_show_fps_overlay", false)
+	hud_inst.call("_process", 0.05)
+	var fps_vis_off: bool = bool(hud_inst.call("is_fps_overlay_visible")) if hud_inst.has_method("is_fps_overlay_visible") else true
+	_assert_true(
+		fps_vis_on and not fps_vis_off and fps_txt.to_upper().contains("FPS"),
+		"HUD FpsOverlayCard toggles live with SettingsManager.show_fps_overlay ('%s')" % fps_txt
+	)
+	hud_inst.queue_free()
+	await _step_frames(1)
+
+	# --------------------------------------------------------------------------
+	# 22D. Live suburb_01_map 01:00 & 03:00 AM Wake-Up Soak (0 Freeze/Errors!)
+	#      + GPU Light Distance-Fade, Grass Density & Prop Visibility Culling
+	# --------------------------------------------------------------------------
+	sm.call("reset_all_to_defaults", false)
+	gs.call("start_new_campaign", 0, false)
+	var suburb_s4_ps: PackedScene = load("res://maps/suburb_01/suburb_01_map.tscn") as PackedScene
+	var suburb_s4: Node = suburb_s4_ps.instantiate()
+	root.add_child(suburb_s4)
+	await physics_frame
+	await _step_frames(3)
+
+	# Cut all BreakerBox3Ds first so waking civilians exercise room switches & power routines!
+	for bb_node: Node in root.get_tree().get_nodes_in_group("breaker_box"):
+		if bb_node != null and bb_node.has_method("set_lights_state"):
+			bb_node.call("set_lights_state", false, 1, true)
+
+	# Advance night clock across 21:00 -> 01:00 AM -> 03:00 AM chimes!
+	var night_dur: float = float(gs.get("NIGHT_DURATION_REAL_SECONDS"))
+	gs.set("is_in_heist_night", true)
+	gs.set("night_elapsed_seconds", 0.0)
+	var step_sec: float = (night_dur * 0.62) / 12.0 # Reaches 62% of night (~03:12 AM) cleanly across 12 steps!
+	for _hr_step: int in range(12):
+		gs.call("advance_night_clock", step_sec)
+		await physics_frame
+	await _step_frames(3)
+	_assert_true(
+		int(gs.call("get_current_night_hour")) == 3,
+		"suburb_01_map survives full 21:00 -> 01:00 -> 03:00 AM civilian wake-up soak with 0 script errors (hour=%d)" % int(gs.call("get_current_night_hour"))
+	)
+	gs.set("is_in_heist_night", false)
+
+	# Verify GPU light distance_fade_enabled & live quality_preset / grass_density scaling!
+	var faded_light_count: int = 0
+	var culled_prop_count: int = 0
+	for omni_n: Node in suburb_s4.find_children("*", "OmniLight3D", true, false):
+		if (omni_n as OmniLight3D).distance_fade_enabled:
+			faded_light_count += 1
+	for spot_n: Node in suburb_s4.find_children("*", "SpotLight3D", true, false):
+		if (spot_n as SpotLight3D).distance_fade_enabled:
+			faded_light_count += 1
+	for gi_n: Node in suburb_s4.find_children("*", "GeometryInstance3D", true, false):
+		if (gi_n as GeometryInstance3D).visibility_range_end > 0.5:
+			culled_prop_count += 1
+	_assert_true(
+		faded_light_count >= 12 and culled_prop_count >= 25,
+		"suburb_01_map enables GPU light distance_fade (%d lights) & visibility_range_end culling (%d meshes)" % [faded_light_count, culled_prop_count]
+	)
+
+	var grass_mmi: MultiMeshInstance3D = _find_node_named(suburb_s4, "DistrictWindGrass") as MultiMeshInstance3D
+	var full_grass_cnt: int = grass_mmi.multimesh.instance_count if (grass_mmi != null and grass_mmi.multimesh != null) else 0
+	sm.call("apply_quality_preset", "low", false)
+	await _step_frames(1)
+	var low_vis_grass: int = grass_mmi.multimesh.visible_instance_count if (grass_mmi != null and grass_mmi.multimesh != null) else -1
+	var map_we: WorldEnvironment = suburb_s4.get_node_or_null("NightWorldEnvironment") as WorldEnvironment
+	if map_we == null:
+		for we_n: Node in suburb_s4.find_children("*", "WorldEnvironment", true, false):
+			map_we = we_n as WorldEnvironment
+			break
+	var low_ssao: bool = map_we.environment.ssao_enabled if (map_we != null and map_we.environment != null) else true
+	_assert_true(
+		full_grass_cnt >= 1400 and low_vis_grass > 0 and low_vis_grass < int(float(full_grass_cnt) * 0.55) and not low_ssao,
+		"Applying 'low' quality preset live updates suburb_01_map (SSAO=false, visible_grass=%d/%d)" % [low_vis_grass, full_grass_cnt]
+	)
+
+	# --------------------------------------------------------------------------
+	# 22E. Wave S2 Regression Suite (#381): Cut-Breaker LightSwitch Lockout,
+	#      100% Frame-0 Light Fade, FXAA vs MSAA Anti-Stacking, Sentinel E<->F
+	#      Prompt Swap, Modal-Parked Car, [Enter] Chat Block, LMB Chrome Rebind
+	#      Passthrough, Custom Preset Drift, 0% Mute Sync & POS Auto-Clear
+	# --------------------------------------------------------------------------
+	# 1) 100% positional lights distance-faded on suburb_01_map & LightSwitch3D refuses ON when BreakerBox3D is cut (#371 #1)
+	var total_pos_lights: int = 0
+	var faded_pos_lights: int = 0
+	for om_l: Node in suburb_s4.find_children("*", "OmniLight3D", true, false):
+		total_pos_lights += 1
+		if (om_l as OmniLight3D).distance_fade_enabled:
+			faded_pos_lights += 1
+	for sp_l: Node in suburb_s4.find_children("*", "SpotLight3D", true, false):
+		total_pos_lights += 1
+		if (sp_l as SpotLight3D).distance_fade_enabled:
+			faded_pos_lights += 1
+	_assert_true(
+		total_pos_lights > 0 and faded_pos_lights == total_pos_lights,
+		"100%% of positional lights on suburb_01_map enable distance_fade_enabled (%d/%d)" % [faded_pos_lights, total_pos_lights]
+	)
+
+	var test_sw: Node = null
+	for sw_cand: Node in root.get_tree().get_nodes_in_group("light_switch"):
+		if sw_cand != null and not sw_cand.is_in_group("breaker_box") and sw_cand.has_method("is_house_power_cut") and bool(sw_cand.call("is_house_power_cut")):
+			test_sw = sw_cand
+			break
+	if test_sw != null:
+		test_sw.call("set_lights_state", true, 1, false)
+	_assert_true(
+		test_sw != null and not bool(test_sw.get("lights_on")),
+		"LightSwitch3D refuses to turn house lights ON while enclosing BreakerBox3D power is cut"
+	)
+
+	# 2) FXAA when msaa==0 and zero MSAA+FXAA double-stacking + 'custom' preset drift detection (#369 #1/#3)
+	sm.call("apply_quality_preset", "low", false)
+	var low_fxaa_ok: bool = (root.msaa_3d == Viewport.MSAA_DISABLED and root.screen_space_aa == Viewport.SCREEN_SPACE_AA_FXAA)
+	sm.call("apply_quality_preset", "ultra", false)
+	var ultra_no_fxaa_stack: bool = (root.msaa_3d != Viewport.MSAA_DISABLED and root.screen_space_aa == Viewport.SCREEN_SPACE_AA_DISABLED)
+	_assert_true(
+		low_fxaa_ok and ultra_no_fxaa_stack,
+		"SettingsManager enables FXAA when msaa==0 and never double-stacks MSAA > 0 with FXAA"
+	)
+
+	sm.call("apply_quality_preset", "high", false)
+	sm.call("set_ssao_enabled", false)
+	_assert_eq(
+		String(sm.call("get_quality_preset")), "custom",
+		"Manually tweaking graphics setting after preset automatically switches quality_preset to 'custom'"
+	)
+
+	# 3) Reserved KEY_ENTER rejection & single-pass sentinel E<->F prompt badge swap (#371 #2/#3)
+	var enter_ev := InputEventKey.new()
+	enter_ev.physical_keycode = KEY_ENTER
+	enter_ev.keycode = KEY_ENTER
+	var enter_res: Dictionary = sm.call("rebind_action_from_event", "ping_mark", enter_ev, false) as Dictionary
+	_assert_eq(bool(enter_res.get("ok", true)), false, "SettingsManager rejects reserved KEY_ENTER from gameplay keybinding")
+
+	sm.call("reset_controls_to_defaults", false)
+	var code_f: String = String(sm.call("get_action_binding_code", "use_utility"))
+	sm.call("rebind_action_code", "interact", code_f, false) # Swaps interact=F <-> use_utility=E!
+	var swapped_prompt: String = ModelLoaderHelper.localize_prompt_key_badges(suburb_s4, "[E] Nhặt Thẻ | [F] Đóng")
+	_assert_eq(
+		swapped_prompt, "[F] Nhặt Thẻ | [E] Đóng",
+		"ModelLoaderHelper.localize_prompt_key_badges swaps [E]<->[F] in one sentinel pass with 0 collision"
+	)
+	sm.call("reset_controls_to_defaults", false)
+
+	# 4) PauseMenuUI 0% volume sync, SettingsUI LMB chrome passthrough, Top-Layer FpsOverlayCard,
+	#    VoiceRadioBus modal hotkey block, [Enter] chat block in minigames & POS declined auto-clear!
+	var p2_inst: Node = pause_ps.instantiate()
+	var h2_inst: Node = hud_ps.instantiate()
+	root.add_child(h2_inst)
+	root.add_child(p2_inst)
+	await _step_frames(1)
+
+	sm.call("set_master_vol", 0.0)
+	p2_inst.call("open_pause_menu")
+	var p2_vol_slider: HSlider = _find_node_named(p2_inst, "VolSlider") as HSlider
+	_assert_true(
+		p2_vol_slider != null and p2_vol_slider.value <= 0.5,
+		"PauseMenuUI preserves 0%% muted master volume accurately (slider=%.1f, never jumps to 100%%)" % (p2_vol_slider.value if p2_vol_slider != null else -1.0)
+	)
+
+	var vrb: Node = root.get_node_or_null("VoiceRadioBus")
+	_assert_true(
+		vrb != null and vrb.has_method("_is_blocking_ui_modal_active") and bool(vrb.call("_is_blocking_ui_modal_active")),
+		"VoiceRadioBus blocks [M]/[T] hotkeys whenever PauseMenuUI / SettingsUI modal is active"
+	)
+
+	# Top-layer FpsOverlayCard (layer 72 > SettingsUI layer 64) visible while SettingsUI is open!
+	p2_inst.call("open_settings_menu")
+	sm.call("set_show_fps_overlay", true)
+	h2_inst.call("_process", 0.05)
+	var fps_layer: CanvasLayer = h2_inst.get_node_or_null("FpsOverlayLayer") as CanvasLayer
+	_assert_true(
+		fps_layer != null and fps_layer.layer >= 70 and bool(h2_inst.call("is_fps_overlay_visible")),
+		"HUD FpsOverlayCard stays visible on top layer (%d >= 70) even while SettingsUI is open" % (fps_layer.layer if fps_layer != null else -1)
+	)
+
+	# SettingsUI LMB chrome passthrough during keybind capture (#371 #2)
+	var sui2: Node = root.get_tree().get_first_node_in_group("settings_ui")
+	var lmb_passthrough_ok: bool = false
+	if sui2 != null:
+		sui2.call("select_tab", 2)
+		await _step_frames(1)
+		sui2.call("_begin_rebind_for_action", "interact")
+		var close_btn: Control = sui2.get("_btn_close") as Control
+		var lmb_ev := InputEventMouseButton.new()
+		lmb_ev.button_index = MOUSE_BUTTON_LEFT
+		lmb_ev.pressed = true
+		lmb_ev.global_position = close_btn.get_global_rect().get_center() if close_btn != null else Vector2(8.0, 8.0)
+		lmb_passthrough_ok = bool(sui2.call("_should_passthrough_mouse_click_during_rebind", lmb_ev))
+		sui2.call("cancel_rebind")
+	_assert_eq(
+		lmb_passthrough_ok, true,
+		"SettingsUI._should_passthrough_mouse_click_during_rebind exempts LMB clicks on chrome/close buttons"
+	)
+
+	# StealableCar3D stays parked (0m drift) when modal UI is open (#371 #5)
+	var garage_car: Node3D = _find_node_named(suburb_s4, "GarageStealableCar") as Node3D
+	var car_ui_blocked: bool = bool(garage_car.call("_is_ui_blocking_vehicle_input")) if (garage_car != null and garage_car.has_method("_is_ui_blocking_vehicle_input")) else false
+	_assert_eq(car_ui_blocked, true, "StealableCar3D blocks throttle/steer input whenever SettingsUI/PauseMenuUI/Chat is open")
+
+	# [Enter] Team Chat blocked while Minigame or Settings/Pause modal is active (#371 #4)
+	var chat_ev := InputEventKey.new()
+	chat_ev.keycode = KEY_ENTER
+	chat_ev.physical_keycode = KEY_ENTER
+	chat_ev.pressed = true
+	h2_inst.call("_unhandled_input", chat_ev)
+	_assert_eq(
+		bool(h2_inst.get("_chat_open")), false,
+		"GameHUD blocks [Enter] from opening invisible Team Chat while a modal/minigame is active"
+	)
+
+	p2_inst.call("close_pause_menu")
+	if sui2 != null and is_instance_valid(sui2) and sui2.get_parent() != p2_inst:
+		sui2.queue_free()
+	p2_inst.queue_free()
+	h2_inst.queue_free()
+	await _step_frames(1)
+
+	# POSCardSwiperUI auto-clears declined swipe so next digits become $480 instead of $60048 (#371 #6)
+	var pos_scr: Script = load("res://ui/minigames/pos_card_swiper_ui.gd") as Script
+	var pos_ui: Control = pos_scr.new() as Control
+	root.add_child(pos_ui)
+	await _step_frames(1)
+	pos_ui.set("auto_process_economy", false)
+	pos_ui.call("open_pos_session", "bank_card", 1, 0, 500)
+	pos_ui.call("set_typed_amount", 600)
+	var decl_res: Dictionary = pos_ui.call("submit_charge") as Dictionary
+	pos_ui.call("_append_digit", "4")
+	pos_ui.call("_append_digit", "8")
+	pos_ui.call("_append_digit", "0")
+	_assert_true(
+		not bool(decl_res.get("ok", true)) and String(pos_ui.get("typed_digits")) == "480",
+		"POSCardSwiperUI auto-clears declined $600 swipe so typing '480' yields '480' (never '60048')"
+	)
+	pos_ui.queue_free()
+	await _step_frames(1)
+
+	# Restore clean defaults on disk & in memory before suite exit!
+	sm.call("reset_all_to_defaults", true)
+	suburb_s4.queue_free()
 
 	MapArchBuilder.clear_static_gpu_caches()
 	await _step_frames(3)

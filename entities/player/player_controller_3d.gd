@@ -195,6 +195,22 @@ var _surface_step_streams: Dictionary = {}
 var _visual_floor_cache_scene_id: int = 0
 var _visual_floor_meshes: Array[MeshInstance3D] = []
 
+# Season 4: Live SettingsManager cache, toggle latches, 20Hz prompt throttle & anti-freeze UI guard
+var _cfg_mouse_sens_mult: float = 1.0
+var _cfg_invert_y: bool = false
+var _cfg_toggle_crouch: bool = false
+var _cfg_toggle_sprint: bool = false
+var _cfg_base_fov: float = BASE_FP_FOV
+var _crouch_toggle_latched: bool = false
+var _sprint_toggle_latched: bool = false
+var _was_ui_blocking_prev: bool = false
+var _prompt_scan_timer: float = 0.0
+var _last_prompt_state: int = -1
+var _last_prompt_slot: int = -1
+var _last_prompt_hidden: bool = false
+var _last_prompt_light_id: int = 0
+var _last_prompt_heavy_id: int = 0
+
 static var _drop_seq_counter: int = 0
 
 @onready var body_collision: CollisionShape3D = get_node_or_null("BodyCollision") as CollisionShape3D
@@ -228,6 +244,8 @@ func _ready() -> void:
 	_ensure_hierarchy()
 	_setup_character_models()
 	_connect_profile_signals()
+	_connect_settings_manager()
+	sync_from_settings_manager()
 	refresh_from_profile()
 	current_hp = hp
 	stamina = max_stamina
@@ -288,22 +306,18 @@ func _unhandled_input(event: InputEvent) -> void:
 	if _is_ui_blocking_gameplay_input():
 		return
 
+	if (
+		DisplayServer.get_name() != "headless"
+		and Input.mouse_mode != Input.MOUSE_MODE_CAPTURED
+		and event is InputEventMouseButton
+		and (event as InputEventMouseButton).pressed
+		and state != State.CUFFED_JAILED
+	):
+		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+
 	if event is InputEventMouseMotion and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
 		if state != State.CUFFED_JAILED and not is_sleep_gassed:
-			var mm: InputEventMouseMotion = event as InputEventMouseMotion
-			if state == State.DRIVING_CAR:
-				# Fix P1.2: 360° horizontal orbit in 3rd-person [V], and ±65° windshield look in 1st-person!
-				if is_third_person and spring_arm_3p != null:
-					spring_arm_3p.rotation.y -= mm.relative.x * MOUSE_SENSITIVITY
-				elif head_pivot != null:
-					head_pivot.rotation.y = clampf(head_pivot.rotation.y - mm.relative.x * MOUSE_SENSITIVITY, deg_to_rad(-65.0), deg_to_rad(65.0))
-			else:
-				rotate_y(-mm.relative.x * MOUSE_SENSITIVITY)
-			head_pitch = clampf(head_pitch - mm.relative.y * MOUSE_SENSITIVITY, deg_to_rad(-82.0), deg_to_rad(82.0))
-			if head_pivot != null:
-				head_pivot.rotation.x = head_pitch
-			if spring_arm_3p != null:
-				spring_arm_3p.rotation.x = clampf(head_pitch * 0.65, deg_to_rad(-45.0), deg_to_rad(35.0))
+			apply_mouse_look_delta((event as InputEventMouseMotion).relative)
 
 	if event.is_action_pressed("toggle_camera"):
 		try_toggle_camera()
@@ -330,8 +344,13 @@ func _unhandled_input(event: InputEvent) -> void:
 		_is_live_input_interaction = false
 	elif event.is_action_pressed("ping_mark"):
 		try_ping_mark()
-	elif InputMap.has_action("reload_weapon") and event.is_action_pressed("reload_weapon"):
+	elif (
+		(InputMap.has_action("reload_weapon") and event.is_action_pressed("reload_weapon"))
+		or (InputMap.has_action("reload") and event.is_action_pressed("reload"))
+	):
+		_is_live_input_interaction = true
 		try_reload()
+		_is_live_input_interaction = false
 	elif event.is_action_pressed("primary_attack"):
 		_is_live_input_interaction = true
 		try_primary_action()
@@ -340,6 +359,24 @@ func _unhandled_input(event: InputEvent) -> void:
 		try_secondary_action()
 	else:
 		_check_hotbar_slot_hotkeys(event)
+
+
+func apply_mouse_look_delta(relative_px: Vector2) -> void:
+	var eff_sens: float = MOUSE_SENSITIVITY * clampf(_cfg_mouse_sens_mult, 0.1, 4.0)
+	var pitch_sign: float = 1.0 if _cfg_invert_y else -1.0
+	if state == State.DRIVING_CAR:
+		# Fix P1.2: 360° horizontal orbit in 3rd-person [V], and ±65° windshield look in 1st-person!
+		if is_third_person and spring_arm_3p != null:
+			spring_arm_3p.rotation.y -= relative_px.x * eff_sens
+		elif head_pivot != null:
+			head_pivot.rotation.y = clampf(head_pivot.rotation.y - relative_px.x * eff_sens, deg_to_rad(-65.0), deg_to_rad(65.0))
+	else:
+		rotate_y(-relative_px.x * eff_sens)
+	head_pitch = clampf(head_pitch + pitch_sign * relative_px.y * eff_sens, deg_to_rad(-82.0), deg_to_rad(82.0))
+	if head_pivot != null:
+		head_pivot.rotation.x = head_pitch
+	if spring_arm_3p != null:
+		spring_arm_3p.rotation.x = clampf(head_pitch * 0.65, deg_to_rad(-45.0), deg_to_rad(35.0))
 
 
 func _process(delta: float) -> void:
@@ -387,15 +424,17 @@ func _physics_process(delta: float) -> void:
 			_sync_carried_light_transform(delta)
 
 	if is_local_player_authority():
+		var ui_blocking_now: bool = _is_ui_blocking_gameplay_input()
+		_update_ui_focus_and_mouse_capture_guard(ui_blocking_now)
 		if (
 			state == State.CARRYING_LIGHT
-			and not _is_ui_blocking_gameplay_input()
+			and not ui_blocking_now
 			and InputMap.has_action("pocket_item")
 			and Input.is_action_just_pressed("pocket_item")
 		):
 			try_pocket_carried_light_item()
 		_update_voice_speaker_position()
-		_update_interaction_prompt_scan()
+		_step_throttled_prompt_scan(delta)
 		_handle_continuous_auto_fire()
 		_physics_move_local(delta)
 		_update_visceral_camera_trauma_and_low_hp(delta)
@@ -430,11 +469,33 @@ func _physics_move_local(delta: float) -> void:
 	var crouch_input: bool = false
 	var sprint_input: bool = false
 	var jump_input: bool = false
-	if not _is_ui_blocking_gameplay_input():
+	var ui_blocked: bool = _is_ui_blocking_gameplay_input()
+	if not ui_blocked:
 		input_vec = Input.get_vector("move_left", "move_right", "move_forward", "move_back")
-		crouch_input = Input.is_action_pressed("crouch")
-		sprint_input = Input.is_action_pressed("sprint")
 		jump_input = Input.is_action_just_pressed("jump")
+		if _cfg_toggle_crouch:
+			if Input.is_action_just_pressed("crouch"):
+				_crouch_toggle_latched = not (is_crouching or _crouch_toggle_latched)
+				_manual_crouch_override = false
+			if state not in [State.NORMAL, State.CARRYING_LIGHT]:
+				_crouch_toggle_latched = false
+			crouch_input = _crouch_toggle_latched
+		else:
+			_crouch_toggle_latched = false
+			crouch_input = Input.is_action_pressed("crouch")
+
+		if _cfg_toggle_sprint:
+			if Input.is_action_just_pressed("sprint"):
+				_sprint_toggle_latched = not _sprint_toggle_latched
+			if input_vec.length_squared() <= 0.01 or is_crouching or crouch_input or _sprint_exhausted_lock or not _can_sprint_now():
+				_sprint_toggle_latched = false
+			sprint_input = _sprint_toggle_latched
+		else:
+			_sprint_toggle_latched = false
+			sprint_input = Input.is_action_pressed("sprint")
+	else:
+		_sprint_toggle_latched = false
+		crouch_input = _crouch_toggle_latched if _cfg_toggle_crouch else false
 
 	if is_hidden_in_spot:
 		var wants_jump_exit: bool = (not _is_ui_blocking_gameplay_input()) and (jump_input or Input.is_action_pressed("jump"))
@@ -565,6 +626,7 @@ func set_crouch_state(enable_crouch: bool) -> bool:
 	if not enable_crouch and is_crouching and not _can_stand_up_safely():
 		return false
 	_manual_crouch_override = enable_crouch
+	_crouch_toggle_latched = enable_crouch if _cfg_toggle_crouch else false
 	is_crouching = enable_crouch
 	_apply_capsule_dimensions(enable_crouch or state == State.DOWNED_CRAWLING)
 	if head_pivot != null:
@@ -3027,13 +3089,14 @@ func get_landing_dip_offset() -> float:
 
 
 func get_target_fp_fov() -> float:
+	var base_fov_deg: float = clampf(_cfg_base_fov, 60.0, 110.0)
 	if state == State.DRIVING_CAR:
-		return BASE_FP_FOV
+		return base_fov_deg
 	if is_sprinting and not is_crouching and state in [State.NORMAL, State.CARRYING_LIGHT, State.CARRYING_HEAVY]:
-		return SPRINT_FP_FOV
+		return clampf(base_fov_deg + (SPRINT_FP_FOV - BASE_FP_FOV), 65.0, 115.0)
 	if is_crouching:
-		return CROUCH_FP_FOV
-	return BASE_FP_FOV
+		return clampf(base_fov_deg + (CROUCH_FP_FOV - BASE_FP_FOV), 55.0, 110.0)
+	return base_fov_deg
 
 
 func get_current_fp_fov() -> float:
@@ -3668,7 +3731,7 @@ func try_interact() -> bool:
 		if carried_heavy_node != null and carried_heavy_node.is_in_group("npc") and is_inside_tree() and get_tree() != null:
 			for hs in get_tree().get_nodes_in_group("hiding_spot"):
 				if hs is Node3D and (hs as Node3D).global_position.distance_to(global_position) <= 2.3 and hs.has_method("interact"):
-					if bool(hs.call("interact", self)):
+					if ModelLoaderHelper.call_target_bool_safe(hs, "interact", self):
 						return true
 		return false
 
@@ -3676,7 +3739,7 @@ func try_interact() -> bool:
 		var downed_target: Node = _get_raycast_interact_target()
 		if downed_target != null and (downed_target is TeamVan3D or downed_target.is_in_group("team_van") or downed_target.is_in_group("early_retreat_button")):
 			if downed_target.has_method("interact"):
-				return bool(downed_target.call("interact", self))
+				return ModelLoaderHelper.call_target_bool_safe(downed_target, "interact", self)
 		return try_use_medkit_self()
 
 	var target: Node = _get_raycast_interact_target()
@@ -3684,7 +3747,7 @@ func try_interact() -> bool:
 		if state in [State.NORMAL, State.CARRYING_LIGHT] and is_inside_tree() and get_tree() != null:
 			var best_hs: Node3D = _find_nearby_hiding_spot(1.85)
 			if best_hs != null and best_hs.has_method("interact"):
-				return bool(best_hs.call("interact", self))
+				return ModelLoaderHelper.call_target_bool_safe(best_hs, "interact", self)
 		return false
 
 	if target is PlayerController3D and target != self:
@@ -3704,13 +3767,7 @@ func try_interact() -> bool:
 
 
 func _call_target_interact_safe(target: Node) -> bool:
-	if target == null or not is_instance_valid(target) or not target.has_method("interact"):
-		return false
-	for md: Dictionary in target.get_method_list():
-		if str(md.get("name", "")) == "interact":
-			var argc: int = (md.get("args", []) as Array).size()
-			return bool(target.call("interact", self) if argc >= 1 else target.call("interact"))
-	return bool(target.call("interact", self))
+	return ModelLoaderHelper.call_target_bool_safe(target, "interact", self)
 
 
 func try_use_utility() -> bool:
@@ -3718,16 +3775,16 @@ func try_use_utility() -> bool:
 		return false
 	var target: Node = _get_raycast_interact_target()
 	if target != null and target.has_method("use_utility"):
-		return bool(target.call("use_utility", self))
+		return ModelLoaderHelper.call_target_bool_safe(target, "use_utility", self)
 	# If _get_raycast_interact_target pierced an open SearchableContainer3D to target a WorldItem3D inside,
 	# allow [F] (use_utility) to still close the enclosing open container cleanly!
 	var raw_col: Node = _get_raw_raycast_collider_node()
 	if raw_col != null and raw_col != target and raw_col.has_method("use_utility"):
-		return bool(raw_col.call("use_utility", self))
+		return ModelLoaderHelper.call_target_bool_safe(raw_col, "use_utility", self)
 	if target is WorldItem3D and target.get_parent() != null and target.get_parent().get_parent() != null:
 		var parent_cont: Node = target.get_parent().get_parent()
 		if not (target as WorldItem3D).detached_from_container and parent_cont.has_method("use_utility"):
-			return bool(parent_cont.call("use_utility", self))
+			return ModelLoaderHelper.call_target_bool_safe(parent_cont, "use_utility", self)
 	# Wave C2: [F] while holding light stolen loot packs into 4-slot TacticalDuffle!
 	if state == State.CARRYING_LIGHT and has_tactical_duffle():
 		return pack_carried_into_duffle()
@@ -3744,7 +3801,7 @@ func try_use_utility() -> bool:
 	if target == null and not is_hidden_in_spot and is_inside_tree() and get_tree() != null:
 		var best_hs: Node3D = _find_nearby_hiding_spot(1.85)
 		if best_hs != null and best_hs.has_method("interact"):
-			return bool(best_hs.call("interact", self))
+			return ModelLoaderHelper.call_target_bool_safe(best_hs, "interact", self)
 	return false
 
 
@@ -4371,6 +4428,31 @@ func _find_nearby_hiding_spot(max_horiz_dist: float = 1.85) -> Node3D:
 	return best
 
 
+func _step_throttled_prompt_scan(delta: float) -> void:
+	_prompt_scan_timer -= delta
+	var cur_light_id: int = carried_light_item.get_instance_id() if (carried_light_item != null and is_instance_valid(carried_light_item)) else 0
+	var cur_heavy_id: int = carried_heavy_node.get_instance_id() if (carried_heavy_node != null and is_instance_valid(carried_heavy_node)) else 0
+	if (
+		_prompt_scan_timer <= 0.0
+		or state != _last_prompt_state
+		or selected_slot != _last_prompt_slot
+		or is_hidden_in_spot != _last_prompt_hidden
+		or cur_light_id != _last_prompt_light_id
+		or cur_heavy_id != _last_prompt_heavy_id
+	):
+		_prompt_scan_timer = 0.05
+		_last_prompt_state = state
+		_last_prompt_slot = selected_slot
+		_last_prompt_hidden = is_hidden_in_spot
+		_last_prompt_light_id = cur_light_id
+		_last_prompt_heavy_id = cur_heavy_id
+		_update_interaction_prompt_scan()
+
+
+func _set_localized_prompt(raw_text: String) -> void:
+	current_prompt_text = ModelLoaderHelper.localize_prompt_key_badges(self, raw_text)
+
+
 func _update_interaction_prompt_scan() -> void:
 	if state == State.CUFFED_JAILED:
 		current_prompt_text = "Đang bị giam — Chờ đồng đội giải cứu!"
@@ -4379,10 +4461,10 @@ func _update_interaction_prompt_scan() -> void:
 		current_prompt_text = "Đang ngất do Khí Mê Điều Hòa — Chờ hồi tỉnh..."
 		return
 	if is_hidden_in_spot:
-		current_prompt_text = "[E] / [WASD] Chui ra khỏi chỗ nấp"
+		_set_localized_prompt("[E] / [WASD] Chui ra khỏi chỗ nấp")
 		return
 	if state == State.DRIVING_CAR:
-		current_prompt_text = "[E] Xuống xe  |  [V] Đổi góc nhìn 1st / 3rd (Xoay chuột 360°)"
+		_set_localized_prompt("[E] Xuống xe  |  [V] Đổi góc nhìn 1st / 3rd (Xoay chuột 360°)")
 		return
 	if state == State.CARRYING_HEAVY:
 		var carry_tgt: Node = _get_raycast_interact_target()
@@ -4395,13 +4477,9 @@ func _update_interaction_prompt_scan() -> void:
 			or carry_tgt.is_in_group("early_retreat_button")
 		):
 			if carry_tgt.has_method("get_interaction_prompt"):
-				var c_mlist: Array[Dictionary] = carry_tgt.get_method_list()
-				for c_md: Dictionary in c_mlist:
-					if str(c_md.get("name", "")) == "get_interaction_prompt":
-						var c_argc: int = (c_md.get("args", []) as Array).size()
-						current_prompt_text = str(carry_tgt.call("get_interaction_prompt", self) if c_argc >= 1 else carry_tgt.call("get_interaction_prompt"))
-						return
-		current_prompt_text = "[G] Thả / Ném vật nặng đang bê"
+				_set_localized_prompt(ModelLoaderHelper.call_target_prompt_safe(carry_tgt, self))
+				return
+		_set_localized_prompt("[G] Thả / Ném vật nặng đang bê")
 		return
 	if state == State.CARRYING_LIGHT:
 		var duffle_suffix: String = ""
@@ -4412,57 +4490,45 @@ func _update_interaction_prompt_scan() -> void:
 			if light_tgt is WorldItem3D:
 				var wi_tgt: WorldItem3D = light_tgt as WorldItem3D
 				if wi_tgt.is_heavy_two_handed or wi_tgt.is_light_carryable_loot():
-					current_prompt_text = "[B] Cất vật đang cầm vào túi  |  [G] Ném / Thả" + duffle_suffix
+					_set_localized_prompt("[B] Cất vật đang cầm vào túi  |  [G] Ném / Thả" + duffle_suffix)
 					return
 			if light_tgt.has_method("get_interaction_prompt"):
-				var l_mlist: Array[Dictionary] = light_tgt.get_method_list()
-				for l_md: Dictionary in l_mlist:
-					if str(l_md.get("name", "")) == "get_interaction_prompt":
-						var l_argc: int = (l_md.get("args", []) as Array).size()
-						current_prompt_text = str(light_tgt.call("get_interaction_prompt", self) if l_argc >= 1 else light_tgt.call("get_interaction_prompt"))
-						return
-		current_prompt_text = "[G] Ném / Thả  |  [B] Cất vào túi" + duffle_suffix
+				_set_localized_prompt(ModelLoaderHelper.call_target_prompt_safe(light_tgt, self))
+				return
+		_set_localized_prompt("[G] Ném / Thả  |  [B] Cất vào túi" + duffle_suffix)
 		return
 	if state == State.DOWNED_CRAWLING:
 		var dtgt: Node = _get_raycast_interact_target()
 		if dtgt != null and dtgt.has_method("get_interaction_prompt") and (dtgt is TeamVan3D or dtgt.is_in_group("team_van")):
-			current_prompt_text = str(dtgt.call("get_interaction_prompt"))
+			_set_localized_prompt(ModelLoaderHelper.call_target_prompt_safe(dtgt, self))
 		else:
-			current_prompt_text = "ĐANG BÒ LẾT — [E] Dùng Medkit tự cứu hoặc bò về Xe Tải!"
+			_set_localized_prompt("ĐANG BÒ LẾT — [E] Dùng Medkit tự cứu hoặc bò về Xe Tải!")
 		return
 
 	var target: Node = _get_raycast_interact_target()
 	if target == null:
 		var near_hs: Node3D = _find_nearby_hiding_spot(1.85)
 		if near_hs != null and near_hs.has_method("get_interaction_prompt"):
-			var nh_mlist: Array[Dictionary] = near_hs.get_method_list()
-			for nh_md: Dictionary in nh_mlist:
-				if str(nh_md.get("name", "")) == "get_interaction_prompt":
-					var nh_argc: int = (nh_md.get("args", []) as Array).size()
-					current_prompt_text = str(near_hs.call("get_interaction_prompt", self) if nh_argc >= 1 else near_hs.call("get_interaction_prompt"))
-					return
+			_set_localized_prompt(ModelLoaderHelper.call_target_prompt_safe(near_hs, self))
+			return
 		current_prompt_text = ""
 		return
 	if target is PlayerController3D and target != self and (target as PlayerController3D).is_downed_crawling():
-		current_prompt_text = "[E] Cứu đồng đội (Medkit) / Bê đồng đội (Khuân Nặng Cấp 1)"
+		_set_localized_prompt("[E] Cứu đồng đội (Medkit) / Bê đồng đội (Khuân Nặng Cấp 1)")
 		return
 	if target.has_method("get_interaction_prompt"):
-		var mlist: Array[Dictionary] = target.get_method_list()
-		for md: Dictionary in mlist:
-			if str(md.get("name", "")) == "get_interaction_prompt":
-				var argc: int = (md.get("args", []) as Array).size()
-				var base_prompt: String = str(target.call("get_interaction_prompt", self) if argc >= 1 else target.call("get_interaction_prompt"))
-				if (
-					target is WorldItem3D
-					and not (target as WorldItem3D).detached_from_container
-					and target.get_parent() != null
-					and target.get_parent().get_parent() is SearchableContainer3D
-				):
-					var enc_cont: SearchableContainer3D = target.get_parent().get_parent() as SearchableContainer3D
-					if enc_cont.is_open and not base_prompt.contains("[F] Đóng"):
-						base_prompt += " | [F] Đóng"
-				current_prompt_text = base_prompt
-				return
+		var base_prompt: String = ModelLoaderHelper.call_target_prompt_safe(target, self)
+		if (
+			target is WorldItem3D
+			and not (target as WorldItem3D).detached_from_container
+			and target.get_parent() != null
+			and target.get_parent().get_parent() is SearchableContainer3D
+		):
+			var enc_cont: SearchableContainer3D = target.get_parent().get_parent() as SearchableContainer3D
+			if enc_cont.is_open and not base_prompt.contains("[F] Đóng"):
+				base_prompt += " | [F] Đóng"
+		_set_localized_prompt(base_prompt)
+		return
 	current_prompt_text = ""
 
 
@@ -4520,27 +4586,126 @@ func _close_active_minigame_overlay() -> void:
 			return
 
 
+static func _read_node_bool_flag(node: Node, flag_name: String) -> bool:
+	if node == null or not is_instance_valid(node):
+		return false
+	if node.has_method(flag_name) and ModelLoaderHelper.get_cached_method_arg_count(node, flag_name) == 0:
+		return ModelLoaderHelper.to_bool_safe(node.call(flag_name), false)
+	return ModelLoaderHelper.to_bool_safe(node.get(flag_name), false)
+
+
 func _is_ui_blocking_gameplay_input() -> bool:
 	if not is_inside_tree() or get_tree() == null:
 		return false
 	if _is_minigame_overlay_active():
 		return true
 	var ns: Node = get_tree().get_first_node_in_group("night_summary_ui")
-	if ns != null and "is_open" in ns and bool(ns.get("is_open")):
+	if _read_node_bool_flag(ns, "is_open"):
 		return true
 	var term: Node = get_tree().get_first_node_in_group("hideout_terminals_ui")
-	if term != null and "is_open" in term and bool(term.get("is_open")):
+	if _read_node_bool_flag(term, "is_open"):
 		return true
 	var pause_ui: Node = get_tree().get_first_node_in_group("pause_menu_ui")
-	if pause_ui != null and "is_open" in pause_ui and bool(pause_ui.get("is_open")):
-		return true
+	if pause_ui != null:
+		if _read_node_bool_flag(pause_ui, "is_open"):
+			return true
+		if _read_node_bool_flag(pause_ui, "is_settings_open"):
+			return true
+	for s_ui: Node in get_tree().get_nodes_in_group("settings_ui"):
+		if s_ui == null or not is_instance_valid(s_ui):
+			continue
+		if _read_node_bool_flag(s_ui, "is_open"):
+			return true
+		if not ("is_open" in s_ui):
+			if s_ui is CanvasItem and (s_ui as CanvasItem).is_visible_in_tree():
+				return true
+			if s_ui is CanvasLayer and (s_ui as CanvasLayer).visible:
+				return true
 	var hud: Node = get_tree().get_first_node_in_group("hud")
 	if hud != null:
-		if "_chat_open" in hud and bool(hud.get("_chat_open")):
+		if _read_node_bool_flag(hud, "_chat_open"):
 			return true
-		if "is_pause_menu_open" in hud and bool(hud.get("is_pause_menu_open")):
+		if _read_node_bool_flag(hud, "is_pause_menu_open"):
+			return true
+	var vp: Viewport = get_viewport()
+	if vp != null:
+		var focus_ctrl: Control = vp.gui_get_focus_owner()
+		if focus_ctrl is LineEdit or focus_ctrl is TextEdit:
 			return true
 	return false
+
+
+func _update_ui_focus_and_mouse_capture_guard(ui_blocking_now: bool) -> void:
+	if _was_ui_blocking_prev and not ui_blocking_now:
+		# A modal/overlay (SettingsUI, PauseMenuUI, HideoutTerminalsUI, MinigameManagerUI) just closed:
+		# restore MOUSE_MODE_CAPTURED on live displays so camera/input can never stay frozen!
+		_prompt_scan_timer = 0.0
+		if (
+			DisplayServer.get_name() != "headless"
+			and is_inside_tree()
+			and get_tree() != null
+			and get_tree().get_first_node_in_group("main_menu_ui") == null
+			and state != State.CUFFED_JAILED
+		):
+			Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+	elif ui_blocking_now:
+		if not _was_ui_blocking_prev:
+			_sprint_toggle_latched = false
+			is_sprinting = false
+		if DisplayServer.get_name() != "headless" and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
+			Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	_was_ui_blocking_prev = ui_blocking_now
+
+
+func _connect_settings_manager() -> void:
+	var sm: Node = ModelLoaderHelper.get_autoload(self, "SettingsManager")
+	if sm == null:
+		return
+	var cb := Callable(self, "_on_settings_manager_changed")
+	if sm.has_signal("settings_changed") and not sm.is_connected("settings_changed", cb):
+		sm.connect("settings_changed", cb)
+	if sm.has_signal("keybind_changed") and not sm.is_connected("keybind_changed", cb):
+		sm.connect("keybind_changed", cb)
+
+
+func _on_settings_manager_changed(_a: Variant = null, _b: Variant = null, _c: Variant = null, _d: Variant = null) -> void:
+	sync_from_settings_manager()
+	_prompt_scan_timer = 0.0
+	if is_inside_tree() and is_local_player_authority():
+		_update_interaction_prompt_scan()
+
+
+func sync_from_settings_manager() -> void:
+	_cfg_mouse_sens_mult = clampf(
+		ModelLoaderHelper.to_float_safe(ModelLoaderHelper.read_setting(self, "controls", "mouse_sensitivity", 1.0), 1.0),
+		0.1,
+		4.0
+	)
+	_cfg_invert_y = ModelLoaderHelper.to_bool_safe(ModelLoaderHelper.read_setting(self, "controls", "invert_y", false), false)
+	var new_toggle_crouch: bool = ModelLoaderHelper.to_bool_safe(
+		ModelLoaderHelper.read_setting(self, "controls", "toggle_crouch", false),
+		false
+	)
+	var new_toggle_sprint: bool = ModelLoaderHelper.to_bool_safe(
+		ModelLoaderHelper.read_setting(self, "controls", "toggle_sprint", false),
+		false
+	)
+	if not new_toggle_crouch:
+		_crouch_toggle_latched = false
+	if not new_toggle_sprint:
+		_sprint_toggle_latched = false
+	_cfg_toggle_crouch = new_toggle_crouch
+	_cfg_toggle_sprint = new_toggle_sprint
+	var prev_fov: float = _cfg_base_fov
+	_cfg_base_fov = clampf(
+		ModelLoaderHelper.to_float_safe(ModelLoaderHelper.read_setting(self, "graphics", "base_fov", BASE_FP_FOV), BASE_FP_FOV),
+		60.0,
+		110.0
+	)
+	if fp_camera != null and absf(_cfg_base_fov - prev_fov) > 0.01:
+		fp_camera.fov = get_target_fp_fov()
+	if tp_camera != null and absf(_cfg_base_fov - prev_fov) > 0.01:
+		tp_camera.fov = _cfg_base_fov
 
 
 func _connect_profile_signals() -> void:

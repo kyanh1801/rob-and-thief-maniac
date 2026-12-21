@@ -51,6 +51,248 @@ static func register_tree_exit_cleanup(tree: SceneTree) -> void:
 		tree.root.tree_exiting.connect(cb)
 
 
+## Enables GPU Forward+ clustered-light distance fade on an OmniLight3D / SpotLight3D (`22..32m` begin, `8..12m` fade) and records base distances for live `SettingsManager.view_distance_scale` scaling.
+static func configure_light_distance_fade(light: Light3D, fade_begin: float = 28.0, fade_length: float = 10.0) -> void:
+	if light == null or light is DirectionalLight3D:
+		return
+	light.distance_fade_enabled = true
+	light.distance_fade_begin = fade_begin
+	light.distance_fade_length = fade_length
+	light.distance_fade_shadow = maxf(14.0, fade_begin * 0.72)
+	light.set_meta("base_light_fade_begin", fade_begin)
+	light.set_meta("base_light_fade_length", fade_length)
+
+
+## Applies smart GPU `visibility_range_end` culling recursively across all `GeometryInstance3D` descendants of a prop/MultiMesh without compiling extra dither shader RIDs.
+static func apply_visibility_range_recursive(node: Node, max_dist: float) -> void:
+	if node == null or max_dist <= 0.01:
+		return
+	if node is GeometryInstance3D:
+		var gi: GeometryInstance3D = node as GeometryInstance3D
+		gi.visibility_range_end = max_dist
+		gi.visibility_range_end_margin = 0.0
+		gi.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_DISABLED
+		gi.set_meta("base_visibility_range_end", max_dist)
+	for ch: Node in node.get_children():
+		apply_visibility_range_recursive(ch, max_dist)
+
+
+const SCENE_VISUAL_KEYS: Array[String] = [
+	"quality_preset",
+	"shadow_quality",
+	"ssao_enabled",
+	"glow_enabled",
+	"ssr_enabled",
+	"view_distance_scale",
+	"grass_density",
+	"all",
+]
+
+
+## Returns true only when a `SettingsManager.settings_changed(section, key, ...)` event affects 3D map nodes (`0` walks on `base_fov`, `show_fps_overlay`, `render_scale`, `msaa`, `fps_cap`, `vsync`).
+static func is_scene_visual_setting(section: String, key: String, sm: Node = null) -> bool:
+	if sm != null and "_applying_preset" in sm and bool(sm.get("_applying_preset")):
+		return false
+	if section == "all":
+		return true
+	if section != "graphics":
+		return false
+	return SCENE_VISUAL_KEYS.has(key)
+
+
+## Fast O(1) group update for firefly/dust motes when `SettingsManager.apply_graphics_to_scene(tree.current_scene)` has ALREADY performed the single 1x 3D scene walk.
+static func sync_motes_fast_after_manager_pass(scene_root: Node) -> void:
+	if scene_root == null or not is_instance_valid(scene_root) or not scene_root.is_inside_tree():
+		return
+	var tree: SceneTree = scene_root.get_tree()
+	if tree == null:
+		return
+	var sm: Node = AutoloadBridge.get_autoload(tree, "SettingsManager")
+	var grass_dens: float = 1.0
+	var view_scale: float = 1.0
+	if sm != null:
+		if "grass_density" in sm:
+			grass_dens = clampf(float(sm.get("grass_density")), 0.20, 1.00)
+		if "view_distance_scale" in sm:
+			view_scale = clampf(float(sm.get("view_distance_scale")), 0.50, 1.25)
+	for grp: String in ["firefly_motes", "ambient_dust_motes"]:
+		for n: Node in tree.get_nodes_in_group(grp):
+			if n is MultiMeshInstance3D and (n == scene_root or scene_root.is_ancestor_of(n)):
+				var mmi: MultiMeshInstance3D = n as MultiMeshInstance3D
+				if mmi.multimesh != null and mmi.multimesh.instance_count > 0:
+					mmi.multimesh.visible_instance_count = (
+						mmi.multimesh.instance_count
+						if grass_dens >= 0.995
+						else clampi(roundi(float(mmi.multimesh.instance_count) * grass_dens), 1, mmi.multimesh.instance_count)
+					)
+				if mmi.has_meta("base_visibility_range_end"):
+					mmi.visibility_range_end = maxf(8.0, float(mmi.get_meta("base_visibility_range_end")) * view_scale)
+					mmi.visibility_range_end_margin = 0.0
+					mmi.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_DISABLED
+
+
+## Synchronizes live 3D map GPU settings in a single `1x` recursive pass (light distance fade scaling + grass/mote MultiMesh density + directional shadow splits + D3D12 zero-RID-leak ReflectionProbe guard).
+static func apply_live_scene_graphics(scene_root: Node) -> void:
+	if scene_root == null or not is_instance_valid(scene_root):
+		return
+	var tree: SceneTree = scene_root.get_tree() if scene_root.is_inside_tree() else null
+	var sm: Node = AutoloadBridge.get_autoload(tree, "SettingsManager") if tree != null else null
+
+	var view_scale: float = 1.0
+	var grass_dens: float = 1.0
+	var ssao_on: bool = true
+	var glow_on: bool = true
+	var ssr_on: bool = false
+	var shad_q: int = 2
+	if sm != null:
+		if "view_distance_scale" in sm:
+			view_scale = clampf(float(sm.get("view_distance_scale")), 0.50, 1.25)
+		if "grass_density" in sm:
+			grass_dens = clampf(float(sm.get("grass_density")), 0.20, 1.00)
+		if "ssao_enabled" in sm:
+			ssao_on = bool(sm.get("ssao_enabled"))
+		if "glow_enabled" in sm:
+			glow_on = bool(sm.get("glow_enabled"))
+		if "ssr_enabled" in sm:
+			ssr_on = bool(sm.get("ssr_enabled"))
+		if "shadow_quality" in sm:
+			shad_q = int(sm.get("shadow_quality"))
+
+	var is_d3d12: bool = RenderingServer.get_current_rendering_driver_name().to_lower().contains("d3d12")
+	var is_secret_vault: bool = (
+		("map_preset" in scene_root and str(scene_root.get("map_preset")) == "secret_vault")
+		or scene_root.name.to_lower().contains("secretvault")
+		or scene_root.name.to_lower().contains("secret_vault")
+	)
+	_sync_map_gpu_budgets_recursive(
+		scene_root,
+		view_scale,
+		grass_dens,
+		is_d3d12,
+		sm != null,
+		ssao_on,
+		glow_on,
+		ssr_on,
+		shad_q,
+		is_secret_vault
+	)
+
+
+static func _sync_map_gpu_budgets_recursive(
+	node: Node,
+	view_scale: float,
+	grass_dens: float,
+	is_d3d12: bool,
+	has_sm: bool,
+	ssao_on: bool,
+	glow_on: bool,
+	ssr_on: bool,
+	shad_q: int,
+	is_secret_vault: bool
+) -> void:
+	if node == null or not is_instance_valid(node):
+		return
+
+	if node is ReflectionProbe:
+		if is_d3d12:
+			(node as ReflectionProbe).visible = false
+	elif node is WorldEnvironment and has_sm:
+		var we: WorldEnvironment = node as WorldEnvironment
+		if we.environment != null:
+			we.environment.ssao_enabled = ssao_on
+			we.environment.glow_enabled = glow_on
+			we.environment.ssr_enabled = false if is_secret_vault else ssr_on
+	elif node is DirectionalLight3D and has_sm:
+		var dl: DirectionalLight3D = node as DirectionalLight3D
+		if shad_q <= 0:
+			dl.shadow_enabled = false
+		else:
+			dl.shadow_enabled = true
+			if shad_q == 1:
+				dl.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
+				dl.directional_shadow_max_distance = 50.0
+			elif shad_q == 2:
+				dl.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
+				dl.directional_shadow_max_distance = 72.0
+			else:
+				dl.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
+				dl.directional_shadow_max_distance = 110.0
+	elif node is OmniLight3D or node is SpotLight3D:
+		var lt: Light3D = node as Light3D
+		if has_sm:
+			if not lt.has_meta("base_shadow_enabled"):
+				lt.set_meta("base_shadow_enabled", lt.shadow_enabled)
+			var orig_shad: bool = bool(lt.get_meta("base_shadow_enabled", false))
+			lt.shadow_enabled = false if shad_q <= 1 else orig_shad
+		var lname_lt: String = lt.name.to_lower()
+		var is_player_flashlight: bool = lname_lt.contains("playerflashlight") or lname_lt.contains("fpflashlight")
+		if not is_player_flashlight:
+			if not lt.has_meta("base_light_fade_begin"):
+				var auto_range: float = 10.0
+				if lt is OmniLight3D:
+					auto_range = (lt as OmniLight3D).omni_range
+				elif lt is SpotLight3D:
+					auto_range = (lt as SpotLight3D).spot_range
+				var default_begin: float = clampf(maxf(22.0, auto_range * 2.0), 22.0, 32.0)
+				configure_light_distance_fade(lt, default_begin, 10.0)
+			var base_b: float = float(lt.get_meta("base_light_fade_begin", 28.0))
+			var base_l: float = float(lt.get_meta("base_light_fade_length", 10.0))
+			var scaled_b: float = maxf(12.0, base_b * view_scale)
+			lt.distance_fade_enabled = true
+			lt.distance_fade_begin = scaled_b
+			lt.distance_fade_length = maxf(5.0, base_l * view_scale)
+			lt.distance_fade_shadow = maxf(10.0, scaled_b * 0.72)
+	elif node is MultiMeshInstance3D:
+		var mmi: MultiMeshInstance3D = node as MultiMeshInstance3D
+		var lname: String = mmi.name.to_lower()
+		var is_scalable_foliage_or_motes: bool = (
+			not lname.contains("starfield")
+			and (
+				lname.contains("grass")
+				or mmi.is_in_group("wind_grass")
+				or mmi.has_meta("is_wind_grass")
+				or mmi.is_in_group("firefly_motes")
+				or mmi.is_in_group("ambient_dust_motes")
+			)
+		)
+		if is_scalable_foliage_or_motes and mmi.multimesh != null and mmi.multimesh.instance_count > 0:
+			if grass_dens >= 0.995:
+				mmi.multimesh.visible_instance_count = mmi.multimesh.instance_count
+			else:
+				mmi.multimesh.visible_instance_count = clampi(
+					roundi(float(mmi.multimesh.instance_count) * grass_dens),
+					1,
+					mmi.multimesh.instance_count
+				)
+		if mmi.has_meta("base_visibility_range_end"):
+			var base_mm_end: float = float(mmi.get_meta("base_visibility_range_end"))
+			mmi.visibility_range_end = maxf(8.0, base_mm_end * view_scale)
+			mmi.visibility_range_end_margin = 0.0
+			mmi.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_DISABLED
+	elif node is GeometryInstance3D:
+		var gi: GeometryInstance3D = node as GeometryInstance3D
+		if gi.has_meta("base_visibility_range_end"):
+			var base_gi_end: float = float(gi.get_meta("base_visibility_range_end"))
+			gi.visibility_range_end = maxf(6.0, base_gi_end * view_scale)
+			if gi.material_override is ShaderMaterial or gi is Label3D:
+				gi.visibility_range_end_margin = 0.0
+				gi.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_DISABLED
+
+	for ch: Node in node.get_children():
+		_sync_map_gpu_budgets_recursive(
+			ch,
+			view_scale,
+			grass_dens,
+			is_d3d12,
+			has_sm,
+			ssao_on,
+			glow_on,
+			ssr_on,
+			shad_q,
+			is_secret_vault
+		)
+
+
 static func make_insider_ping_material() -> ShaderMaterial:
 	var sh: Shader = _insider_ping_shader_cache
 	if sh == null:
@@ -770,6 +1012,7 @@ static func add_furniture_prop(
 	else:
 		_build_procedural_prop_fallback(body, glb_path, collider_size, fallback_color)
 
+	apply_visibility_range_recursive(body, 36.0)
 	parent.add_child(body)
 	return body
 
@@ -814,6 +1057,8 @@ static func add_scenic_prop(
 		else:
 			_build_procedural_prop_fallback(body, glb_path, collider_size * uniform_scale, fallback_color)
 
+		if not glb_path.ends_with("_tree.glb"):
+			apply_visibility_range_recursive(body, 38.0)
 		parent.add_child(body)
 		return body
 
@@ -828,6 +1073,8 @@ static func add_scenic_prop(
 		holder.add_child(glb_vis)
 	else:
 		_build_procedural_prop_fallback(holder, glb_path, collider_size * uniform_scale, fallback_color)
+	if not glb_path.ends_with("_tree.glb"):
+		apply_visibility_range_recursive(holder, 38.0)
 	parent.add_child(holder)
 	return holder
 
@@ -1090,6 +1337,7 @@ static func add_framed_wall_art(
 	add_static_box(art, "Canvas", Vector3(0.0, 0.0, 0.020), Vector3(size_wh.x - 0.16, size_wh.y - 0.16, 0.016), canvas_mat, false)
 	add_static_box(art, "ArtAccent", Vector3(0.0, -size_wh.y * 0.13, 0.026), Vector3(size_wh.x - 0.22, size_wh.y * 0.26, 0.014), accent_mat, false)
 	add_static_box(art, "GalleryBrassBar", Vector3(0.0, size_wh.y * 0.5 + 0.06, 0.06), Vector3(size_wh.x * 0.46, 0.03, 0.04), brass_mat, false)
+	apply_visibility_range_recursive(art, 32.0)
 	return art
 
 
@@ -1137,6 +1385,7 @@ static func add_window_curtains_x(
 				fabric_mat,
 				false
 			)
+	apply_visibility_range_recursive(c_root, 32.0)
 	return c_root
 
 
@@ -1174,7 +1423,10 @@ static func spawn_physics_clutter_prop(
 		elif inst.has_method("configure_prop_kind"):
 			inst.call("configure_prop_kind", prop_kind)
 		if inst is RigidBody3D:
-			(inst as RigidBody3D).sleeping = true
+			var rb_inst: RigidBody3D = inst as RigidBody3D
+			rb_inst.can_sleep = true
+			rb_inst.sleeping = true
+		apply_visibility_range_recursive(inst, 32.0)
 		return inst
 
 	# Safe sleeping RigidBody3D fallback if physics_clutter_prop_3d is not yet compiled on disk
@@ -1212,6 +1464,8 @@ static func spawn_physics_clutter_prop(
 		rb.add_child(glb_n)
 	else:
 		add_static_box(rb, "ClutterFallbackMesh", Vector3(0.0, bsize.y * 0.5, 0.0), bsize, make_flat_mat(Color(0.76, 0.46, 0.20), 0.72, 0.08), false)
+	rb.can_sleep = true
+	apply_visibility_range_recursive(rb, 32.0)
 	parent.add_child(rb)
 	return rb
 
@@ -1260,6 +1514,7 @@ static func add_hanging_industrial_lamp(
 	spot.spot_angle = spot_angle
 	spot.spot_attenuation = 1.15
 	spot.shadow_enabled = false
+	configure_light_distance_fade(spot, 30.0, 10.0)
 	fixture.add_child(spot)
 
 	var fill: OmniLight3D = OmniLight3D.new()
@@ -1269,8 +1524,10 @@ static func add_hanging_industrial_lamp(
 	fill.light_energy = spot_energy * 0.14
 	fill.omni_range = spot_range * 0.50
 	fill.omni_attenuation = 1.45
+	configure_light_distance_fade(fill, 24.0, 8.0)
 	fixture.add_child(fill)
 
+	apply_visibility_range_recursive(fixture, 44.0)
 	return fixture
 
 
@@ -1335,6 +1592,7 @@ static func add_street_lamp(parent: Node3D, node_name: String, pos: Vector3, lig
 	spot.light_energy = 2.0
 	spot.spot_range = 15.0
 	spot.spot_angle = 58.0
+	configure_light_distance_fade(spot, 32.0, 12.0)
 	root_n.add_child(spot)
 
 	var omni: OmniLight3D = OmniLight3D.new()
@@ -1343,6 +1601,7 @@ static func add_street_lamp(parent: Node3D, node_name: String, pos: Vector3, lig
 	omni.light_color = light_color
 	omni.light_energy = 0.85
 	omni.omni_range = 12.5
+	configure_light_distance_fade(omni, 30.0, 10.0)
 	root_n.add_child(omni)
 
 	# Subtle warm volumetric light-shaft cone halo under streetlamp (Fresnel + camera near-fade shader -> 0 hard clipping!)
@@ -1360,6 +1619,7 @@ static func add_street_lamp(parent: Node3D, node_name: String, pos: Vector3, lig
 	halo_mi.position = Vector3(arm_dir * 0.78, 2.36, 0.0)
 	halo_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	halo_mi.material_override = make_volumetric_beam_material(light_color)
+	apply_visibility_range_recursive(halo_mi, 44.0)
 	root_n.add_child(halo_mi)
 	return root_n
 
@@ -1529,7 +1789,10 @@ static func populate_lawn_grass_multimesh(
 	mmi.multimesh = mm
 	mmi.material_override = g_mat
 	mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mmi.add_to_group("wind_grass")
+	mmi.set_meta("is_wind_grass", true)
 	mmi.set_meta("grass_transforms", valid_xforms)
+	apply_visibility_range_recursive(mmi, 36.0)
 	parent.add_child(mmi)
 	return mmi
 
@@ -1620,6 +1883,7 @@ void fragment() {
 	mmi.material_override = _firefly_mat_cache
 	mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	mmi.add_to_group("firefly_motes")
+	apply_visibility_range_recursive(mmi, 26.0)
 	parent.add_child(mmi)
 	return mmi
 
@@ -1689,6 +1953,7 @@ void fragment() {
 	mmi.material_override = inst_mat
 	mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	mmi.add_to_group("ambient_dust_motes")
+	apply_visibility_range_recursive(mmi, 26.0)
 	parent.add_child(mmi)
 	return mmi
 
@@ -1939,6 +2204,7 @@ static func add_wooden_pallet_stack(
 	cs.position = Vector3(0.0, total_h * 0.5, 0.0)
 	col_body.add_child(cs)
 	p_root.add_child(col_body)
+	apply_visibility_range_recursive(p_root, 38.0)
 	return p_root
 
 
@@ -1993,6 +2259,7 @@ static func add_industrial_oil_drum(
 		body.add_child(hoop_mi)
 
 	add_static_box(body, "BungPlug", Vector3(0.14, 0.875, -0.06), Vector3(0.06, 0.03, 0.06), rim_mat, false)
+	apply_visibility_range_recursive(body, 38.0)
 	return body
 
 
@@ -2043,6 +2310,7 @@ static func add_safety_bollard(
 		band_mi.position = Vector3(0.0, band_y, 0.0)
 		band_mi.material_override = dark_mat
 		body.add_child(band_mi)
+	apply_visibility_range_recursive(body, 38.0)
 	return body
 
 
@@ -2073,6 +2341,7 @@ static func add_wall_conduit_pipe_run(
 	for t_clamp: float in [0.25, 0.50, 0.75]:
 		var cp: Vector3 = start_pos.lerp(end_pos, t_clamp)
 		add_static_box(run_root, "SaddleClamp_%d" % int(t_clamp * 100.0), cp, Vector3(0.085, 0.085, 0.085), clamp_mat, false)
+	apply_visibility_range_recursive(run_root, 36.0)
 	return run_root
 
 
@@ -2134,6 +2403,7 @@ static func add_backlit_facade_window_z(
 		spill.light_specular = 0.10
 		spill.omni_range = 3.8
 		spill.omni_attenuation = 1.35
+		configure_light_distance_fade(spill, 24.0, 8.0)
 		w_root.add_child(spill)
 	return w_root
 
@@ -2165,6 +2435,7 @@ static func add_porch_wall_sconce_z(
 	omni.light_energy = 0.48
 	omni.light_specular = 0.12
 	omni.omni_range = 4.2
+	configure_light_distance_fade(omni, 25.0, 9.0)
 	sc_root.add_child(omni)
 	return sc_root
 
@@ -2335,6 +2606,7 @@ static func add_laser_hazard_floor_striping(
 			for i: int in range(stripe_cnt):
 				var px: float = -span_len * 0.5 + (float(i) + 0.5) * (span_len / float(stripe_cnt))
 				add_static_box(h_root, "AmberBar_%s_%d" % [s_tag, i], Vector3(px, 0.004, side_s * offset_from_beam), Vector3(0.20, 0.012, 0.24), amber_stripe_mat, false)
+	apply_visibility_range_recursive(h_root, 32.0)
 	return h_root
 
 

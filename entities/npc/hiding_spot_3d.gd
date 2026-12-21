@@ -173,7 +173,7 @@ func try_hide_corpse(peer_id: int, npc: NPCBrain3D) -> bool:
 	return true
 
 
-func interact(player: Node) -> bool:
+func interact(player: Node = null) -> bool:
 	if player == null or not is_instance_valid(player):
 		return false
 
@@ -216,7 +216,15 @@ func interact(player: Node) -> bool:
 	var spot_pos: Vector3 = global_position if is_inside_tree() else position
 	var entered: bool = false
 	if player.has_method("enter_hiding_spot"):
-		entered = bool(player.call("enter_hiding_spot", spot_pos, spot_name_vi))
+		var enter_arity: Vector2i = NPCBrain3D.get_cached_method_arity(player, "enter_hiding_spot")
+		var enter_res: Variant = null
+		if enter_arity.y >= 2:
+			enter_res = player.call("enter_hiding_spot", spot_pos, spot_name_vi)
+		elif enter_arity.y == 1:
+			enter_res = player.call("enter_hiding_spot", spot_pos)
+		else:
+			enter_res = player.call("enter_hiding_spot")
+		entered = bool(enter_res) if enter_res != null else true
 	elif "is_hidden_in_spot" in player:
 		player.set("is_hidden_in_spot", true)
 		entered = true

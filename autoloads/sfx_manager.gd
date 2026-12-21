@@ -8,6 +8,7 @@ extends Node
 signal sfx_played(sfx_id: String, is_3d: bool, world_pos: Vector3)
 
 const BUS_SFX: String = "SFX"
+const BUS_AMBIENCE: String = "Ambience"
 const SFX_DIR: String = "res://assets/audio/sfx/"
 const UI_POOL_SIZE: int = 8
 const SPATIAL_POOL_SIZE: int = 16
@@ -15,6 +16,7 @@ const SYNTH_MIX_RATE: int = 22050
 
 var master_volume_linear: float = 1.0
 var sfx_volume_linear: float = 1.0
+var ambience_volume_linear: float = 1.0
 var play_count: int = 0
 var last_played_sfx_id: String = ""
 
@@ -30,6 +32,7 @@ var _shutting_down: bool = false
 func _ready() -> void:
 	_rng.randomize()
 	_ensure_sfx_bus()
+	_ensure_ambience_bus()
 	_build_pools()
 
 
@@ -48,6 +51,16 @@ func _ensure_sfx_bus() -> int:
 		AudioServer.add_bus()
 		idx = AudioServer.bus_count - 1
 		AudioServer.set_bus_name(idx, BUS_SFX)
+		AudioServer.set_bus_send(idx, "Master")
+	return idx
+
+
+func _ensure_ambience_bus() -> int:
+	var idx: int = AudioServer.get_bus_index(BUS_AMBIENCE)
+	if idx == -1:
+		AudioServer.add_bus()
+		idx = AudioServer.bus_count - 1
+		AudioServer.set_bus_name(idx, BUS_AMBIENCE)
 		AudioServer.set_bus_send(idx, "Master")
 	return idx
 
@@ -86,6 +99,9 @@ func safe_shutdown_sfx() -> void:
 	var sfx_idx: int = AudioServer.get_bus_index(BUS_SFX)
 	if sfx_idx >= 0:
 		AudioServer.set_bus_mute(sfx_idx, true)
+	var amb_idx: int = AudioServer.get_bus_index(BUS_AMBIENCE)
+	if amb_idx >= 0:
+		AudioServer.set_bus_mute(amb_idx, true)
 	AudioServer.unlock()
 
 
@@ -94,6 +110,7 @@ func set_master_volume_linear(val: float) -> void:
 	var master_idx: int = AudioServer.get_bus_index("Master")
 	if master_idx >= 0:
 		if master_volume_linear <= 0.001:
+			AudioServer.set_bus_volume_db(master_idx, -80.0)
 			AudioServer.set_bus_mute(master_idx, true)
 		else:
 			AudioServer.set_bus_mute(master_idx, false)
@@ -109,6 +126,7 @@ func set_sfx_volume_linear(val: float) -> void:
 	var sfx_idx: int = _ensure_sfx_bus()
 	if sfx_idx >= 0:
 		if sfx_volume_linear <= 0.001:
+			AudioServer.set_bus_volume_db(sfx_idx, -80.0)
 			AudioServer.set_bus_mute(sfx_idx, true)
 		else:
 			AudioServer.set_bus_mute(sfx_idx, false)
@@ -117,6 +135,22 @@ func set_sfx_volume_linear(val: float) -> void:
 
 func get_sfx_volume_linear() -> float:
 	return sfx_volume_linear
+
+
+func set_ambience_volume_linear(val: float) -> void:
+	ambience_volume_linear = clampf(val, 0.0, 1.5)
+	var amb_idx: int = _ensure_ambience_bus()
+	if amb_idx >= 0:
+		if ambience_volume_linear <= 0.001:
+			AudioServer.set_bus_volume_db(amb_idx, -80.0)
+			AudioServer.set_bus_mute(amb_idx, true)
+		else:
+			AudioServer.set_bus_mute(amb_idx, false)
+			AudioServer.set_bus_volume_db(amb_idx, linear_to_db(ambience_volume_linear))
+
+
+func get_ambience_volume_linear() -> float:
+	return ambience_volume_linear
 
 
 func has_sfx(sfx_id: String) -> bool:

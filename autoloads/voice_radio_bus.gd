@@ -13,6 +13,7 @@ signal radio_state_changed(peer_id: int, is_transmitting: bool)
 signal voice_packet_received(sender_peer_id: int, via_walkie_talkie: bool, speaker_pos: Vector3)
 
 const BUS_SFX: String = "SFX"
+const BUS_AMBIENCE: String = "Ambience"
 const BUS_VOICE_PROXIMITY: String = "VoiceProximity"
 const BUS_RADIO_WALKIE: String = "RadioWalkie"
 const BUS_MIC_CAPTURE_MUTED: String = "MicCaptureMuted"
@@ -30,6 +31,7 @@ const MAX_PROXIMITY_DISTANCE: float = 22.0
 var mic_monitoring_enabled: bool = true
 var is_mic_muted: bool = false
 var noise_gate_offset_db: float = 0.0
+var voice_volume_linear: float = 1.0
 var current_mic_db: float = -80.0
 var current_mic_normalized: float = 0.0
 var current_voice_noise_radius: float = 0.0
@@ -103,7 +105,7 @@ func safe_shutdown_audio() -> void:
 	_peer_proximity_players.clear()
 
 	AudioServer.lock()
-	for bus_name: String in [BUS_MIC_CAPTURE_MUTED, BUS_VOICE_PROXIMITY, BUS_RADIO_WALKIE]:
+	for bus_name: String in [BUS_MIC_CAPTURE_MUTED, BUS_VOICE_PROXIMITY, BUS_RADIO_WALKIE, BUS_AMBIENCE]:
 		var b_idx: int = AudioServer.get_bus_index(bus_name)
 		if b_idx >= 0:
 			AudioServer.set_bus_mute(b_idx, true)
@@ -117,6 +119,7 @@ func safe_shutdown_audio() -> void:
 
 func _setup_audio_buses() -> void:
 	_ensure_bus(BUS_SFX, "Master", false)
+	_ensure_bus(BUS_AMBIENCE, "Master", false)
 	_ensure_bus(BUS_VOICE_PROXIMITY, "Master", false)
 	_ensure_bus(BUS_RADIO_WALKIE, "Master", false)
 	var mic_bus_idx: int = _ensure_bus(BUS_MIC_CAPTURE_MUTED, "Master", true)
@@ -182,10 +185,23 @@ func _is_typing_in_text_input() -> bool:
 	return focused is LineEdit or focused is TextEdit
 
 
+func _is_blocking_ui_modal_active() -> bool:
+	if _is_typing_in_text_input():
+		return true
+	if not is_inside_tree():
+		return false
+	var tree: SceneTree = get_tree()
+	if tree == null:
+		return false
+	if tree.paused:
+		return true
+	return AutoloadBridge.is_any_blocking_modal_open(tree)
+
+
 func _poll_mic_mute_hotkey() -> void:
 	if not InputMap.has_action("toggle_mic_mute"):
 		return
-	if Input.is_action_just_pressed("toggle_mic_mute") and not _is_typing_in_text_input():
+	if Input.is_action_just_pressed("toggle_mic_mute") and not _is_blocking_ui_modal_active():
 		toggle_mic_mute()
 
 
@@ -195,7 +211,7 @@ func _poll_radio_ptt_input() -> void:
 	var local_id: int = NetworkManager.get_local_peer_id() if NetworkManager != null else 1
 	var wants_ptt: bool = (
 		not is_mic_muted
-		and not _is_typing_in_text_input()
+		and not _is_blocking_ui_modal_active()
 		and Input.is_action_pressed("push_to_radio")
 	)
 	if wants_ptt != is_radio_transmitting:
@@ -215,6 +231,23 @@ func get_noise_gate_offset_db() -> float:
 
 func get_effective_whisper_threshold_db() -> float:
 	return clampf(WHISPER_SAFE_THRESHOLD_DB + noise_gate_offset_db, -55.0, -6.0)
+
+
+func set_voice_volume_linear(val: float) -> void:
+	voice_volume_linear = clampf(val, 0.0, 1.5)
+	for bus_name: String in [BUS_VOICE_PROXIMITY, BUS_RADIO_WALKIE]:
+		var b_idx: int = _ensure_bus(bus_name, "Master", false)
+		if b_idx >= 0:
+			if voice_volume_linear <= 0.001:
+				AudioServer.set_bus_volume_db(b_idx, -80.0)
+				AudioServer.set_bus_mute(b_idx, true)
+			else:
+				AudioServer.set_bus_mute(b_idx, false)
+				AudioServer.set_bus_volume_db(b_idx, linear_to_db(voice_volume_linear))
+
+
+func get_voice_volume_linear() -> float:
+	return voice_volume_linear
 
 
 func set_mic_muted(muted: bool) -> void:

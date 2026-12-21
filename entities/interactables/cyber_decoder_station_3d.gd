@@ -365,6 +365,10 @@ func _ensure_nodes_and_visuals() -> void:
 		lamp.light_color = Color(0.22, 0.92, 0.78)
 		lamp.light_energy = 0.58
 		lamp.omni_range = 3.2
+		lamp.shadow_enabled = false
+		lamp.distance_fade_enabled = true
+		lamp.distance_fade_begin = 22.0
+		lamp.distance_fade_length = 8.0
 		add_child(lamp)
 
 
@@ -406,10 +410,7 @@ func _build_procedural_fallback() -> void:
 
 
 func _get_method_args_meta(obj: Object, method_name: String) -> Array:
-	for md: Dictionary in obj.get_method_list():
-		if String(md.get("name", "")) == method_name:
-			return md.get("args", []) as Array
-	return []
+	return ModelLoaderHelper.get_cached_method_args_meta(obj, method_name)
 
 
 class _DecoderCyanSparkBurst3D extends Node3D:

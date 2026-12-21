@@ -1149,20 +1149,18 @@ func _try_open_live_pos_swiper(
 
 	for fn_name: String in ["open_pos_card_swiper", "open_pos_swiper", "start_pos_card_swiper"]:
 		if mg.has_method(fn_name):
-			for md: Dictionary in mg.get_method_list():
-				if String(md.get("name", "")) == fn_name:
-					var argc: int = (md.get("args", []) as Array).size()
-					if argc >= 5:
-						mg.call(fn_name, card_id, peer_id, slot_idx, hidden_bal, on_done)
-					elif argc == 4:
-						mg.call(fn_name, card_id, peer_id, slot_idx, hidden_bal)
-					elif argc == 3:
-						mg.call(fn_name, card_id, peer_id, slot_idx)
-					elif argc == 2:
-						mg.call(fn_name, card_id, peer_id)
-					else:
-						mg.call(fn_name, card_id)
-					return true
+			var argc: int = ModelLoaderHelper.get_cached_method_arg_count(mg, fn_name)
+			if argc >= 5:
+				mg.call(fn_name, card_id, peer_id, slot_idx, hidden_bal, on_done)
+			elif argc == 4:
+				mg.call(fn_name, card_id, peer_id, slot_idx, hidden_bal)
+			elif argc == 3:
+				mg.call(fn_name, card_id, peer_id, slot_idx)
+			elif argc == 2:
+				mg.call(fn_name, card_id, peer_id)
+			else:
+				mg.call(fn_name, card_id)
+			return true
 	return false
 
 

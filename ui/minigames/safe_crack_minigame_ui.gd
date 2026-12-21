@@ -25,6 +25,8 @@ var _slots_lbl: Label = null
 var _scope_lbl: Label = null
 var _canvas: Control = null
 var _status_lbl: Label = null
+var _btn_ccw: Button = null
+var _btn_cw: Button = null
 var _btn_lock: Button = null
 var _btn_cancel: Button = null
 
@@ -49,6 +51,7 @@ func _build_layout() -> void:
 	header.add_child(title)
 
 	_btn_cancel = Button.new()
+	_btn_cancel.focus_mode = Control.FOCUS_NONE
 	_btn_cancel.custom_minimum_size = Vector2(124.0, 30.0)
 	_btn_cancel.text = "[ESC] LƯU & RỜI"
 	UIThemeBuilder.style_button(_btn_cancel, Color(0.76, 0.34, 0.36), Color(0.20, 0.09, 0.11, 0.96), 12)
@@ -87,14 +90,16 @@ func _build_layout() -> void:
 
 	var btn_row: HBoxContainer = HBoxContainer.new()
 	btn_row.add_theme_constant_override("separation", 8)
-	var btn_ccw: Button = Button.new()
-	btn_ccw.custom_minimum_size = Vector2(128.0, 36.0)
-	btn_ccw.text = "[A] QUAY TRÁI (-1)"
-	UIThemeBuilder.style_button(btn_ccw, Color(0.45, 0.62, 0.82), Color(0.10, 0.14, 0.20, 0.96), 12)
-	btn_ccw.pressed.connect(func() -> void: step_dial(-1))
-	btn_row.add_child(btn_ccw)
+	_btn_ccw = Button.new()
+	_btn_ccw.focus_mode = Control.FOCUS_NONE
+	_btn_ccw.custom_minimum_size = Vector2(128.0, 36.0)
+	_btn_ccw.text = "[A] QUAY TRÁI (-1)"
+	UIThemeBuilder.style_button(_btn_ccw, Color(0.45, 0.62, 0.82), Color(0.10, 0.14, 0.20, 0.96), 12)
+	_btn_ccw.pressed.connect(func() -> void: step_dial(-1))
+	btn_row.add_child(_btn_ccw)
 
 	_btn_lock = Button.new()
+	_btn_lock.focus_mode = Control.FOCUS_NONE
 	_btn_lock.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_btn_lock.custom_minimum_size = Vector2(0.0, 36.0)
 	_btn_lock.text = "[SPACE / E] CHỐT MÃ SỐ ĐANG CHỌN"
@@ -102,12 +107,13 @@ func _build_layout() -> void:
 	_btn_lock.pressed.connect(lock_current_dial_digit)
 	btn_row.add_child(_btn_lock)
 
-	var btn_cw: Button = Button.new()
-	btn_cw.custom_minimum_size = Vector2(128.0, 36.0)
-	btn_cw.text = "[D] QUAY PHẢI (+1)"
-	UIThemeBuilder.style_button(btn_cw, Color(0.45, 0.62, 0.82), Color(0.10, 0.14, 0.20, 0.96), 12)
-	btn_cw.pressed.connect(func() -> void: step_dial(1))
-	btn_row.add_child(btn_cw)
+	_btn_cw = Button.new()
+	_btn_cw.focus_mode = Control.FOCUS_NONE
+	_btn_cw.custom_minimum_size = Vector2(128.0, 36.0)
+	_btn_cw.text = "[D] QUAY PHẢI (+1)"
+	UIThemeBuilder.style_button(_btn_cw, Color(0.45, 0.62, 0.82), Color(0.10, 0.14, 0.20, 0.96), 12)
+	_btn_cw.pressed.connect(func() -> void: step_dial(1))
+	btn_row.add_child(_btn_cw)
 	vbox.add_child(btn_row)
 
 
@@ -133,10 +139,30 @@ func open_session(safe_obj: Object, peer_id: int) -> void:
 
 	_last_tick_int = current_dial_int
 	_recompute_db()
-	_refresh_labels("Giữ [A]/[D] để xoay núm (giữ [SHIFT] xoay nhanh). Đóng [ESC] vẫn giữ nguyên các số đã dò được!")
+	var k_left: String = _get_action_key_tag("move_left", "A")
+	var k_right: String = _get_action_key_tag("move_right", "D")
+	var k_fast: String = _get_action_key_tag("sprint", "SHIFT")
+	var k_jump: String = _get_action_key_tag("jump", "SPACE")
+	var k_inter: String = _get_action_key_tag("interact", "E")
+	if _btn_ccw != null:
+		_btn_ccw.text = "[%s] QUAY TRÁI (-1)" % k_left
+	if _btn_cw != null:
+		_btn_cw.text = "[%s] QUAY PHẢI (+1)" % k_right
+	if _btn_lock != null:
+		_btn_lock.text = "[%s / %s] CHỐT MÃ SỐ ĐANG CHỌN" % [k_jump, k_inter]
+	_refresh_labels("Giữ [%s]/[%s] để xoay núm (giữ [%s] xoay nhanh). Đóng [ESC] vẫn giữ nguyên các số đã dò được!" % [k_left, k_right, k_fast])
 	visible = true
 	if _canvas != null:
 		_canvas.queue_redraw()
+
+
+func _get_action_key_tag(action_name: String, fallback_key: String) -> String:
+	var sm: Node = AutoloadBridge.get_autoload(get_tree(), "SettingsManager") if is_inside_tree() else null
+	if sm != null and sm.has_method("get_action_key_label"):
+		var lbl: String = str(sm.call("get_action_key_label", action_name)).strip_edges().to_upper()
+		if not lbl.is_empty() and lbl != "?":
+			return lbl.trim_prefix("[").trim_suffix("]")
+	return fallback_key
 
 
 func _process(delta: float) -> void:
@@ -145,13 +171,24 @@ func _process(delta: float) -> void:
 	_wave_phase += delta * (14.0 if current_db_reading >= 29.0 else (8.5 if current_db_reading >= 23.0 else 4.5))
 
 	var rot_axis: float = 0.0
-	if Input.is_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT):
+	var go_right: bool = (
+		Input.is_key_pressed(KEY_D)
+		or Input.is_key_pressed(KEY_RIGHT)
+		or (InputMap.has_action("move_right") and Input.is_action_pressed("move_right"))
+	)
+	var go_left: bool = (
+		Input.is_key_pressed(KEY_A)
+		or Input.is_key_pressed(KEY_LEFT)
+		or (InputMap.has_action("move_left") and Input.is_action_pressed("move_left"))
+	)
+	if go_right:
 		rot_axis += 1.0
-	if Input.is_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT):
+	if go_left:
 		rot_axis -= 1.0
 
 	if absf(rot_axis) > 0.01:
-		var spd: float = 34.0 if Input.is_key_pressed(KEY_SHIFT) else 11.5
+		var fast_spin: bool = Input.is_key_pressed(KEY_SHIFT) or (InputMap.has_action("sprint") and Input.is_action_pressed("sprint"))
+		var spd: float = 34.0 if fast_spin else 11.5
 		current_dial_float = fposmod(current_dial_float + rot_axis * spd * delta, 100.0)
 		var next_int: int = posmod(roundi(current_dial_float), 100)
 		if next_int != _last_tick_int:
@@ -172,10 +209,15 @@ func handle_key_input(event: InputEvent) -> bool:
 	if event is InputEventKey:
 		var kev: InputEventKey = event as InputEventKey
 		if kev.pressed and not kev.echo:
-			if kev.keycode == KEY_ESCAPE:
+			var kc: Key = kev.keycode if kev.keycode != KEY_NONE else kev.physical_keycode
+			if kc == KEY_ESCAPE:
 				cancel_minigame()
 				return true
-			if kev.keycode == KEY_SPACE or kev.keycode == KEY_E or kev.keycode == KEY_ENTER:
+			var lock_action_hit: bool = (
+				(InputMap.has_action("jump") and event.is_action_pressed("jump"))
+				or (InputMap.has_action("interact") and event.is_action_pressed("interact"))
+			)
+			if kc == KEY_SPACE or kc == KEY_E or kc == KEY_ENTER or kc == KEY_KP_ENTER or lock_action_hit:
 				lock_current_dial_digit()
 				return true
 	return false
@@ -279,11 +321,17 @@ func cancel_minigame() -> void:
 
 
 func _refresh_labels(status_override: String = "", is_err: bool = false) -> void:
-	var dirs: Array[String] = ["BƯỚC 1: QUAY PHẢI [D]", "BƯỚC 2: QUAY TRÁI [A]", "BƯỚC 3: QUAY PHẢI [D]"]
+	var k_left: String = _get_action_key_tag("move_left", "A")
+	var k_right: String = _get_action_key_tag("move_right", "D")
+	var dirs: Array[String] = [
+		"BƯỚC 1: QUAY PHẢI [%s]" % k_right,
+		"BƯỚC 2: QUAY TRÁI [%s]" % k_left,
+		"BƯỚC 3: QUAY PHẢI [%s]" % k_right,
+	]
 	var dir_parts: PackedStringArray = PackedStringArray()
 	for i: int in range(3):
 		if i < unlocked_stage:
-			dir_parts.append("✓ %s" % dirs[i])
+			dir_parts.append("[OK] %s" % dirs[i])
 		elif i == unlocked_stage:
 			dir_parts.append(">> %s <<" % dirs[i])
 		else:

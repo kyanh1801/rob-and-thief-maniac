@@ -215,6 +215,10 @@ func _ensure_nodes_and_visuals() -> void:
 			_crt_light.light_color = Color(0.24, 0.90, 0.96)
 			_crt_light.light_energy = 0.52
 			_crt_light.omni_range = 2.8
+			_crt_light.shadow_enabled = false
+			_crt_light.distance_fade_enabled = true
+			_crt_light.distance_fade_begin = 22.0
+			_crt_light.distance_fade_length = 8.0
 			add_child(_crt_light)
 
 

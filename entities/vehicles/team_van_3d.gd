@@ -37,7 +37,18 @@ var _susp_roll: float = 0.0
 var _susp_roll_vel: float = 0.0
 var _idle_phase: float = 0.0
 var _tally_refresh_accum: float = 0.0
+var _cargo_rescan_accum: float = 0.0
 var _supply_pulse_timer: float = 0.0
+var _cargo_dirty: bool = true
+var _cached_tally_summary: Dictionary = {
+	"stolen_count": 0,
+	"stolen_value": 0,
+	"gear_count": 0,
+	"total_count": 0,
+}
+var _last_header_txt: String = ""
+var _last_body_txt: String = ""
+var _last_desk_txt: String = ""
 
 var _tally_header_label: Label3D = null
 var _tally_body_label: Label3D = null
@@ -144,24 +155,40 @@ func _process(delta: float) -> void:
 		return
 
 	if visual_root != null:
-		_susp_heave_vel += ((-_susp_heave) * 96.0 - _susp_heave_vel * 13.5) * dt
-		_susp_heave = clampf(_susp_heave + _susp_heave_vel * dt, -0.07, 0.04)
+		var susp_settled: bool = (
+			absf(_susp_heave) < 0.00015
+			and absf(_susp_heave_vel) < 0.0004
+			and absf(_susp_pitch) < 0.00015
+			and absf(_susp_pitch_vel) < 0.0004
+			and absf(_susp_roll) < 0.00015
+			and absf(_susp_roll_vel) < 0.0004
+		)
+		if susp_settled:
+			_susp_heave = 0.0
+			_susp_heave_vel = 0.0
+			_susp_pitch = 0.0
+			_susp_pitch_vel = 0.0
+			_susp_roll = 0.0
+			_susp_roll_vel = 0.0
+		else:
+			_susp_heave_vel += ((-_susp_heave) * 96.0 - _susp_heave_vel * 13.5) * dt
+			_susp_heave = clampf(_susp_heave + _susp_heave_vel * dt, -0.07, 0.04)
 
-		_susp_pitch_vel += ((-_susp_pitch) * 88.0 - _susp_pitch_vel * 12.8) * dt
-		_susp_pitch = clampf(_susp_pitch + _susp_pitch_vel * dt, -deg_to_rad(2.5), deg_to_rad(3.0))
+			_susp_pitch_vel += ((-_susp_pitch) * 88.0 - _susp_pitch_vel * 12.8) * dt
+			_susp_pitch = clampf(_susp_pitch + _susp_pitch_vel * dt, -deg_to_rad(2.5), deg_to_rad(3.0))
 
-		_susp_roll_vel += ((-_susp_roll) * 88.0 - _susp_roll_vel * 12.8) * dt
-		_susp_roll = clampf(_susp_roll + _susp_roll_vel * dt, -deg_to_rad(2.5), deg_to_rad(2.5))
+			_susp_roll_vel += ((-_susp_roll) * 88.0 - _susp_roll_vel * 12.8) * dt
+			_susp_roll = clampf(_susp_roll + _susp_roll_vel * dt, -deg_to_rad(2.5), deg_to_rad(2.5))
 
-		var idle_y: float = 0.0
-		var idle_roll: float = 0.0
-		if not is_in_hideout:
-			_idle_phase = fmod(_idle_phase + dt * 32.0, TAU)
-			idle_y = sin(_idle_phase) * 0.0014
-			idle_roll = cos(_idle_phase * 0.5) * deg_to_rad(0.06)
-
-		visual_root.position.y = _susp_heave + idle_y
-		visual_root.rotation = Vector3(_susp_pitch, 0.0, _susp_roll + idle_roll)
+		if not is_in_hideout or not susp_settled:
+			var idle_y: float = 0.0
+			var idle_roll: float = 0.0
+			if not is_in_hideout:
+				_idle_phase = fmod(_idle_phase + dt * 32.0, TAU)
+				idle_y = sin(_idle_phase) * 0.0014
+				idle_roll = cos(_idle_phase * 0.5) * deg_to_rad(0.06)
+			visual_root.position.y = _susp_heave + idle_y
+			visual_root.rotation = Vector3(_susp_pitch, 0.0, _susp_roll + idle_roll)
 
 	if _roof_radar_spinner != null and _roof_radar_spinner.visible:
 		_roof_radar_spinner.rotation.y = fmod(_roof_radar_spinner.rotation.y + dt * 1.85, TAU)
@@ -172,9 +199,13 @@ func _process(delta: float) -> void:
 			_supply_tray_light.light_energy = 0.26 + 0.65 * (_supply_pulse_timer / 1.1)
 
 	_tally_refresh_accum += dt
+	_cargo_rescan_accum += dt
 	if _tally_refresh_accum >= 0.40:
 		_tally_refresh_accum = 0.0
-		refresh_cargo_tally_board()
+		var need_cargo_scan: bool = _cargo_dirty or _cargo_rescan_accum >= 1.20
+		if need_cargo_scan:
+			_cargo_rescan_accum = 0.0
+		_refresh_cargo_tally_board_internal(need_cargo_scan)
 
 
 func trigger_cargo_load_jolt(item_mass: float = 12.0, lateral_x: float = 0.0) -> void:
@@ -547,9 +578,17 @@ func get_cargo_tally_summary() -> Dictionary:
 
 
 func refresh_cargo_tally_board() -> void:
+	_cargo_dirty = true
+	_refresh_cargo_tally_board_internal(true)
+
+
+func _refresh_cargo_tally_board_internal(rescan_cargo: bool) -> void:
 	if _tally_body_label == null and _desk_telemetry_label == null:
 		return
-	var summary: Dictionary = get_cargo_tally_summary()
+	if rescan_cargo or _cargo_dirty:
+		_cached_tally_summary = get_cargo_tally_summary()
+		_cargo_dirty = false
+	var summary: Dictionary = _cached_tally_summary
 	var stolen_cnt: int = int(summary.get("stolen_count", 0))
 	var stolen_val: int = int(summary.get("stolen_value", 0))
 	var gear_cnt: int = int(summary.get("gear_count", 0))
@@ -583,17 +622,26 @@ func refresh_cargo_tally_board() -> void:
 
 	var wanted_txt: String = ("%d SAO" % stars) if stars > 0 else "0 SAO"
 	if _tally_header_label != null:
-		_tally_header_label.text = "XE TAI CHI HUY  |  %s  |  TRUY NA: %s" % [clock_txt, wanted_txt]
+		var new_header: String = "XE TAI CHI HUY  |  %s  |  TRUY NA: %s" % [clock_txt, wanted_txt]
+		if new_header != _last_header_txt:
+			_last_header_txt = new_header
+			_tally_header_label.text = new_header
 	if _tally_body_label != null:
-		_tally_body_label.text = (
+		var new_body: String = (
 			"CHIEN LOI PHAM: %d MON ($%d)  |  TIEP TE: %d MON\nHOP DONG: %s  |  QUOTA: $%d/$%d  |  XE: %d/6"
 			% [stolen_cnt, stolen_val, gear_cnt, contract_txt, q_prog, q_targ, upg_tot]
 		)
+		if new_body != _last_body_txt:
+			_last_body_txt = new_body
+			_tally_body_label.text = new_body
 	if _desk_telemetry_label != null:
-		_desk_telemetry_label.text = (
+		var new_desk: String = (
 			"OPS [%s]\nHANG: %d ($%d)\nQUOTA: $%d/$%d"
 			% [clock_txt, stolen_cnt, stolen_val, q_prog, q_targ]
 		)
+		if new_desk != _last_desk_txt:
+			_last_desk_txt = new_desk
+			_desk_telemetry_label.text = new_desk
 
 
 func on_team_wipe() -> Dictionary:
@@ -1365,6 +1413,9 @@ func _build_mobile_ops_interior(vroot: Node3D, use_walkin_fallback_hull: bool = 
 		ceiling_omni.light_specular = 0.12
 		ceiling_omni.omni_range = 4.6
 		ceiling_omni.shadow_enabled = false
+		ceiling_omni.distance_fade_enabled = true
+		ceiling_omni.distance_fade_begin = 24.0
+		ceiling_omni.distance_fade_length = 8.0
 		light_root.add_child(ceiling_omni)
 
 	var desk_glow: OmniLight3D = OmniLight3D.new()
@@ -1375,6 +1426,9 @@ func _build_mobile_ops_interior(vroot: Node3D, use_walkin_fallback_hull: bool = 
 	desk_glow.light_specular = 0.08
 	desk_glow.omni_range = 2.4
 	desk_glow.shadow_enabled = false
+	desk_glow.distance_fade_enabled = true
+	desk_glow.distance_fade_begin = 20.0
+	desk_glow.distance_fade_length = 7.0
 	light_root.add_child(desk_glow)
 
 	_supply_tray_light = OmniLight3D.new()
@@ -1385,6 +1439,9 @@ func _build_mobile_ops_interior(vroot: Node3D, use_walkin_fallback_hull: bool = 
 	_supply_tray_light.light_specular = 0.08
 	_supply_tray_light.omni_range = 1.8
 	_supply_tray_light.shadow_enabled = false
+	_supply_tray_light.distance_fade_enabled = true
+	_supply_tray_light.distance_fade_begin = 20.0
+	_supply_tray_light.distance_fade_length = 7.0
 	light_root.add_child(_supply_tray_light)
 
 	# E. Upgradeable Roof Radar Dish & Rear Tactical Ramp Work Floodlights
@@ -1414,4 +1471,7 @@ func _build_mobile_ops_interior(vroot: Node3D, use_walkin_fallback_hull: bool = 
 	ramp_spot.light_specular = 0.20
 	ramp_spot.omni_range = 6.2
 	ramp_spot.shadow_enabled = false
+	ramp_spot.distance_fade_enabled = true
+	ramp_spot.distance_fade_begin = 26.0
+	ramp_spot.distance_fade_length = 9.0
 	_rear_flood_root.add_child(ramp_spot)

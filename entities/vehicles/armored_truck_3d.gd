@@ -102,6 +102,9 @@ var _last_live_blowtorch_usec: int = 0
 var _host_rpc_blowtorch_usec_by_peer: Dictionary = {}
 var _escort_spawned_once: bool = false
 var _breach_recorded_once: bool = false
+var _route_refresh_timer: float = 0.0
+var _obstacle_poll_timer: float = 0.0
+var _cached_obstacle_ahead: bool = false
 
 var _uturn_start_x: float = 2.6
 var _uturn_target_x: float = -2.6
@@ -229,7 +232,7 @@ func _apply_team_van_route_clearance() -> void:
 		return
 	var route_mid_z: float = (_eff_min_z + _eff_max_z) * 0.5
 	var required_margin_z: float = _compute_uturn_outer_sweep_z() + TEAM_VAN_MIN_CLEARANCE_M
-	for v_node: Node in get_tree().get_nodes_in_group("team_van"):
+	for v_node: Node in NPCBrain3D.get_cached_group_nodes(get_tree(), "team_van"):
 		if not (v_node is Node3D) or not is_instance_valid(v_node):
 			continue
 		var van3d: Node3D = v_node as Node3D
@@ -258,7 +261,7 @@ func _is_approaching_team_van_turnaround() -> bool:
 		return false
 	var cur_pos: Vector3 = global_position
 	var required_margin_z: float = _compute_uturn_outer_sweep_z() + TEAM_VAN_MIN_CLEARANCE_M
-	for v_node: Node in get_tree().get_nodes_in_group("team_van"):
+	for v_node: Node in NPCBrain3D.get_cached_group_nodes(get_tree(), "team_van"):
 		if not (v_node is Node3D) or not is_instance_valid(v_node):
 			continue
 		var van3d: Node3D = v_node as Node3D
@@ -378,11 +381,22 @@ func step_truck(delta: float) -> void:
 	# While actively steering diagonally into the clear overtake lane, check obstacles along target overtake lane
 	# so the parked vehicle in the old lane never freezes lateral overtaking at 0.00 m/s!
 	var changing_lanes_now: bool = _is_overtaking_lane and absf(cur_pos.x - _active_lane_x) > 0.35
-	var blocked_now: bool = (
-		_has_obstacle_ahead_at_x(_active_lane_x)
-		if changing_lanes_now
-		else has_obstacle_ahead()
+	_obstacle_poll_timer -= dt
+	var check_obs_now: bool = (
+		changing_lanes_now
+		or is_braking_for_obstacle
+		or _obstacle_poll_timer <= 0.0
+		or not Engine.is_in_physics_frame()
+		or dt >= 0.05
 	)
+	if check_obs_now:
+		_obstacle_poll_timer = 0.065
+		_cached_obstacle_ahead = (
+			_has_obstacle_ahead_at_x(_active_lane_x)
+			if changing_lanes_now
+			else has_obstacle_ahead()
+		)
+	var blocked_now: bool = _cached_obstacle_ahead
 
 	if blocked_now:
 		_obstacle_blocked_timer += dt
@@ -431,7 +445,10 @@ func step_truck(delta: float) -> void:
 		return
 
 	# Straight / overtaking lane patrol
-	_apply_team_van_route_clearance()
+	_route_refresh_timer -= dt
+	if _route_refresh_timer <= 0.0 or not Engine.is_in_physics_frame() or dt >= 0.10:
+		_route_refresh_timer = 0.18
+		_apply_team_van_route_clearance()
 	if (heading_dir_z < 0.0 and (cur_pos.z <= _eff_min_z or _is_approaching_team_van_turnaround())) or (heading_dir_z > 0.0 and (cur_pos.z >= _eff_max_z or _is_approaching_team_van_turnaround())):
 		_begin_uturn()
 		_step_uturn(dt)
@@ -449,7 +466,8 @@ func step_truck(delta: float) -> void:
 	_apply_vertical_gravity_and_move(dt)
 	_spin_wheels(dt)
 	_update_truck_suspension_visuals(dt)
-	_check_and_trigger_overlapping_spike_strips()
+	if not Engine.is_in_physics_frame() or dt >= 0.05:
+		_check_and_trigger_overlapping_spike_strips()
 
 
 func _is_adjacent_lane_clear(candidate_x: float) -> bool:
@@ -458,7 +476,7 @@ func _is_adjacent_lane_clear(candidate_x: float) -> bool:
 	var my_pos: Vector3 = global_position
 	var fwd_z: float = heading_dir_z
 	for grp: String in ["players", "player", "npc", "guard_dog", "stealable_car", "team_van", "police_interceptor", "armored_truck"]:
-		for node: Node in get_tree().get_nodes_in_group(grp):
+		for node: Node in NPCBrain3D.get_cached_group_nodes(get_tree(), grp):
 			if node == self or not (node is Node3D) or not is_instance_valid(node):
 				continue
 			var n3d: Node3D = node as Node3D
@@ -486,7 +504,7 @@ func _has_obstacle_ahead_at_x(probe_x: float) -> bool:
 	var min_d: float = maxf(obstacle_min_dist, 0.25)
 	var max_d: float = TRUCK_FRONT_EXTENT_M + maxf(obstacle_max_dist, 1.0)
 	for grp: String in ["players", "player", "npc", "guard_dog", "stealable_car", "team_van", "police_interceptor", "armored_truck"]:
-		for node: Node in get_tree().get_nodes_in_group(grp):
+		for node: Node in NPCBrain3D.get_cached_group_nodes(get_tree(), grp):
 			if node == self or not (node is Node3D) or not is_instance_valid(node):
 				continue
 			var n3d: Node3D = node as Node3D
@@ -772,7 +790,7 @@ func has_obstacle_ahead() -> bool:
 	if is_inside_tree() and get_world_3d() != null:
 		var excl: Array[RID] = [get_rid()]
 		if state in [State.PATROL, State.UTURN] and get_tree() != null:
-			for v_n: Node in get_tree().get_nodes_in_group("team_van"):
+			for v_n: Node in NPCBrain3D.get_cached_group_nodes(get_tree(), "team_van"):
 				if v_n is CollisionObject3D and is_instance_valid(v_n) and (v_n as Node3D).is_inside_tree():
 					var v3d: Node3D = v_n as Node3D
 					var pt_c: Vector3 = v3d.to_global(Vector3(0.0, 0.0, TEAM_VAN_CAB_LOCAL_Z))
@@ -818,7 +836,10 @@ func is_player_at_rear_vault(player: Node) -> bool:
 func _check_and_trigger_overlapping_spike_strips() -> bool:
 	if is_immobilized or is_breached or not is_inside_tree() or get_tree() == null:
 		return false
-	for s_node: Node in get_tree().get_nodes_in_group("spike_strip"):
+	var strips: Array[Node] = NPCBrain3D.get_cached_group_nodes(get_tree(), "spike_strip")
+	if strips.is_empty():
+		return false
+	for s_node: Node in strips:
 		if not (s_node is Node3D) or not is_instance_valid(s_node):
 			continue
 		var s3d: Node3D = s_node as Node3D
@@ -902,9 +923,10 @@ func _rpc_request_spike_ambush(requester_peer_id: int) -> void:
 	var pid: int = sender if sender > 0 else requester_peer_id
 	# Server-side verification: only trigger if an active SpikeStrip3D is actually near the truck!
 	if is_inside_tree() and get_tree() != null:
-		for s_node: Node in get_tree().get_nodes_in_group("spike_strip"):
+		for s_node: Node in NPCBrain3D.get_cached_group_nodes(get_tree(), "spike_strip"):
 			if s_node is Node3D and is_instance_valid(s_node) and (s_node as Node3D).is_inside_tree():
-				if not bool(s_node.get("is_spent")) and (s_node as Node3D).global_position.distance_to(global_position) <= 4.5:
+				var spent_now: bool = bool(s_node.get("is_spent")) if ("is_spent" in s_node and s_node.get("is_spent") != null) else false
+				if not spent_now and (s_node as Node3D).global_position.distance_to(global_position) <= 4.5:
 					trigger_spike_ambush(pid, s_node)
 					return
 
@@ -983,8 +1005,11 @@ func _deploy_convoy_escorts_authoritative(alert_peer_id: int = 1) -> void:
 		if ModelLoaderHelper.is_online_multiplayer(self) and ModelLoaderHelper.is_host_authority(self) and is_inside_tree():
 			_rpc_client_spawn_convoy_escort.rpc(guard_node.name, spawn_pos, escort_yaw)
 
-		if guard_node.has_method("receive_noise_event"):
-			guard_node.call("receive_noise_event", base_pos + rear_dir * 2.8, 20.0, "armored_truck_ambush", alert_peer_id)
+		var ambush_noise_pt: Vector3 = base_pos + rear_dir * 2.8
+		if guard_node.has_method("hear_noise"):
+			guard_node.call("hear_noise", ambush_noise_pt, 20.0, "armored_truck_ambush", alert_peer_id)
+		elif guard_node.has_method("receive_noise_event"):
+			guard_node.call("receive_noise_event", ambush_noise_pt, 20.0, "armored_truck_ambush", alert_peer_id)
 
 	convoy_escorts_deployed.emit(get_deployed_escort_guards(), base_pos)
 
@@ -1640,6 +1665,20 @@ func _ensure_nodes_and_visuals() -> void:
 		_beacon_light.shadow_enabled = false
 		_beacon_light.visible = false
 		visual_root.add_child(_beacon_light)
+
+	for spot_t: SpotLight3D in [_headlight_left_spot, _headlight_right_spot]:
+		if spot_t != null:
+			spot_t.distance_fade_enabled = true
+			spot_t.distance_fade_begin = 32.0
+			spot_t.distance_fade_length = 12.0
+	if _cab_warm_light != null:
+		_cab_warm_light.distance_fade_enabled = true
+		_cab_warm_light.distance_fade_begin = 20.0
+		_cab_warm_light.distance_fade_length = 8.0
+	if _beacon_light != null:
+		_beacon_light.distance_fade_enabled = true
+		_beacon_light.distance_fade_begin = 30.0
+		_beacon_light.distance_fade_length = 10.0
 
 
 func _build_procedural_fallback() -> void:

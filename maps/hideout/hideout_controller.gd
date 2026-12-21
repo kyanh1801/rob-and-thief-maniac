@@ -46,9 +46,32 @@ func _ready() -> void:
 			if not nm.is_connected("player_info_updated", icb):
 				nm.connect("player_info_updated", icb)
 
+	var sm: Node = AutoloadBridge.get_autoload(get_tree(), "SettingsManager")
+	if sm != null and sm.has_signal("settings_changed"):
+		var scb: Callable = Callable(self, "_on_settings_changed")
+		if not sm.is_connected("settings_changed", scb):
+			sm.connect("settings_changed", scb)
+	MapArchBuilder.apply_live_scene_graphics(self)
+
 
 func _exit_tree() -> void:
+	var sm: Node = AutoloadBridge.get_autoload(get_tree(), "SettingsManager") if get_tree() != null else null
+	if sm != null and sm.has_signal("settings_changed"):
+		var scb: Callable = Callable(self, "_on_settings_changed")
+		if sm.is_connected("settings_changed", scb):
+			sm.disconnect("settings_changed", scb)
 	MapArchBuilder.release_world_environments_recursive(self)
+
+
+func _on_settings_changed(section: String, key: String, _val: Variant) -> void:
+	var tree: SceneTree = get_tree()
+	var sm: Node = AutoloadBridge.get_autoload(tree, "SettingsManager") if tree != null else null
+	if not MapArchBuilder.is_scene_visual_setting(section, key, sm):
+		return
+	if tree != null and tree.current_scene == self:
+		MapArchBuilder.sync_motes_fast_after_manager_pass(self)
+	else:
+		MapArchBuilder.apply_live_scene_graphics(self)
 
 
 func _on_peers_changed(_peers: Array) -> void:
@@ -185,6 +208,7 @@ func _build_hideout_architecture() -> void:
 	yard_fill.light_energy = 0.68
 	yard_fill.light_specular = 0.12
 	yard_fill.omni_range = 16.5
+	MapArchBuilder.configure_light_distance_fade(yard_fill, 30.0, 10.0)
 	arch_root.add_child(yard_fill)
 	MapArchBuilder.add_static_box(arch_root, "CourtyardLawnN", Vector3(19.2, -0.22, -11.2), Vector3(9.6, 0.5, 6.0), yard_grass_mat, false)
 	MapArchBuilder.add_static_box(arch_root, "CourtyardLawnS", Vector3(19.2, -0.22, 8.4), Vector3(9.6, 0.5, 6.0), yard_grass_mat, false)
@@ -334,6 +358,7 @@ func _build_hideout_architecture() -> void:
 	war_amber.light_energy = 1.05
 	war_amber.light_specular = 0.16
 	war_amber.omni_range = 5.6
+	MapArchBuilder.configure_light_distance_fade(war_amber, 24.0, 8.0)
 	arch_root.add_child(war_amber)
 
 	var sky_cool_rim: OmniLight3D = OmniLight3D.new()
@@ -343,6 +368,7 @@ func _build_hideout_architecture() -> void:
 	sky_cool_rim.light_energy = 0.74
 	sky_cool_rim.light_specular = 0.14
 	sky_cool_rim.omni_range = 14.5
+	MapArchBuilder.configure_light_distance_fade(sky_cool_rim, 28.0, 10.0)
 	arch_root.add_child(sky_cool_rim)
 
 	# Shop Delivery Tray Workbench at (-9.8, 0, -7.6)
@@ -615,5 +641,6 @@ func _build_van_bay_gantry_crane(arch_root: Node3D, steel_mat: Material, yellow_
 		wl.light_specular = 0.35
 		wl.spot_range = 11.5
 		wl.spot_angle = 56.0
+		MapArchBuilder.configure_light_distance_fade(wl, 28.0, 10.0)
 		crane.add_child(wl)
 	return crane

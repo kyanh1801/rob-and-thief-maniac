@@ -278,7 +278,11 @@ func arrest_player(player: Node) -> Dictionary:
 
 	for drop_fn: String in ["drop_carried_object", "release_carried_heavy_node", "force_drop_heavy", "end_heavy_carry"]:
 		if player.has_method(drop_fn):
-			player.call(drop_fn)
+			var drop_arity: Vector2i = NPCBrain3D.get_cached_method_arity(player, drop_fn)
+			if drop_arity.x <= 0:
+				player.call(drop_fn)
+			elif drop_arity.y >= 1:
+				player.call(drop_fn, false)
 			break
 
 	var confiscated_pkg: Dictionary = _confiscate_player_gear(peer_id)
@@ -425,7 +429,11 @@ func on_station_attacked(attack_pos: Vector3, _is_lethal: bool = true) -> void:
 	var gs: Node = _get_game_session()
 	if gs != null:
 		if gs.has_method("add_wanted_stars"):
-			gs.call("add_wanted_stars", 3, 3)
+			var ws_arity: Vector2i = NPCBrain3D.get_cached_method_arity(gs, "add_wanted_stars")
+			if ws_arity.y >= 2:
+				gs.call("add_wanted_stars", 3, 3)
+			else:
+				gs.call("add_wanted_stars", 3)
 		elif gs.has_method("set_wanted_stars"):
 			gs.call("set_wanted_stars", 3)
 	if wanted_spawner != null:
@@ -508,8 +516,10 @@ func _uncuff_player_node(player: Node, move_outside_cell: bool) -> void:
 		"revive",
 	]:
 		if player.has_method(fn_name):
-			player.call(fn_name)
-			return
+			var rel_arity: Vector2i = NPCBrain3D.get_cached_method_arity(player, fn_name)
+			if rel_arity.x <= 0:
+				player.call(fn_name)
+				return
 	if "is_jailed" in player:
 		player.set("is_jailed", false)
 	if "is_cuffed" in player:

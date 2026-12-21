@@ -10,22 +10,24 @@ uniform float roughness : hint_range(0.0, 1.0) = 0.88;
 uniform float specular : hint_range(0.0, 1.0) = 0.12;
 
 void vertex() {
-	vec3 world_origin = (MODEL_MATRIX * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+	vec3 world_origin = MODEL_MATRIX[3].xyz;
 	float height_t = clamp(VERTEX.y / max(blade_height, 0.01), 0.0, 1.0);
-	float bend = height_t * height_t;
+	float bend = height_t * height_t * wind_strength;
 	float phase_a = TIME * wind_speed + world_origin.x * wind_scale + world_origin.z * (wind_scale * 0.83);
 	float phase_b = TIME * (wind_speed * 1.41) - world_origin.z * (wind_scale * 1.17) + world_origin.x * 0.29;
 	float gust = 0.72 + 0.28 * sin(TIME * 0.65 + (world_origin.x + world_origin.z) * 0.15);
-	VERTEX.x += (sin(phase_a) * 0.75 + cos(phase_b) * 0.25) * wind_strength * gust * bend;
-	VERTEX.z += (cos(phase_a * 0.88) * 0.65 + sin(phase_b) * 0.35) * wind_strength * gust * bend;
-	VERTEX.y -= abs(sin(phase_a)) * wind_strength * 0.16 * bend;
+	float sa = sin(phase_a);
+	float ca = cos(phase_a);
+	float sb = sin(phase_b);
+	float cb = cos(phase_b);
+	VERTEX.x += (sa * 0.75 + cb * 0.25) * gust * bend;
+	VERTEX.z += (ca * 0.65 + sb * 0.35) * gust * bend;
+	VERTEX.y -= abs(sa) * 0.16 * bend;
 }
 
 void fragment() {
 	ALBEDO = COLOR.rgb * albedo_color.rgb;
 	ROUGHNESS = roughness;
 	SPECULAR = specular;
-	if (!FRONT_FACING) {
-		NORMAL = -NORMAL;
-	}
+	NORMAL = FRONT_FACING ? NORMAL : -NORMAL;
 }

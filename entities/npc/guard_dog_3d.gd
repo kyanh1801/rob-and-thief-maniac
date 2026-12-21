@@ -127,6 +127,43 @@ var _bait_approach_timer: float = 0.0
 var _net_sync_timer: float = 0.0
 var _client_prev_pos: Vector3 = Vector3.ZERO
 var _client_horiz_speed: float = 0.0
+var _bait_scan_timer: float = 0.0
+var _dog_sense_timer: float = 0.0
+var _cached_open_yard_player: Node3D = null
+var _far_lod_pose_timer: float = 0.0
+var _visual_pose_settled: bool = false
+var _last_settled_pos: Vector3 = Vector3.INF
+
+
+func _get_stagger_phase(span: float) -> float:
+	if span <= 0.0001:
+		return 0.0
+	return fmod(float(absi(get_instance_id() % 997)) * 0.0217, span)
+
+
+func _get_far_lod_threshold_sq() -> float:
+	var base_dist: float = 42.0
+	if is_inside_tree() and get_tree() != null:
+		var sm: Node = get_tree().root.get_node_or_null("SettingsManager")
+		if sm != null and "view_distance_scale" in sm:
+			base_dist *= clampf(float(sm.get("view_distance_scale")), 0.60, 1.50)
+	return base_dist * base_dist
+
+
+func _get_min_observer_distance_sq() -> float:
+	if not is_inside_tree() or get_tree() == null:
+		return 0.0
+	var self_pos: Vector3 = global_position
+	var min_d_sq: float = INF
+	var vp: Viewport = get_viewport()
+	if vp != null:
+		var cam: Camera3D = vp.get_camera_3d()
+		if cam != null and is_instance_valid(cam) and cam.is_inside_tree():
+			min_d_sq = minf(min_d_sq, self_pos.distance_squared_to(cam.global_position))
+	for p: Node3D in _get_all_player_nodes():
+		if p != null and is_instance_valid(p) and p.is_inside_tree():
+			min_d_sq = minf(min_d_sq, self_pos.distance_squared_to(p.global_position))
+	return 0.0 if is_inf(min_d_sq) else min_d_sq
 
 
 func _init() -> void:
@@ -665,6 +702,10 @@ func hear_noise(noise_pos: Vector3, radius: float, source_type: String = "", _pe
 	return true
 
 
+func receive_noise_event(noise_pos: Vector3, radius: float, source_type: String = "", peer_id: int = -1) -> bool:
+	return hear_noise(noise_pos, radius, source_type, peer_id)
+
+
 ## Main Physics Loop, Anti-Bush Sniff, Sleep Meat Bait & Nimble Bite Chase
 
 func _physics_process(delta: float) -> void:
@@ -708,38 +749,84 @@ func _physics_process(delta: float) -> void:
 
 	# Priority #1 while awake (except when enraged in active BARK_CHASE across vision_range with lost_los_timer < 3.5s!):
 	if not is_incapacitated() and not is_enraged_on_close_thief():
-		var nearby_bait: Node3D = _find_nearest_sleep_bait()
-		if nearby_bait != null and (state != State.BAIT_APPROACH or current_bait_target != nearby_bait):
-			_begin_bait_approach(nearby_bait)
+		_bait_scan_timer -= delta
+		if _bait_scan_timer <= 0.0 or not Engine.is_in_physics_frame() or delta >= 0.08:
+			_bait_scan_timer = 0.14 + _get_stagger_phase(0.04)
+			var nearby_bait: Node3D = _find_nearest_sleep_bait()
+			if nearby_bait != null and (state != State.BAIT_APPROACH or current_bait_target != nearby_bait):
+				_begin_bait_approach(nearby_bait)
 
 	match state:
 		State.PATROL:
+			_visual_pose_settled = false
 			_process_patrol(delta)
 			_process_dog_senses(delta)
 		State.SNIFFING_BUSH:
+			_visual_pose_settled = false
 			_process_sniffing_bush(delta)
 		State.BAIT_APPROACH:
+			_visual_pose_settled = false
 			_process_bait_approach(delta)
 		State.ASLEEP_BAITED:
-			_animate_sleep_glyphs(delta)
-			_apply_gravity_and_friction(delta)
 			sleep_timer -= delta
 			if sleep_timer <= 0.0:
 				_wake_from_sleep_bait()
+			elif _visual_pose_settled and velocity.length_squared() <= 0.0001:
+				if _get_min_observer_distance_sq() <= 1444.0:
+					_animate_sleep_glyphs(delta)
+				_broadcast_dog_net_tick(delta)
+				return
+			else:
+				_animate_sleep_glyphs(delta)
+				_apply_gravity_and_friction(delta)
+				var cur_sleep_pos: Vector3 = _safe_world_pos()
+				if velocity.length_squared() <= 0.0001 and cur_sleep_pos.distance_squared_to(_last_settled_pos) <= 0.00001:
+					_visual_pose_settled = true
+				_last_settled_pos = cur_sleep_pos
 		State.BARK_CHASE:
+			_visual_pose_settled = false
 			_process_bark_chase(delta)
 		State.KNOCKED_OUT:
-			_apply_gravity_and_friction(delta)
 			ko_recovery_timer -= delta
 			if ko_recovery_timer <= 0.0:
 				_recover_from_knockout()
+			elif is_incapacitated():
+				var tween_busy_ko: bool = (_downed_settle_tween != null and _downed_settle_tween.is_valid() and _downed_settle_tween.is_running())
+				if _visual_pose_settled and not tween_busy_ko and velocity.length_squared() <= 0.0001:
+					_broadcast_dog_net_tick(delta)
+					return
+				_apply_gravity_and_friction(delta)
+				var cur_ko_pos: Vector3 = _safe_world_pos()
+				if not tween_busy_ko and velocity.length_squared() <= 0.0001 and cur_ko_pos.distance_squared_to(_last_settled_pos) <= 0.00001:
+					_visual_pose_settled = true
+				_last_settled_pos = cur_ko_pos
 		State.ELIMINATED:
+			var tween_busy_dead: bool = (_downed_settle_tween != null and _downed_settle_tween.is_valid() and _downed_settle_tween.is_running())
+			if _visual_pose_settled and not tween_busy_dead and velocity.length_squared() <= 0.0001:
+				_broadcast_dog_net_tick(delta)
+				return
 			_apply_gravity_and_friction(delta)
+			var cur_dead_pos: Vector3 = _safe_world_pos()
+			if not tween_busy_dead and velocity.length_squared() <= 0.0001 and cur_dead_pos.distance_squared_to(_last_settled_pos) <= 0.00001:
+				_visual_pose_settled = true
+			_last_settled_pos = cur_dead_pos
 
 	var horiz_spd: float = Vector2(velocity.x, velocity.z).length()
-	_update_procedural_dog_pose(delta, horiz_spd)
+	var skip_far_pose: bool = false
+	if Engine.is_in_physics_frame() and state == State.PATROL and _hit_flinch_timer <= 0.0:
+		if _get_min_observer_distance_sq() > _get_far_lod_threshold_sq():
+			_far_lod_pose_timer -= delta
+			if _far_lod_pose_timer > 0.0:
+				skip_far_pose = true
+			else:
+				_far_lod_pose_timer = 0.16 + _get_stagger_phase(0.04)
+		else:
+			_far_lod_pose_timer = 0.0
+
+	if not skip_far_pose:
+		_update_procedural_dog_pose(delta, horiz_spd)
+		sync_hitboxes_to_visuals()
 	_update_suspicion_billboard()
-	sync_hitboxes_to_visuals()
 	_broadcast_dog_net_tick(delta)
 
 
@@ -769,19 +856,34 @@ func _process_dog_senses(delta: float) -> void:
 	if is_incapacitated() or not is_inside_tree():
 		return
 
-	# 1. Anti-Bush Sniff Counterplay: sniff out any player hiding in a YardBush within 3.8m!
-	var bush_player: Node3D = _find_bush_hidden_player_in_sniff_range()
-	if bush_player != null:
-		current_target_player = bush_player
-		_investigate_timer = 0.0
-		_play_growl_warning()
-		_set_state(State.SNIFFING_BUSH)
-		bush_sniff_started.emit(self, bush_player)
-		_advance_bush_sniff_meter(bush_player, dt)
-		return
+	_dog_sense_timer -= dt
+	var refresh_senses: bool = (_dog_sense_timer <= 0.0 or not Engine.is_in_physics_frame() or dt >= 0.08)
+	var open_player: Node3D = null
+	if refresh_senses:
+		_dog_sense_timer = 0.13 + _get_stagger_phase(0.04)
+		# 1. Anti-Bush Sniff Counterplay: sniff out any player hiding in a YardBush within 3.8m!
+		var bush_player: Node3D = _find_bush_hidden_player_in_sniff_range()
+		if bush_player != null:
+			_cached_open_yard_player = null
+			current_target_player = bush_player
+			_investigate_timer = 0.0
+			_play_growl_warning()
+			_set_state(State.SNIFFING_BUSH)
+			bush_sniff_started.emit(self, bush_player)
+			_advance_bush_sniff_meter(bush_player, dt)
+			return
 
-	# 2. Open-Yard Intruder Vision Scan (ignores 0-star innocent pedestrians on public street |x| <= 8.2m)
-	var open_player: Node3D = _find_visible_open_yard_player()
+		# 2. Open-Yard Intruder Vision Scan (ignores 0-star innocent pedestrians on public street |x| <= 8.2m)
+		open_player = _find_visible_open_yard_player()
+		_cached_open_yard_player = open_player
+	elif _cached_open_yard_player != null and is_instance_valid(_cached_open_yard_player) and _cached_open_yard_player.is_inside_tree():
+		if _is_player_jailed(_cached_open_yard_player) or _is_player_downed_crawling(_cached_open_yard_player) or _is_player_hidden_in_spot(_cached_open_yard_player):
+			_cached_open_yard_player = null
+		else:
+			open_player = _cached_open_yard_player
+	else:
+		_cached_open_yard_player = null
+
 	if open_player != null:
 		var d: float = _safe_world_pos().distance_to(open_player.global_position)
 		var rate: float = 1.65 if d <= 4.0 else 0.90
@@ -1014,7 +1116,7 @@ func _find_nearest_sleep_bait() -> Node3D:
 	var self_pos: Vector3 = _safe_world_pos()
 	var best_bait: Node3D = null
 	var best_dist: float = sleep_bait_detect_range
-	for node: Node in get_tree().get_nodes_in_group("dog_sleep_bait"):
+	for node: Node in NPCBrain3D.get_cached_group_nodes(get_tree(), "dog_sleep_bait"):
 		if not (node is Node3D) or not is_instance_valid(node):
 			continue
 		var bait_3d: Node3D = node as Node3D
@@ -1174,7 +1276,7 @@ func _is_player_hiding_in_bush(player: Node3D) -> bool:
 		var p_pos: Vector3 = player.global_position if player.is_inside_tree() else player.position
 		var nearest_spot: Node3D = null
 		var nearest_d: float = 2.4
-		for hs: Node in get_tree().get_nodes_in_group("hiding_spot"):
+		for hs: Node in NPCBrain3D.get_cached_group_nodes(get_tree(), "hiding_spot"):
 			if hs is Node3D and is_instance_valid(hs):
 				var hs3d: Node3D = hs as Node3D
 				var d: float = p_pos.distance_to(hs3d.global_position)
@@ -1983,7 +2085,7 @@ func _has_floor_collider_below() -> bool:
 func _reroute_dog_target_around_team_van(target_pos: Vector3) -> Vector3:
 	if not is_inside_tree() or get_tree() == null:
 		return target_pos
-	for v_node: Node in get_tree().get_nodes_in_group("team_van"):
+	for v_node: Node in NPCBrain3D.get_cached_group_nodes(get_tree(), "team_van"):
 		if not (v_node is Node3D) or not is_instance_valid(v_node):
 			continue
 		var van3d: Node3D = v_node as Node3D
@@ -2185,6 +2287,8 @@ func _set_state(new_state: State) -> void:
 		return
 	var prev: int = int(state)
 	state = new_state
+	_visual_pose_settled = false
+	_cached_open_yard_player = null
 	_update_sleep_visuals()
 	_update_suspicion_billboard()
 	state_changed.emit(prev, int(new_state))
@@ -2213,14 +2317,10 @@ func _get_wanted_stars() -> int:
 
 
 func _get_all_player_nodes() -> Array[Node3D]:
-	var out: Array[Node3D] = []
-	if not is_inside_tree():
-		return out
-	for g: String in ["players", "player"]:
-		for n: Node in get_tree().get_nodes_in_group(g):
-			if n is Node3D and not out.has(n as Node3D):
-				out.append(n as Node3D)
-	return out
+	if not is_inside_tree() or get_tree() == null:
+		var empty_players: Array[Node3D] = []
+		return empty_players
+	return NPCBrain3D.get_cached_player_nodes(get_tree())
 
 
 func _is_player_hidden_in_spot(target: Node) -> bool:
@@ -2271,10 +2371,8 @@ func _is_player_downed_crawling(player: Node3D) -> bool:
 
 
 func _get_object_method_arg_count(obj: Object, method_name: String) -> int:
-	for md: Dictionary in obj.get_method_list():
-		if String(md.get("name", "")) == method_name:
-			return (md.get("args", []) as Array).size()
-	return 1
+	var arity: Vector2i = NPCBrain3D.get_cached_method_arity(obj, method_name)
+	return arity.y if arity.y >= 0 else 1
 
 
 func _safe_world_pos() -> Vector3:

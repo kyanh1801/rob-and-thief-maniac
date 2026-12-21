@@ -184,12 +184,12 @@ text = "3. BẮT ĐẦU PHI VỤ / KẾT NỐI CO-OP"
 [node name="BtnSolo" type="Button" parent="CenterContainer/MainCard/RootVBox/BodyHBox/RightColumn/PlayCard/VBox"]
 custom_minimum_size = Vector2(0, 48)
 layout_mode = 2
-text = "▶ CHƠI ĐƠN (SOLO — VÀO CĂN CỨ)"
+text = "CHƠI ĐƠN (SOLO — VÀO CĂN CỨ)"
 
 [node name="BtnHostCoop" type="Button" parent="CenterContainer/MainCard/RootVBox/BodyHBox/RightColumn/PlayCard/VBox"]
 custom_minimum_size = Vector2(0, 48)
 layout_mode = 2
-text = "★ TẠO PHÒNG CO-OP (HOST 1–4 NGƯỜI)"
+text = "TẠO PHÒNG CO-OP (HOST 1–4 NGƯỜI)"
 
 [node name="HSeparator" type="HSeparator" parent="CenterContainer/MainCard/RootVBox/BodyHBox/RightColumn/PlayCard/VBox"]
 layout_mode = 2
@@ -219,7 +219,7 @@ placeholder_text = "Port"
 [node name="BtnJoinCoop" type="Button" parent="CenterContainer/MainCard/RootVBox/BodyHBox/RightColumn/PlayCard/VBox"]
 custom_minimum_size = Vector2(0, 46)
 layout_mode = 2
-text = "➔ VÀO PHÒNG CO-OP (JOIN IP / PORT)"
+text = "VÀO PHÒNG CO-OP (JOIN IP / PORT)"
 
 [node name="GuideCard" type="PanelContainer" parent="CenterContainer/MainCard/RootVBox/BodyHBox/RightColumn"]
 layout_mode = 2
@@ -253,6 +253,11 @@ layout_mode = 2
 size_flags_horizontal = 3
 theme_override_font_sizes/font_size = 14
 text = "Sẵn sàng vào Căn cứ! Nói khẽ vào Microphone khi đột nhập ban đêm."
+
+[node name="BtnSettings" type="Button" parent="CenterContainer/MainCard/RootVBox/FooterRow"]
+custom_minimum_size = Vector2(148, 38)
+layout_mode = 2
+text = "Cài Đặt"
 
 [node name="BtnQuit" type="Button" parent="CenterContainer/MainCard/RootVBox/FooterRow"]
 custom_minimum_size = Vector2(140, 38)
