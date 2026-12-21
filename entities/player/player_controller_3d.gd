@@ -86,7 +86,7 @@ const MELEE_LUNGE_MAX_DEG: float = 24.0
 const MELEE_LUNGE_TOTAL_DIST: float = 0.65
 const MELEE_CROUCH_LUNGE_TOTAL_DIST: float = 0.45
 const MELEE_LUNGE_DURATION: float = 0.11
-const FP_HANDS_ADS_POS: Vector3 = Vector3(-0.16, -0.022, -0.34)
+const FP_HANDS_ADS_POS: Vector3 = Vector3(-0.16, -0.068, -0.48)
 
 @export var peer_id: int = 1
 @export var max_hp: float = 100.0
@@ -199,6 +199,7 @@ var _tp_attack_is_ranged: bool = false
 var _tp_prev_world_pos: Vector3 = Vector3.INF
 var _fp_left_hand: Node3D = null
 var _fp_right_hand: Node3D = null
+var _fp_right_forearm_cuff: Node3D = null
 var _last_footstep_surface: String = "concrete"
 var _last_footstep_pitch: float = 1.0
 var _footstep_step_toggle: bool = false
@@ -1311,6 +1312,7 @@ func _update_viewmodel_walk_bob(delta: float, is_moving: bool) -> void:
 		base_rest = FP_HANDS_REST_POS + Vector3(0.0, -0.14, -0.05)
 	elif _ads_blend > 0.005 and _is_equipped_ranged_firearm():
 		base_rest = FP_HANDS_REST_POS.lerp(get_ads_hands_target_pos(), _ads_blend)
+	_sync_ads_forearm_cuff_visibility()
 
 	var charge_ratio: float = get_heavy_charge_ratio()
 	var charge_pos_offset := Vector3.ZERO
@@ -1380,7 +1382,22 @@ func _get_anchor_offset_in_fp_hands() -> Vector3:
 
 func get_ads_hands_target_pos() -> Vector3:
 	var anchor_off: Vector3 = _get_anchor_offset_in_fp_hands()
-	return Vector3(-anchor_off.x, -anchor_off.y - 0.056, -0.34 - anchor_off.z)
+	var eq_id: String = get_equipped_item_id()
+	var target_anchor := Vector3(0.0, -0.152, -0.50)
+	if eq_id == "barrett_50cal":
+		target_anchor = Vector3(0.0, -0.238, -0.60)
+	elif eq_id == "ak47":
+		target_anchor = Vector3(0.0, -0.168, -0.52)
+	return target_anchor - anchor_off
+
+
+func _sync_ads_forearm_cuff_visibility() -> void:
+	var ranged_ads_active: bool = (_ads_blend > 0.22 and _is_equipped_ranged_firearm() and state == State.NORMAL)
+	if _fp_right_forearm_cuff != null and is_instance_valid(_fp_right_forearm_cuff):
+		_fp_right_forearm_cuff.visible = not ranged_ads_active
+	if _fp_right_hand != null and is_instance_valid(_fp_right_hand) and equipped_model_anchor != null and equipped_model_anchor.get_parent() != _fp_right_hand:
+		var hide_baked_sleeve: bool = (_ads_blend > 0.45 and _is_equipped_ranged_firearm() and state == State.NORMAL)
+		_fp_right_hand.visible = not hide_baked_sleeve
 
 
 func play_viewmodel_pocket_anim() -> void:
@@ -4135,6 +4152,7 @@ func _reset_combat_charge_and_ads_on_switch() -> void:
 	is_ads = false
 	_ads_blend = 0.0
 	_reload_ads_lockout_timer = 0.0
+	_sync_ads_forearm_cuff_visibility()
 
 
 func get_heavy_charge_ratio() -> float:
@@ -5580,15 +5598,26 @@ func _setup_character_models() -> void:
 				cuff.material_override = cuff_mat
 				hand_n.add_child(cuff)
 
-	# Attach EquippedModelAnchor directly to RightHand so grip pocket (0,0,0) aligns 1:1 with weapon handle!
+	# Align EquippedModelAnchor 1:1 with RightHand grip transform while keeping it a sibling under FPHandsRoot
+	# so RightHand's baked forearm sleeve can hide cleanly via Node3D.visible during Gun RMB ADS (0 renderer_scene_cull errors)!
 	if fp_hands_root != null and equipped_model_anchor != null:
 		var right_hand: Node = fp_hands_root.find_child("RightHand", true, false)
 		if right_hand is Node3D:
 			_fp_right_hand = right_hand as Node3D
-			if equipped_model_anchor.get_parent() != right_hand:
-				equipped_model_anchor.reparent(right_hand as Node3D, false)
-				equipped_model_anchor.position = Vector3.ZERO
-				equipped_model_anchor.rotation = Vector3.ZERO
+			_fp_right_forearm_cuff = _fp_right_hand.get_node_or_null("TacticalForearmCuff") as Node3D
+			if _fp_right_forearm_cuff == null:
+				_fp_right_forearm_cuff = _fp_right_hand.get_node_or_null("ForearmSleeve") as Node3D
+			if equipped_model_anchor.get_parent() != fp_hands_root:
+				equipped_model_anchor.reparent(fp_hands_root, false)
+			var rh_xf := Transform3D.IDENTITY
+			var cur_rh: Node = _fp_right_hand
+			var g_cnt: int = 0
+			while cur_rh != null and cur_rh != fp_hands_root and g_cnt < 8:
+				if cur_rh is Node3D:
+					rh_xf = (cur_rh as Node3D).transform * rh_xf
+				cur_rh = cur_rh.get_parent()
+				g_cnt += 1
+			equipped_model_anchor.transform = rh_xf
 		_fp_left_hand = fp_hands_root.find_child("LeftHand", true, false) as Node3D
 
 	_cache_3p_limb_nodes()
