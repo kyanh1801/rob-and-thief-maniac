@@ -14,7 +14,7 @@ script = ExtResource("1_ctrl")
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -7.4, 0, 0.5)
 
 [node name="TeamVan3D" parent="." instance=ExtResource("3_van")]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 7.6, 0, -1.5)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 8.6, 0, -1.2)
 is_in_hideout = true
 
 [node name="ShopTerminalStation" type="StaticBody3D" parent="."]

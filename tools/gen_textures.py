@@ -326,15 +326,16 @@ def gen_asphalt_road() -> PBRSet:
         for x in range(TEX_SIZE):
             puddle = periodic_fbm(x, y, 443, (1, 2, 3))
             v = buf[y][x]
-            # Low depressions collect night moisture (darker albedo, glassy low roughness, flatter water surface)
+            # Subtle tarmac moisture variation (world-space mirror puddles are driven by wet_asphalt.gdshader,
+            # so tile roughness stays in satin-matte [0.68..0.90] with zero repeating daylight leopard-spot glare!)
             if puddle < -0.18:
                 wet_t = min(1.0, (-0.18 - puddle) / 0.36)
-                v = v * (1.0 - 0.22 * wet_t)
-                height[y][x] = height[y][x] * (1.0 - 0.65 * wet_t) + 0.34 * wet_t
-                rough[y][x] = clamp01(0.84 * (1.0 - wet_t) + 0.14 * wet_t)
+                v = v * (1.0 - 0.14 * wet_t)
+                height[y][x] = height[y][x] * (1.0 - 0.45 * wet_t) + 0.38 * wet_t
+                rough[y][x] = clamp01(0.86 * (1.0 - wet_t) + 0.68 * wet_t)
             else:
                 height[y][x] = clamp01(height[y][x])
-                rough[y][x] = clamp01(0.84 + (height[y][x] - 0.5) * 0.18)
+                rough[y][x] = clamp01(0.86 + (height[y][x] - 0.5) * 0.14)
             px[x, y] = (clamp_u8(v), clamp_u8(v + 2.0), clamp_u8(v + 6.0))
 
     return albedo, sobel_height_to_normal(height, 3.4), rough_grid_to_image(rough)

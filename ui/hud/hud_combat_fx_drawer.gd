@@ -11,6 +11,11 @@ var _hitmarker_headshot: bool = false
 var _hitmarker_kill_ko: bool = false
 var _hitmarker_blocked: bool = false
 
+var _interact_focus_target: float = 0.0
+var _interact_focus_blend: float = 0.0
+var _interact_is_tech: bool = false
+var _reticle_pulse_phase: float = 0.0
+
 
 func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -48,10 +53,34 @@ func has_active_hitmarker() -> bool:
 	return _hitmarker_timer > 0.0
 
 
+func set_interactable_focus(is_focused: bool, is_tech_target: bool = false) -> void:
+	var next_target: float = 1.0 if is_focused else 0.0
+	if absf(next_target - _interact_focus_target) > 0.001 or (is_focused and _interact_is_tech != is_tech_target):
+		_interact_focus_target = next_target
+		if is_focused:
+			_interact_is_tech = is_tech_target
+		queue_redraw()
+
+
+func get_interactable_focus_blend() -> float:
+	return _interact_focus_blend
+
+
 func _process(delta: float) -> void:
 	var dirty: bool = false
 	if _hitmarker_timer > 0.0:
 		_hitmarker_timer = maxf(0.0, _hitmarker_timer - delta)
+		dirty = true
+
+	var prev_blend: float = _interact_focus_blend
+	var step_t: float = clampf(1.0 - exp(-delta * 16.0), 0.0, 1.0)
+	_interact_focus_blend = lerpf(_interact_focus_blend, _interact_focus_target, step_t)
+	if absf(_interact_focus_blend - _interact_focus_target) < 0.004:
+		_interact_focus_blend = _interact_focus_target
+	if absf(_interact_focus_blend - prev_blend) > 0.0005:
+		dirty = true
+	if _interact_focus_blend > 0.01:
+		_reticle_pulse_phase = fmod(_reticle_pulse_phase + delta * 4.2, TAU)
 		dirty = true
 
 	var i: int = active_arcs.size() - 1
@@ -75,9 +104,41 @@ func _draw() -> void:
 	if center.x <= 1.0 or center.y <= 1.0:
 		center = Vector2(640.0, 360.0)
 
-	# 1. Crisp Minimalist Center Crosshair Dot (shadow ring + white core)
-	draw_circle(center, 3.2, Color(0.0, 0.0, 0.0, 0.55))
-	draw_circle(center, 1.9, Color(0.98, 0.99, 1.0, 0.92))
+	# 1. Crisp Minimalist Center Crosshair Dot + High-Contrast Dynamic Interactable Reticle Ring Expansion (#334 #6)
+	var focus_ease: float = 1.0 - pow(1.0 - clampf(_interact_focus_blend, 0.0, 1.0), 2.2)
+	var accent_rgb: Color = Color(0.36, 0.90, 1.0, 1.0) if _interact_is_tech else Color(1.0, 0.86, 0.32, 1.0)
+	if focus_ease > 0.01:
+		var pulse_px: float = sin(_reticle_pulse_phase) * 0.42 * focus_ease
+		var ring_r: float = lerpf(4.8, 10.8, focus_ease) + pulse_px
+		draw_arc(center, ring_r, 0.0, TAU, 32, Color(0.01, 0.02, 0.05, 0.56 * focus_ease), 4.6, true)
+		var arc_span: float = deg_to_rad(56.0)
+		var shadow_span: float = deg_to_rad(60.0)
+		for q_i: int in range(4):
+			var mid_a: float = PI * 0.25 + float(q_i) * (PI * 0.5)
+			draw_arc(
+				center,
+				ring_r,
+				mid_a - shadow_span * 0.5,
+				mid_a + shadow_span * 0.5,
+				10,
+				Color(0.0, 0.0, 0.0, 0.82 * focus_ease),
+				4.4,
+				true
+			)
+			draw_arc(
+				center,
+				ring_r,
+				mid_a - arc_span * 0.5,
+				mid_a + arc_span * 0.5,
+				10,
+				Color(accent_rgb.r, accent_rgb.g, accent_rgb.b, 0.96 * focus_ease),
+				2.5,
+				true
+			)
+
+	var dot_core_col: Color = Color(0.98, 0.99, 1.0, 0.95).lerp(accent_rgb, focus_ease * 0.60)
+	draw_circle(center, lerpf(3.4, 4.1, focus_ease), Color(0.0, 0.0, 0.0, 0.76))
+	draw_circle(center, lerpf(2.0, 2.35, focus_ease), dot_core_col)
 
 	# 2. 4-Tick Combat Hitmarker
 	if _hitmarker_timer > 0.0 and _hitmarker_duration > 0.001:

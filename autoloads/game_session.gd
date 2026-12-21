@@ -33,6 +33,7 @@ signal police_bribe_shield_triggered()
 signal bounty_contract_changed(contract_id: String, peer_id: int)
 signal tactical_counterplay_recorded(kind: String, total_count: int)
 signal armored_truck_breached_recorded(total_count: int)
+signal van_upgraded(upgrade_id: String, new_level: int, peer_id: int)
 
 enum GameMode {
 	NORMAL = 0,
@@ -46,6 +47,9 @@ const NIGHT_DURATION_REAL_SECONDS: float = 660.0
 const MAX_WANTED_STARS: int = 3
 const HIDEOUT_BED_COSTS: Array[int] = [180, 320]
 const HIDEOUT_CONDITIONING_COSTS: Array[int] = [190, 340]
+const VAN_ARMORED_SHELVES_COSTS: Array[int] = [160, 280]
+const VAN_FIELD_RADAR_COSTS: Array[int] = [175, 310]
+const VAN_QUICK_EXTRACT_COSTS: Array[int] = [150, 270]
 const VOUCHER_ARCADE_SPIN_COST: int = 120
 const INSIDER_INTEL_COST: int = 80
 const DAILY_PERK_IDS: Array[String] = [
@@ -84,6 +88,9 @@ var has_pending_night_summary: bool = false
 
 var hideout_bed_lv: int = 0
 var hideout_conditioning_lv: int = 0
+var van_armored_shelves_lv: int = 0
+var van_field_radar_lv: int = 0
+var van_quick_extract_lv: int = 0
 var active_daily_perk: String = ""
 var police_bribe_shield_used: bool = false
 var has_insider_intel: bool = false
@@ -178,6 +185,9 @@ func start_new_campaign(
 	has_pending_night_summary = false
 	hideout_bed_lv = 0
 	hideout_conditioning_lv = 0
+	van_armored_shelves_lv = 0
+	van_field_radar_lv = 0
+	van_quick_extract_lv = 0
 	active_daily_perk = ""
 	police_bribe_shield_used = false
 	has_insider_intel = false
@@ -331,6 +341,9 @@ func save_cycle_start_snapshot() -> void:
 		"van_cargo_manifest": van_cargo_manifest.duplicate(true),
 		"hideout_bed_lv": hideout_bed_lv,
 		"hideout_conditioning_lv": hideout_conditioning_lv,
+		"van_armored_shelves_lv": van_armored_shelves_lv,
+		"van_field_radar_lv": van_field_radar_lv,
+		"van_quick_extract_lv": van_quick_extract_lv,
 		"profiles_snapshot": profiles_snap,
 	}
 
@@ -363,6 +376,9 @@ func rewind_to_cycle_start_snapshot() -> void:
 	collected_clues = (_cycle_start_snapshot.get("collected_clues", {}) as Dictionary).duplicate(true)
 	hideout_bed_lv = clampi(int(_cycle_start_snapshot.get("hideout_bed_lv", 0)), 0, 2)
 	hideout_conditioning_lv = clampi(int(_cycle_start_snapshot.get("hideout_conditioning_lv", 0)), 0, 2)
+	van_armored_shelves_lv = clampi(int(_cycle_start_snapshot.get("van_armored_shelves_lv", 0)), 0, 2)
+	van_field_radar_lv = clampi(int(_cycle_start_snapshot.get("van_field_radar_lv", 0)), 0, 2)
+	van_quick_extract_lv = clampi(int(_cycle_start_snapshot.get("van_quick_extract_lv", 0)), 0, 2)
 	active_daily_perk = ""
 	police_bribe_shield_used = false
 	has_insider_intel = false
@@ -412,6 +428,9 @@ func perform_hardcore_full_wipe() -> void:
 	has_pending_night_summary = false
 	hideout_bed_lv = 0
 	hideout_conditioning_lv = 0
+	van_armored_shelves_lv = 0
+	van_field_radar_lv = 0
+	van_quick_extract_lv = 0
 	active_daily_perk = ""
 	police_bribe_shield_used = false
 	has_insider_intel = false
@@ -489,6 +508,9 @@ func start_heist_night(map_id: String = "suburb_01") -> bool:
 	_clock_broadcast_accum = 0.0
 	current_night_stats = _make_fresh_night_stats(map_id)
 	has_pending_night_summary = false
+	if van_field_radar_lv >= 2 and not has_insider_intel:
+		has_insider_intel = true
+		insider_intel_changed.emit(true)
 	set_wanted_stars(0)
 
 	heist_started.emit(map_id)
@@ -1083,6 +1105,7 @@ func _finalize_night_summary(completed_map_id: String, reason: String, was_team_
 		"armored_trucks_breached": trucks_breached_cnt,
 		"avg_condition_pct": avg_cond,
 		"stealth_bonus": 0,
+		"van_upgrade_bonus": 0,
 		"bounty_contract_id": active_bounty_contract_id,
 		"active_contract_id": active_bounty_contract_id,
 		"bounty_contract_title_vi": "",
@@ -1116,6 +1139,20 @@ func _finalize_night_summary(completed_map_id: String, reason: String, was_team_
 		process_loot_sale(stealth_bonus)
 		_applying_stealth_bonus_sale = false
 	summary["stealth_bonus"] = stealth_bonus
+
+	# Wave Q3 (#336 #6): Separate van_upgrade_bonus cleanly from stealth_bonus, and keep
+	# armored_cargo_shelves (+8%/+15%) active on morning_0700 safe extractions as well!
+	var van_upgrade_bonus: int = 0
+	if not was_team_wipe and items_cnt > 0:
+		if van_armored_shelves_lv > 0 and loot_val > 0:
+			van_upgrade_bonus += roundi(float(loot_val) * get_van_cargo_secured_bonus_pct())
+		if van_quick_extract_lv > 0 and reason != "morning_0700":
+			van_upgrade_bonus += get_van_quick_extract_bonus_cash()
+	if van_upgrade_bonus > 0:
+		_applying_stealth_bonus_sale = true
+		process_loot_sale(van_upgrade_bonus)
+		_applying_stealth_bonus_sale = false
+	summary["van_upgrade_bonus"] = van_upgrade_bonus
 
 	if not active_bounty_contract_id.is_empty():
 		var c_def: Dictionary = get_bounty_contract_def(active_bounty_contract_id)
@@ -1564,7 +1601,8 @@ func advance_wanted_evasion(delta: float) -> void:
 
 	var just_started_evading: bool = not is_wanted_evading
 	is_wanted_evading = true
-	wanted_cooldown_remaining = maxf(0.0, wanted_cooldown_remaining - delta)
+	var evasion_delta: float = delta * get_van_wanted_evasion_speed_multiplier()
+	wanted_cooldown_remaining = maxf(0.0, wanted_cooldown_remaining - evasion_delta)
 	_evasion_broadcast_accum += delta
 
 	if wanted_cooldown_remaining <= 0.0:
@@ -1771,6 +1809,228 @@ func _rpc_request_upgrade_furniture(peer_id: int, upgrade_id: String) -> void:
 	var sender: int = multiplayer.get_remote_sender_id() if is_inside_tree() and multiplayer != null else 0
 	var actual_peer: int = sender if sender > 0 else peer_id
 	upgrade_hideout_furniture(actual_peer, upgrade_id)
+
+
+# --- Mobile Command Van Upgrades (Armored Cargo Shelves, Field Scanner Radar, Quick-Extract Booster) ---
+
+func normalize_van_upgrade_id(upgrade_id: String) -> String:
+	var key: String = upgrade_id.strip_edges().to_lower()
+	if key in ["armored_cargo_shelves", "armored_shelves", "armored_cargo_rack", "cargo_shelves", "shelves"]:
+		return "armored_cargo_shelves"
+	if key in ["field_scanner_radar", "field_radar", "stealth_police_scanner", "radar", "scanner"]:
+		return "field_scanner_radar"
+	if key in ["quick_extract_booster", "quick_extract", "tactical_floodlights", "booster", "winch"]:
+		return "quick_extract_booster"
+	return ""
+
+
+func get_van_upgrade_catalog() -> Array[Dictionary]:
+	if GameRegistry != null and GameRegistry.has_method("get_van_upgrade_defs"):
+		var defs: Array[Dictionary] = GameRegistry.get_van_upgrade_defs()
+		if not defs.is_empty():
+			return defs
+	return [
+		{
+			"id": "armored_cargo_shelves",
+			"display_name_vi": "Giá Đỡ Đệm Chống Sốc & Gia Cố Khoang Hàng",
+			"max_level": 2,
+			"costs": VAN_ARMORED_SHELVES_COSTS.duplicate(),
+			"description_vi": "Cấp 1: Phục hồi +15% độ mới cho đồ dễ vỡ chất lên Xe Tải + thưởng +8% hàng rút an toàn | Cấp 2: Phục hồi +30% độ mới, thưởng +15% & Hộc Khóa Bọc Thép giữ lại 1 món giá trị nhất khi cả đội bị bắt!",
+		},
+		{
+			"id": "field_scanner_radar",
+			"display_name_vi": "Radar Quét Tần Số Cảnh Sát & Nội Gián Dã Chiến",
+			"max_level": 2,
+			"costs": VAN_FIELD_RADAR_COSTS.duplicate(),
+			"description_vi": "Cấp 1: Anten mái xe rút ngắn thời gian cắt đuôi Sao Truy Nã nhanh hơn +20% & hiện Telemetry Truy Nã trong xe | Cấp 2: Cắt đuôi nhanh hơn +35% & tự động kích hoạt Mật Báo Nội Gián miễn phí mỗi đêm!",
+		},
+		{
+			"id": "quick_extract_booster",
+			"display_name_vi": "Động Cơ Tăng Áp & Tời Bốc Hàng Nhanh",
+			"max_level": 2,
+			"costs": VAN_QUICK_EXTRACT_COSTS.duplicate(),
+			"description_vi": "Cấp 1: Mở rộng bán kính hút đồ cốp xe hơi sang Xe Tải (6.5m -> 10.5m) + thưởng +$45 Rút Lui Nhanh | Cấp 2: Bán kính tời hút cốp xe 14.5m, bật Đèn Pha Hậu Sân Bốc Hàng & thưởng +$95 Rút Lui Nhanh!",
+		},
+	]
+
+
+func get_van_upgrade_level(upgrade_id: String) -> int:
+	var norm: String = normalize_van_upgrade_id(upgrade_id)
+	if norm == "armored_cargo_shelves":
+		return clampi(van_armored_shelves_lv, 0, 2)
+	if norm == "field_scanner_radar":
+		return clampi(van_field_radar_lv, 0, 2)
+	if norm == "quick_extract_booster":
+		return clampi(van_quick_extract_lv, 0, 2)
+	return 0
+
+
+func set_van_upgrade_level(upgrade_id: String, level: int) -> int:
+	var norm: String = normalize_van_upgrade_id(upgrade_id)
+	var clamped: int = clampi(level, 0, 2)
+	if norm == "armored_cargo_shelves":
+		van_armored_shelves_lv = clamped
+	elif norm == "field_scanner_radar":
+		van_field_radar_lv = clamped
+	elif norm == "quick_extract_booster":
+		van_quick_extract_lv = clamped
+	else:
+		return 0
+	van_upgraded.emit(norm, clamped, 1)
+	_sync_state_if_host()
+	return clamped
+
+
+func get_van_upgrade_cost(upgrade_id: String) -> int:
+	var norm: String = normalize_van_upgrade_id(upgrade_id)
+	var lv: int = get_van_upgrade_level(norm)
+	if lv < 0 or lv >= 2:
+		return -1
+	if GameRegistry != null and GameRegistry.has_method("get_van_upgrade_cost"):
+		var rcost: int = GameRegistry.get_van_upgrade_cost(norm, lv)
+		if rcost > 0:
+			return rcost
+	if norm == "armored_cargo_shelves":
+		return VAN_ARMORED_SHELVES_COSTS[lv]
+	if norm == "field_scanner_radar":
+		return VAN_FIELD_RADAR_COSTS[lv]
+	if norm == "quick_extract_booster":
+		return VAN_QUICK_EXTRACT_COSTS[lv]
+	return -1
+
+
+func get_total_van_upgrade_levels() -> int:
+	return (
+		clampi(van_armored_shelves_lv, 0, 2)
+		+ clampi(van_field_radar_lv, 0, 2)
+		+ clampi(van_quick_extract_lv, 0, 2)
+	)
+
+
+func get_van_cargo_condition_restore_pct() -> float:
+	return 15.0 * float(clampi(van_armored_shelves_lv, 0, 2))
+
+
+func get_van_wipe_protected_slots() -> int:
+	return 1 if clampi(van_armored_shelves_lv, 0, 2) >= 2 else 0
+
+
+func get_van_cargo_secured_bonus_pct() -> float:
+	var lv: int = clampi(van_armored_shelves_lv, 0, 2)
+	if lv == 1:
+		return 0.08
+	if lv >= 2:
+		return 0.15
+	return 0.0
+
+
+func get_van_wanted_evasion_speed_multiplier() -> float:
+	var lv: int = clampi(van_field_radar_lv, 0, 2)
+	if lv == 1:
+		return 1.20
+	if lv >= 2:
+		return 1.35
+	return 1.0
+
+
+func has_van_auto_insider_scanner() -> bool:
+	return clampi(van_field_radar_lv, 0, 2) >= 2
+
+
+func get_van_trunk_unload_radius() -> float:
+	return 6.5 + 4.0 * float(clampi(van_quick_extract_lv, 0, 2))
+
+
+func get_van_quick_extract_bonus_cash() -> int:
+	var lv: int = clampi(van_quick_extract_lv, 0, 2)
+	if lv == 1:
+		return 45
+	if lv >= 2:
+		return 95
+	return 0
+
+
+func upgrade_van(peer_id: int, upgrade_id: String) -> Dictionary:
+	return purchase_van_upgrade(peer_id, upgrade_id)
+
+
+func purchase_van_upgrade(peer_id: int, upgrade_id: String) -> Dictionary:
+	var norm: String = normalize_van_upgrade_id(upgrade_id)
+	if norm.is_empty():
+		return {"success": false, "ok": false, "upgrade_id": upgrade_id, "reason": "invalid_upgrade_id"}
+	var cur_lv: int = get_van_upgrade_level(norm)
+	if cur_lv >= 2:
+		return {
+			"success": false,
+			"ok": false,
+			"upgrade_id": norm,
+			"level": cur_lv,
+			"new_level": cur_lv,
+			"max_level": 2,
+			"cost_paid": 0,
+			"reason": "max_level_reached",
+		}
+	var cost: int = get_van_upgrade_cost(norm)
+	if cost < 0:
+		return {"success": false, "ok": false, "upgrade_id": norm, "reason": "invalid_cost"}
+
+	if NetworkManager != null and not NetworkManager.is_host():
+		if PlayerProfileStore != null and PlayerProfileStore.get_wallet_cash(peer_id) < cost:
+			return {"success": false, "ok": false, "upgrade_id": norm, "reason": "insufficient_funds"}
+		if is_inside_tree() and multiplayer != null and multiplayer.multiplayer_peer != null:
+			_rpc_request_purchase_van_upgrade.rpc_id(1, peer_id, norm)
+		return {
+			"success": true,
+			"ok": true,
+			"upgrade_id": norm,
+			"level": cur_lv + 1,
+			"new_level": cur_lv + 1,
+			"max_level": 2,
+			"cost_paid": cost,
+			"reason": "",
+		}
+
+	if PlayerProfileStore != null and not PlayerProfileStore.spend_wallet_cash(peer_id, cost):
+		return {"success": false, "ok": false, "upgrade_id": norm, "reason": "insufficient_funds"}
+
+	var next_lv: int = clampi(cur_lv + 1, 0, 2)
+	if norm == "armored_cargo_shelves":
+		van_armored_shelves_lv = next_lv
+	elif norm == "field_scanner_radar":
+		van_field_radar_lv = next_lv
+		if next_lv >= 2 and not has_insider_intel:
+			has_insider_intel = true
+			insider_intel_changed.emit(true)
+	else:
+		van_quick_extract_lv = next_lv
+
+	var tree: SceneTree = _get_active_scene_tree()
+	if tree != null and tree.root != null:
+		var sfx_node: Node = tree.root.get_node_or_null("SfxManager")
+		if sfx_node != null and sfx_node.has_method("play_ui"):
+			sfx_node.call("play_ui", "wrench_repair", -2.5)
+
+	van_upgraded.emit(norm, next_lv, peer_id)
+	_sync_state_if_host()
+	return {
+		"success": true,
+		"ok": true,
+		"upgrade_id": norm,
+		"level": next_lv,
+		"new_level": next_lv,
+		"max_level": 2,
+		"cost_paid": cost,
+		"reason": "",
+	}
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _rpc_request_purchase_van_upgrade(peer_id: int, upgrade_id: String) -> void:
+	if NetworkManager == null or not NetworkManager.is_host():
+		return
+	var sender: int = multiplayer.get_remote_sender_id() if is_inside_tree() and multiplayer != null else 0
+	var actual_peer: int = sender if sender > 0 else peer_id
+	purchase_van_upgrade(actual_peer, upgrade_id)
 
 
 func get_active_daily_perk() -> String:
@@ -2183,6 +2443,9 @@ func _sync_state_if_host() -> void:
 			"van_cargo_manifest": van_cargo_manifest,
 			"hideout_bed_lv": hideout_bed_lv,
 			"hideout_conditioning_lv": hideout_conditioning_lv,
+			"van_armored_shelves_lv": van_armored_shelves_lv,
+			"van_field_radar_lv": van_field_radar_lv,
+			"van_quick_extract_lv": van_quick_extract_lv,
 			"active_daily_perk": active_daily_perk,
 			"police_bribe_shield_used": police_bribe_shield_used,
 			"has_insider_intel": has_insider_intel,
@@ -2221,11 +2484,17 @@ func _rpc_sync_session_state(state: Dictionary) -> void:
 
 	var prev_bed: int = hideout_bed_lv
 	var prev_cond: int = hideout_conditioning_lv
+	var prev_shelves: int = van_armored_shelves_lv
+	var prev_radar: int = van_field_radar_lv
+	var prev_extract: int = van_quick_extract_lv
 	var prev_perk: String = active_daily_perk
 	var prev_intel: bool = has_insider_intel
 	var prev_contract: String = active_bounty_contract_id
 	hideout_bed_lv = clampi(int(state.get("hideout_bed_lv", hideout_bed_lv)), 0, 2)
 	hideout_conditioning_lv = clampi(int(state.get("hideout_conditioning_lv", hideout_conditioning_lv)), 0, 2)
+	van_armored_shelves_lv = clampi(int(state.get("van_armored_shelves_lv", van_armored_shelves_lv)), 0, 2)
+	van_field_radar_lv = clampi(int(state.get("van_field_radar_lv", van_field_radar_lv)), 0, 2)
+	van_quick_extract_lv = clampi(int(state.get("van_quick_extract_lv", van_quick_extract_lv)), 0, 2)
 	active_daily_perk = String(state.get("active_daily_perk", active_daily_perk))
 	police_bribe_shield_used = bool(state.get("police_bribe_shield_used", police_bribe_shield_used))
 	has_insider_intel = bool(state.get("has_insider_intel", has_insider_intel))
@@ -2238,6 +2507,12 @@ func _rpc_sync_session_state(state: Dictionary) -> void:
 	if hideout_conditioning_lv != prev_cond:
 		hideout_furniture_upgraded.emit("conditioning", hideout_conditioning_lv, 1)
 		_notify_all_profiles_for_furniture()
+	if van_armored_shelves_lv != prev_shelves:
+		van_upgraded.emit("armored_cargo_shelves", van_armored_shelves_lv, 1)
+	if van_field_radar_lv != prev_radar:
+		van_upgraded.emit("field_scanner_radar", van_field_radar_lv, 1)
+	if van_quick_extract_lv != prev_extract:
+		van_upgraded.emit("quick_extract_booster", van_quick_extract_lv, 1)
 	if active_daily_perk != prev_perk:
 		daily_perk_changed.emit(active_daily_perk, false, 1)
 	if has_insider_intel != prev_intel:

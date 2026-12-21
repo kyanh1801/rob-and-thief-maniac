@@ -1591,3 +1591,61 @@ func get_clutter_physics_profile(prop_kind: String) -> Dictionary:
 		"shatter_speed_threshold": 99.0,
 		"impact_sfx": "clutter_rattle",
 	}
+
+
+const VAN_UPGRADES_META: Dictionary = {
+	"armored_cargo_shelves": {
+		"id": "armored_cargo_shelves",
+		"display_name_vi": "Giá Đỡ Đệm Chống Sốc & Gia Cố Khoang Hàng",
+		"max_level": 2,
+		"costs": [160, 280],
+		"description_vi": "Cấp 1: Phục hồi +15% độ mới cho đồ dễ vỡ chất lên Xe Tải + thưởng +8% hàng rút an toàn | Cấp 2: Phục hồi +30% độ mới, thưởng +15% & Hộc Khóa Bọc Thép giữ lại 1 món giá trị nhất khi cả đội bị bắt!",
+	},
+	"field_scanner_radar": {
+		"id": "field_scanner_radar",
+		"display_name_vi": "Radar Quét Tần Số Cảnh Sát & Nội Gián Dã Chiến",
+		"max_level": 2,
+		"costs": [175, 310],
+		"description_vi": "Cấp 1: Anten mái xe rút ngắn thời gian cắt đuôi Sao Truy Nã nhanh hơn +20% & hiện Telemetry Truy Nã trong xe | Cấp 2: Cắt đuôi nhanh hơn +35% & tự động kích hoạt Mật Báo Nội Gián miễn phí mỗi đêm!",
+	},
+	"quick_extract_booster": {
+		"id": "quick_extract_booster",
+		"display_name_vi": "Động Cơ Tăng Áp & Tời Bốc Hàng Nhanh",
+		"max_level": 2,
+		"costs": [150, 270],
+		"description_vi": "Cấp 1: Mở rộng bán kính hút đồ cốp xe hơi sang Xe Tải (6.5m -> 10.5m) + thưởng +$45 Rút Lui Nhanh | Cấp 2: Bán kính tời hút cốp xe 14.5m, bật Đèn Pha Hậu Sân Bốc Hàng & thưởng +$95 Rút Lui Nhanh!",
+	},
+}
+
+
+func get_van_upgrade_ids() -> Array[String]:
+	return [
+		"armored_cargo_shelves",
+		"field_scanner_radar",
+		"quick_extract_booster",
+	]
+
+
+func get_van_upgrade_defs() -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	for uid: String in get_van_upgrade_ids():
+		if VAN_UPGRADES_META.has(uid):
+			out.append((VAN_UPGRADES_META[uid] as Dictionary).duplicate(true))
+	return out
+
+
+func get_van_upgrade_meta(upgrade_id: String) -> Dictionary:
+	var key: String = upgrade_id.strip_edges().to_lower()
+	if VAN_UPGRADES_META.has(key):
+		return (VAN_UPGRADES_META[key] as Dictionary).duplicate(true)
+	return {}
+
+
+func get_van_upgrade_cost(upgrade_id: String, current_lv: int) -> int:
+	var meta: Dictionary = get_van_upgrade_meta(upgrade_id)
+	if meta.is_empty():
+		return -1
+	var costs: Array = meta.get("costs", []) as Array
+	if current_lv < 0 or current_lv >= costs.size():
+		return -1
+	return int(costs[current_lv])

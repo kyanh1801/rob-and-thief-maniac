@@ -1,20 +1,25 @@
-[gd_scene load_steps=3 format=3]
+[gd_scene load_steps=4 format=3]
 
-[ext_resource type="Script" path="res://entities/npc/police_interceptor_3d.gd" id="1_interceptor"]
+[ext_resource type="Script" path="res://entities/npc/police_interceptor_3d.gd" id="1_script"]
 
-[sub_resource type="BoxShape3D" id="BoxShape3D_cruiser_hull"]
-size = Vector3(1.88, 1.36, 4.35)
+[sub_resource type="BoxShape3D" id="BoxShape3D_body"]
+size = Vector3(1.92, 0.90, 4.64)
+
+[sub_resource type="BoxShape3D" id="BoxShape3D_roof"]
+size = Vector3(1.66, 0.60, 2.16)
 
 [node name="PoliceInterceptor3D" type="CharacterBody3D"]
 collision_layer = 64
 collision_mask = 1
-script = ExtResource("1_interceptor")
-display_name_vi = "Xe Cảnh Sát Tuần Tra"
-model_glb_path = "res://assets/models/props/police_interceptor.glb"
+script = ExtResource("1_script")
 
 [node name="BodyCollider" type="CollisionShape3D" parent="."]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.72, 0)
-shape = SubResource("BoxShape3D_cruiser_hull")
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.45, -0.04)
+shape = SubResource("BoxShape3D_body")
+
+[node name="RoofCollider" type="CollisionShape3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2, 0.06)
+shape = SubResource("BoxShape3D_roof")
 
 [node name="VisualRoot" type="Node3D" parent="."]
 
@@ -22,7 +27,7 @@ shape = SubResource("BoxShape3D_cruiser_hull")
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.46, 0.02)
 
 [node name="RedLightbarSpot" type="SpotLight3D" parent="LightbarPivot"]
-transform = Transform3D(0.422618, 0.280166, 0.861629, 0, 0.951057, -0.309017, -0.906308, 0.130596, 0.401934, -0.36, 0.08, 0)
+transform = Transform3D(0.422618, 0.279948, 0.86173, 0, 0.951057, -0.309017, -0.906308, 0.130596, 0.401934, -0.36, 0.08, 0)
 visible = false
 light_color = Color(1, 0.14, 0.16, 1)
 light_energy = 2.15
@@ -30,7 +35,7 @@ spot_range = 14.0
 spot_angle = 56.0
 
 [node name="BlueLightbarSpot" type="SpotLight3D" parent="LightbarPivot"]
-transform = Transform3D(0.422618, -0.280166, -0.861629, 0, 0.951057, -0.309017, 0.906308, 0.130596, 0.401934, 0.36, 0.08, 0)
+transform = Transform3D(0.422618, -0.279948, -0.86173, 0, 0.951057, -0.309017, 0.906308, 0.130596, 0.401934, 0.36, 0.08, 0)
 visible = false
 light_color = Color(0.16, 0.48, 1, 1)
 light_energy = 2.15

@@ -69,6 +69,8 @@ func _build_station_visuals() -> void:
 
 		if loaded_model != null:
 			loaded_model.name = "StationPropGLB"
+			# All station .glbs (`shop_computer_desk`, `skill_locker_rack`, `heist_plan_board`) face -Z; rotate 180 deg so screens/maps face +Z into Hideout!
+			loaded_model.rotation_degrees.y = 180.0
 			vroot.add_child(loaded_model)
 		else:
 			_build_diegetic_fallback(vroot)

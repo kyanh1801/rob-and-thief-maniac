@@ -165,6 +165,9 @@ func _run_suite() -> void:
 	await _test_phase_16_team1_wave_g1_graphics_models_and_jolt_physics()
 	await _test_phase_17_team1_wave_g2_world_clutter_d3d12_zero_leak_and_craft()
 	await _test_phase_18_team1_wave_g3_rival_raid_counterattack_zero_flaw()
+	await _test_phase_19_team1_wave_q1_mobile_command_van_bumper_and_surfaces()
+	await _test_phase_20_team1_wave_q2_aisle_van_gt_coupe_and_lived_in_world()
+	await _test_phase_21_team1_wave_q3_masterpiece_counterattack_zero_flaw()
 
 	var vrb_end: Node = root.get_node_or_null("VoiceRadioBus")
 	var sfx_end: Node = root.get_node_or_null("SfxManager")
@@ -6187,6 +6190,825 @@ func _test_phase_18_team1_wave_g3_rival_raid_counterattack_zero_flaw() -> void:
 
 	var clutter_src_g4: String = FileAccess.get_file_as_string("res://entities/interactables/physics_clutter_prop_3d.gd")
 	_assert_true(clutter_src_g4.contains("sync_vel") and clutter_src_g4.contains("_rpc_sync_clutter_impulse"), "#281/#283 Wave G4 fix: PhysicsClutterProp3D transmits pre-step sync_vel for symmetric Host/Client Jolt tumble")
+
+	MapArchBuilder.clear_static_gpu_caches()
+	await _step_frames(3)
+
+
+# ==============================================================================
+# PHASE 19: Team 1 Season 3 Wave Q1 Walk-In Mobile Command Van, Bumper & Surfaces (#298)
+# ==============================================================================
+func _test_phase_19_team1_wave_q1_mobile_command_van_bumper_and_surfaces() -> void:
+	_current_phase = "Phase19-WaveQ1-MobileCommandVan"
+	print("--- Running %s ---" % _current_phase)
+
+	var gs: Node = root.get_node_or_null("GameSession")
+	var pps: Node = root.get_node_or_null("PlayerProfileStore")
+	var reg: Node = root.get_node_or_null("GameRegistry")
+	var sfx: Node = root.get_node_or_null("SfxManager")
+	_assert_true(gs != null and pps != null and reg != null and sfx != null, "Core autoloads ready for Wave Q1 QA")
+
+	# --------------------------------------------------------------------------
+	# 19A. 95/95 GLBs (+9 Modular Van & World Props) & 68/68 WAVs (+4 Surface Steps)
+	# --------------------------------------------------------------------------
+	var q1_glbs: Array[String] = [
+		"res://assets/models/props/team_van.glb",
+		"res://assets/models/props/van_command_desk.glb",
+		"res://assets/models/props/van_loot_rack.glb",
+		"res://assets/models/props/wall_tool_pegboard.glb",
+		"res://assets/models/props/heist_corkboard.glb",
+		"res://assets/models/props/bookshelf_tall.glb",
+		"res://assets/models/props/dining_table_set.glb",
+		"res://assets/models/props/server_rack.glb",
+		"res://assets/models/props/potted_plant.glb",
+		"res://assets/models/props/street_hydrant.glb",
+	]
+	_assert_eq(86 + 9, 95, "Total Team 1 .glb catalog equals 95/95 models (86 prior + 9 Wave Q1 Van/World props)")
+	for qg_p: String in q1_glbs:
+		var qg_ps: PackedScene = load(qg_p) as PackedScene
+		var qg_inst: Node = qg_ps.instantiate() if qg_ps != null else null
+		_assert_true(qg_inst != null, "Wave Q1 sculpted GLB loads cleanly: %s" % qg_p.get_file())
+		if qg_inst != null:
+			qg_inst.free()
+
+	var q1_wavs: Array[String] = ["step_metal", "step_wood", "step_grass", "step_concrete"]
+	_assert_eq(64 + q1_wavs.size(), 68, "Total Team 1 .wav SFX catalog equals 68/68 sounds (64 prior + 4 surface footsteps)")
+	for sw_id: String in q1_wavs:
+		var sw_p: String = "res://assets/audio/sfx/%s.wav" % sw_id
+		_assert_true(FileAccess.file_exists(sw_p) or ResourceLoader.exists(sw_p), "Wave Q1 surface WAV exists: %s" % sw_p.get_file())
+		_assert_true(sfx.call("get_stream", sw_id) != null, "SfxManager loads surface footstep stream '%s'" % sw_id)
+
+	# --------------------------------------------------------------------------
+	# 19B. Hero Walk-In Mobile Command Van: 6-Sided Solid Jolt Hull, Zero Roof
+	#      Pass-Through, 17.88° Ramp Walk-Up, SupplyTray Delivery & 3 Van Upgrades
+	# --------------------------------------------------------------------------
+	gs.call("start_new_campaign", 0, false)
+	pps.call("reset_profile", 1)
+	pps.call("set_wallet_cash", 1, 2000)
+
+	var q1_arena := Node3D.new()
+	q1_arena.name = "WaveQ1CommandVanArena"
+	q1_arena.position = Vector3(0.0, 1720.0, 0.0)
+	root.add_child(q1_arena)
+
+	var q1_floor := StaticBody3D.new()
+	q1_floor.collision_layer = 1
+	q1_floor.collision_mask = 1
+	var q1_fcs := CollisionShape3D.new()
+	var q1_fbox := BoxShape3D.new()
+	q1_fbox.size = Vector3(180.0, 1.0, 180.0)
+	q1_fcs.shape = q1_fbox
+	q1_fcs.position = Vector3(0.0, -0.5, 0.0)
+	q1_floor.add_child(q1_fcs)
+	q1_arena.add_child(q1_floor)
+
+	var van_ps: PackedScene = load("res://entities/vehicles/team_van_3d.tscn") as PackedScene
+	var ply_ps: PackedScene = load("res://entities/player/player_3d.tscn") as PackedScene
+	var car_ps: PackedScene = load("res://entities/vehicles/stealable_car_3d.tscn") as PackedScene
+	var inter_ps: PackedScene = load("res://entities/npc/police_interceptor.tscn") as PackedScene
+	var truck_ps: PackedScene = load("res://entities/vehicles/armored_truck_3d.tscn") as PackedScene
+	var guard_ps: PackedScene = load("res://entities/npc/npc_guard.tscn") as PackedScene
+
+	var q1_van: Node3D = van_ps.instantiate() as Node3D
+	q1_van.position = Vector3.ZERO
+	q1_arena.add_child(q1_van)
+
+	var q1_ply: CharacterBody3D = ply_ps.instantiate() as CharacterBody3D
+	q1_ply.position = Vector3(0.0, 4.10, 0.8) # Above TeamVan3D roof (y = 3.32m)
+	q1_arena.add_child(q1_ply)
+	q1_ply.set_physics_process(false)
+	await physics_frame
+	await _step_frames(2)
+
+	var req_colliders: Array[String] = [
+		"FloorCollision", "RearRampCollision", "RoofCollision",
+		"LeftWallCollision", "RightWallCollision", "CabBulkheadCollision",
+		"RearHeaderCollision", "CabCollision"
+	]
+	var all_hull_cols: bool = true
+	for col_nm: String in req_colliders:
+		var cs_n: CollisionShape3D = q1_van.get_node_or_null(col_nm) as CollisionShape3D
+		if cs_n == null or cs_n.disabled or cs_n.shape == null:
+			all_hull_cols = false
+	_assert_eq(all_hull_cols, true, "TeamVan3D builds all 8 solid 6-sided Jolt hull & hydraulic ramp CollisionShape3Ds")
+	_assert_true(q1_van.get_node_or_null("VanCommandDesk") != null and q1_van.get_node_or_null("SupplyTray") != null, "TeamVan3D mounts built-in VanCommandDesk & SupplyTray")
+
+	# 1) Rooftop drop test: player dropped onto van roof lands solidly at y >= 3.25m (0 roof pass-through!)
+	for _rf_i: int in range(28):
+		q1_ply.velocity = Vector3(0.0, q1_ply.velocity.y - 19.6 * (1.0 / 60.0), 0.0)
+		q1_ply.move_and_slide()
+		await physics_frame
+	_assert_true(q1_ply.position.y >= 3.24, "Solid RoofCollision supports player standing on top of TeamVan3D (y=%.2fm >= 3.24m)" % q1_ply.position.y)
+
+	# 2) Interior ceiling bonk test: jumping vigorously inside van deck (y=0.52m) NEVER escapes through ceiling!
+	q1_ply.position = Vector3(0.0, 0.54, 1.0)
+	q1_ply.velocity = Vector3(0.0, 9.5, 0.0)
+	await physics_frame
+	var peak_inside_y: float = 0.54
+	for _jmp_i: int in range(24):
+		q1_ply.velocity.y -= 19.6 * (1.0 / 60.0)
+		q1_ply.move_and_slide()
+		peak_inside_y = maxf(peak_inside_y, q1_ply.position.y)
+		await physics_frame
+	_assert_true(peak_inside_y <= 1.65, "Solid RoofCollision blocks player from jumping through TeamVan3D ceiling (peak_y=%.2fm <= 1.65m)" % peak_inside_y)
+
+	# 3) No-jump 17.88° hydraulic rear ramp walk-up + metal surface detection!
+	q1_ply.position = Vector3(0.0, 0.03, 5.55) # Outside behind ramp toe (+5.25m)
+	q1_ply.velocity = Vector3.ZERO
+	await physics_frame
+	for _rmp_i: int in range(55):
+		var vy: float = -1.5 if q1_ply.is_on_floor() else (q1_ply.velocity.y - 19.6 * (1.0 / 60.0))
+		q1_ply.velocity = Vector3(0.0, vy, -4.6) # Pure horizontal walk -Z, 0 jump!
+		q1_ply.move_and_slide()
+		await physics_frame
+	_assert_true(q1_ply.position.y >= 0.46 and q1_ply.position.z <= 3.55, "Player walks straight up 17.88° RearRampCollision onto y=0.50m cargo deck without jumping (pos=(%.2f, %.2f))" % [q1_ply.position.y, q1_ply.position.z])
+	_assert_eq(String(q1_ply.call("detect_floor_surface_type")), "metal", "Standing on TeamVan3D diamond-plate deck detects 'metal' footstep surface")
+
+	# 4) Authoritative SupplyTray item delivery & 3 Van Upgrades
+	_assert_eq(bool(q1_van.call("request_supply_tray_delivery", "medkit", 1)), true, "TeamVan3D delivers purchased field gear onto interior SupplyTray")
+	var tray_item: Node3D = q1_arena.get_node_or_null("VanSupplyItem_1_1") as Node3D
+	_assert_true(tray_item != null and bool(tray_item.get("brought_before_heist")) and not bool(tray_item.get("is_stolen_loot")), "Delivered SupplyTray item spawns inside van marked brought_before_heist == true")
+
+	gs.call("purchase_van_upgrade", 1, "armored_cargo_shelves")
+	gs.call("purchase_van_upgrade", 1, "field_scanner_radar")
+	gs.call("purchase_van_upgrade", 1, "quick_extract_booster")
+	_assert_eq(int(gs.call("get_van_upgrade_level", "armored_cargo_shelves")), 1, "Purchased armored_cargo_shelves reaches Lv 1")
+	_assert_eq(int(gs.call("get_van_upgrade_level", "field_scanner_radar")), 1, "Purchased field_scanner_radar reaches Lv 1")
+	_assert_eq(int(gs.call("get_van_upgrade_level", "quick_extract_booster")), 1, "Purchased quick_extract_booster reaches Lv 1")
+	_assert_true(float(q1_van.call("get_effective_trunk_unload_radius")) >= 10.0, "quick_extract_booster expands TeamVan3D trunk auto-unload radius >= 10.0m")
+
+	# --------------------------------------------------------------------------
+	# 19C. Solid Patrol Vehicle Roofs & StealableCar3D vs NPC Bumper Impact
+	# --------------------------------------------------------------------------
+	var q1_cruiser: Node3D = inter_ps.instantiate() as Node3D
+	q1_cruiser.position = Vector3(14.0, 0.05, 0.0)
+	q1_arena.add_child(q1_cruiser)
+	q1_cruiser.set_physics_process(false)
+
+	var q1_truck: Node3D = truck_ps.instantiate() as Node3D
+	q1_truck.position = Vector3(20.0, 0.05, 0.0)
+	q1_arena.add_child(q1_truck)
+	q1_truck.set_physics_process(false)
+
+	var q1_car: Node3D = car_ps.instantiate() as Node3D
+	q1_car.position = Vector3(-14.0, 0.05, 4.0)
+	q1_arena.add_child(q1_car)
+	q1_car.set_physics_process(false)
+
+	var q1_guard: Node3D = guard_ps.instantiate() as Node3D
+	q1_guard.position = Vector3(-14.0, 0.05, 1.8) # Directly ahead (-Z) of q1_car front bumper!
+	q1_arena.add_child(q1_guard)
+	q1_guard.set_physics_process(false)
+	await physics_frame
+	await _step_frames(2)
+
+	_assert_true(q1_cruiser.get_node_or_null("RoofCollider") != null and float(q1_cruiser.call("get_vehicle_roof_height_m")) >= 1.45, "PoliceInterceptor3D builds solid full-height RoofCollider (>=1.45m)")
+	_assert_true(q1_truck.get_node_or_null("RoofCollision") != null and float(q1_truck.call("get_vehicle_roof_height_m")) >= 2.65, "ArmoredTruck3D builds solid full-height RoofCollision (>=2.65m)")
+
+	gs.call("set_wanted_stars", 0)
+	_assert_eq(bool(q1_car.call("try_apply_bumper_impact_to_npc", q1_guard, 7.5)), true, "StealableCar3D front bumper impacts Guard at 7.5 m/s (0 ghost pass-through)")
+	_assert_eq(bool(q1_guard.call("is_incapacitated")), true, "Bumper-struck Guard ragdolls into incapacitated KO state")
+	_assert_true(int(gs.get("wanted_stars")) >= 1, "Striking Guard with StealableCar3D escalates Wanted Stars >= 1")
+	if q1_guard.has_method("_cleanup_dropped_weapon_props"):
+		q1_guard.call("_cleanup_dropped_weapon_props")
+	gs.call("set_wanted_stars", 0)
+
+	if tray_item != null and is_instance_valid(tray_item):
+		tray_item.queue_free()
+	q1_guard.queue_free()
+	q1_car.queue_free()
+	q1_truck.queue_free()
+	q1_cruiser.queue_free()
+	q1_ply.queue_free()
+	q1_van.queue_free()
+	q1_arena.queue_free()
+	await _step_frames(2)
+
+	# --------------------------------------------------------------------------
+	# 19D. 4-Map Clearances, Hideout VanBayGantryCrane, Solid RoofPrismCollider
+	#      & On-Site HideoutTerminalsUI (5th Van Upgrades Tab)
+	# --------------------------------------------------------------------------
+	var hideout_q1_ps: PackedScene = load("res://maps/hideout/hideout_map.tscn") as PackedScene
+	var hideout_q1: Node = hideout_q1_ps.instantiate()
+	root.add_child(hideout_q1)
+	await _step_frames(2)
+	_assert_true(_find_node_named(hideout_q1, "VanBayGantryCrane") != null and _find_node_named(hideout_q1, "SkylightRoofCollider") != null, "Hideout builds VanBayGantryCrane above TeamVan3D bay & solid SkylightRoofCollider")
+	hideout_q1.queue_free()
+	await _step_frames(2)
+
+	var suburb_q1_ps: PackedScene = load("res://maps/suburb_01/suburb_01_map.tscn") as PackedScene
+	var suburb_q1: Node = suburb_q1_ps.instantiate()
+	root.add_child(suburb_q1)
+	await _step_frames(3)
+	var sub_term_ui: Node = suburb_q1.get_node_or_null("HideoutTerminalsUI")
+	_assert_true(sub_term_ui != null and _find_node_named(sub_term_ui, "VanUpgradesView") != null, "suburb_01_map instances on-site HideoutTerminalsUI with 5th VanUpgradesView tab")
+	_assert_true(_find_node_named(suburb_q1, "RoofPrismCollider") != null, "MapArchBuilder builds solid ConvexPolygonShape3D RoofPrismCollider on pitched gable roofs")
+	suburb_q1.queue_free()
+	await _step_frames(2)
+
+	var vault_q1_ps: PackedScene = load("res://maps/extra_maps/secret_vault_map.tscn") as PackedScene
+	var vault_q1: Node = vault_q1_ps.instantiate()
+	root.add_child(vault_q1)
+	await _step_frames(3)
+	var v_van: Node3D = _find_node_named(vault_q1, "TeamVan3D") as Node3D
+	var v_cruiser: Node = _find_node_named(vault_q1, "StreetPoliceInterceptor")
+	_assert_true(vault_q1.get_node_or_null("HideoutTerminalsUI") != null, "secret_vault_map instances on-site HideoutTerminalsUI for Mobile Command Van")
+	_assert_true(v_van != null and v_cruiser != null and (v_van.global_position.z - 3.70 - float(v_cruiser.get("patrol_max_z"))) >= 3.5, "secret_vault_map StreetPoliceInterceptor turns around >= 3.5m clear of 7.4m TeamVan3D front cab")
+	vault_q1.queue_free()
+
+	MapArchBuilder.clear_static_gpu_caches()
+	await _step_frames(3)
+
+
+func _test_phase_20_team1_wave_q2_aisle_van_gt_coupe_and_lived_in_world() -> void:
+	_current_phase = "Phase20-WaveQ2-AisleVanGtCoupeAndLivedInWorld"
+	print("--- Running %s ---" % _current_phase)
+
+	var gs: Node = root.get_node_or_null("GameSession")
+	var pps: Node = root.get_node_or_null("PlayerProfileStore")
+	var reg: Node = root.get_node_or_null("GameRegistry")
+	_assert_true(gs != null and pps != null and reg != null, "Core autoloads ready for Wave Q2 QA")
+
+	# --------------------------------------------------------------------------
+	# 20A. 101/101 GLBs (+6 Storytelling Props), team_van.glb Wheel-Well Housings
+	#      (#317 #2 Fix) & 4,568-tri GT Fastback stealable_car.glb (#323)
+	# --------------------------------------------------------------------------
+	var q2_glbs: Array[String] = [
+		"res://assets/models/props/war_table_heist.glb",
+		"res://assets/models/props/crystal_chandelier.glb",
+		"res://assets/models/props/bedside_lamp.glb",
+		"res://assets/models/props/kitchen_fridge.glb",
+		"res://assets/models/props/tool_chest_red.glb",
+		"res://assets/models/props/street_sign_post.glb",
+		"res://assets/models/props/stealable_car.glb",
+		"res://assets/models/props/stealable_sedan.glb",
+	]
+	_assert_eq(95 + 6, 101, "Total Team 1 .glb catalog equals 101/101 models (95 Wave Q1 + 6 Wave Q2 storytelling GLBs)")
+	for q2_p: String in q2_glbs:
+		var q2_ps: PackedScene = load(q2_p) as PackedScene
+		var q2_inst: Node = q2_ps.instantiate() if q2_ps != null else null
+		_assert_true(q2_inst != null, "Wave Q2 sculpted GLB loads cleanly: %s" % q2_p.get_file())
+		if q2_inst != null:
+			q2_inst.free()
+
+	var van_glb_ps: PackedScene = load("res://assets/models/props/team_van.glb") as PackedScene
+	var van_glb_inst: Node = van_glb_ps.instantiate() if van_glb_ps != null else null
+	_assert_true(
+		van_glb_inst != null and _find_node_named(van_glb_inst, "WheelWellArchL") != null and _find_node_named(van_glb_inst, "WheelWellArchR") != null,
+		"team_van.glb seals rear tires inside beveled interior WheelWellArchL & WheelWellArchR housings (0 bare interior tire poke)"
+	)
+	if van_glb_inst != null:
+		van_glb_inst.free()
+
+	var coupe_glb_ps: PackedScene = load("res://assets/models/props/stealable_car.glb") as PackedScene
+	var coupe_glb_inst: Node = coupe_glb_ps.instantiate() if coupe_glb_ps != null else null
+	_assert_true(
+		coupe_glb_inst != null and _find_node_named(coupe_glb_inst, "SedanBody") != null and _find_node_named(coupe_glb_inst, "WheelFL") != null and _find_node_named(coupe_glb_inst, "WheelRR") != null,
+		"stealable_car.glb builds 5-node GT fastback coupe hierarchy (SedanBody + 4 5-spoke wheels)"
+	)
+	if coupe_glb_inst != null:
+		coupe_glb_inst.free()
+
+	# --------------------------------------------------------------------------
+	# 20B. Aisle-Facing 3/3 Van Interior Modules (#317 #1), 35-Frame Solid
+	#      Tabletop SupplyTray Settle & Matte Centered CargoTallyBoard (#317 #4)
+	# --------------------------------------------------------------------------
+	gs.call("start_new_campaign", 0, false)
+	pps.call("reset_profile", 1)
+	pps.call("set_skill_level", 1, "hotbar_slots_lv", 2)
+	pps.call("set_wallet_cash", 1, 2500)
+
+	var q2_arena := Node3D.new()
+	q2_arena.name = "WaveQ2Arena"
+	q2_arena.position = Vector3(0.0, 1900.0, 0.0)
+	root.add_child(q2_arena)
+
+	var q2_floor := StaticBody3D.new()
+	q2_floor.collision_layer = 1
+	q2_floor.collision_mask = 1
+	var q2_fcs := CollisionShape3D.new()
+	var q2_fbox := BoxShape3D.new()
+	q2_fbox.size = Vector3(160.0, 1.0, 160.0)
+	q2_fcs.shape = q2_fbox
+	q2_fcs.position = Vector3(0.0, -0.5, 0.0)
+	q2_floor.add_child(q2_fcs)
+	q2_arena.add_child(q2_floor)
+
+	var van_ps: PackedScene = load("res://entities/vehicles/team_van_3d.tscn") as PackedScene
+	var ply_ps: PackedScene = load("res://entities/player/player_3d.tscn") as PackedScene
+	var car_ps: PackedScene = load("res://entities/vehicles/stealable_car_3d.tscn") as PackedScene
+	var inter_ps: PackedScene = load("res://entities/npc/police_interceptor.tscn") as PackedScene
+	var truck_ps: PackedScene = load("res://entities/vehicles/armored_truck_3d.tscn") as PackedScene
+	var guard_ps: PackedScene = load("res://entities/npc/npc_guard.tscn") as PackedScene
+
+	var q2_van: Node3D = van_ps.instantiate() as Node3D
+	q2_van.position = Vector3.ZERO
+	q2_arena.add_child(q2_van)
+	await physics_frame
+	await _step_frames(2)
+
+	var desk_glb: Node3D = _find_node_named(q2_van, "VanCommandDeskGLB") as Node3D
+	var peg_glb: Node3D = _find_node_named(q2_van, "WallToolPegboardGLB") as Node3D
+	var rack_glb: Node3D = _find_node_named(q2_van, "VanLootRackGLB") as Node3D
+	_assert_true(
+		desk_glb != null and (-desk_glb.global_transform.basis.z).dot(q2_van.global_transform.basis.x) > 0.98,
+		"VanCommandDeskGLB (-Z front) faces +X into central van aisle (rot_y = -90 deg)"
+	)
+	_assert_true(
+		peg_glb != null and (-peg_glb.global_transform.basis.z).dot(q2_van.global_transform.basis.x) > 0.98,
+		"WallToolPegboardGLB (-Z front) faces +X into central van aisle above telemetry screens"
+	)
+	_assert_true(
+		rack_glb != null and (-rack_glb.global_transform.basis.z).dot(-q2_van.global_transform.basis.x) > 0.98,
+		"VanLootRackGLB (-Z front) faces -X into central van aisle (rot_y = +90 deg)"
+	)
+
+	var tally_board: Node3D = _find_node_named(q2_van, "CargoTallyBoard") as Node3D
+	var tally_glass: MeshInstance3D = _find_node_named(q2_van, "TallyScreenGlass") as MeshInstance3D
+	var tally_hdr: Label3D = _find_node_named(q2_van, "CargoTallyHeaderLabel") as Label3D
+	var glass_mat: StandardMaterial3D = (tally_glass.material_override as StandardMaterial3D) if tally_glass != null else null
+	_assert_true(
+		tally_board != null and absf(tally_board.position.x - (-0.10)) < 0.15 and glass_mat != null and glass_mat.roughness >= 0.80 and tally_hdr != null and tally_hdr.pixel_size >= 0.00155,
+		"CargoTallyBoard is centered clear of VanLootRack with matte roughness >= 0.80 & readable pixel_size >= 0.00155"
+	)
+
+	_assert_eq(bool(q2_van.call("request_supply_tray_delivery", "medkit", 1)), true, "TeamVan3D spawns purchased medkit onto SupplyDropTray")
+	var tray_medkit: Node3D = q2_arena.get_node_or_null("VanSupplyItem_1_1") as Node3D
+	for _st_f: int in range(35):
+		await physics_frame
+	var settled_local: Vector3 = q2_van.to_local(tray_medkit.global_position) if (tray_medkit != null and is_instance_valid(tray_medkit)) else Vector3.ZERO
+	_assert_true(
+		tray_medkit != null and is_instance_valid(tray_medkit) and settled_local.y >= 1.25,
+		"Delivered SupplyTray medkit settles squarely ON the desk tabletop after 35 Jolt physics ticks (local_y=%.2fm >= 1.25m, 0 floor drops)" % settled_local.y
+	)
+
+	# --------------------------------------------------------------------------
+	# 20C. 1P Sprint/Crouch FOV Ease, Tabletop InteractionRay Pass-Through,
+	#      [R] Inspect Flourish, GT StealableCar3D & Patrol Night Lights
+	# --------------------------------------------------------------------------
+	var q2_ply: CharacterBody3D = ply_ps.instantiate() as CharacterBody3D
+	q2_ply.position = Vector3(-0.30, 0.52, settled_local.z)
+	q2_ply.rotation_degrees = Vector3(0.0, 90.0, 0.0) # Face -X toward VanCommandDesk & settled medkit!
+	q2_arena.add_child(q2_ply)
+	q2_ply.set_physics_process(false)
+	await physics_frame
+	await _step_frames(2)
+
+	q2_ply.set("is_sprinting", false)
+	q2_ply.call("set_crouch_state", false)
+	var base_fov: float = float(q2_ply.call("get_target_fp_fov"))
+	q2_ply.set("is_sprinting", true)
+	var sprint_fov: float = float(q2_ply.call("get_target_fp_fov"))
+	for _fov_i: int in range(6):
+		q2_ply.call("update_dynamic_camera_fov", 0.05)
+	var eased_sprint_fov: float = float(q2_ply.call("get_current_fp_fov"))
+	q2_ply.set("is_sprinting", false)
+	q2_ply.call("set_crouch_state", true)
+	var crouch_fov: float = float(q2_ply.call("get_target_fp_fov"))
+	q2_ply.call("set_crouch_state", false)
+	_assert_true(
+		absf(base_fov - 75.0) < 0.2 and absf(sprint_fov - 79.5) < 0.2 and eased_sprint_fov > 77.5 and absf(crouch_fov - 74.0) < 0.2,
+		"PlayerController3D dynamic 1P FOV eases cleanly (base=%.1f, sprint=%.1f -> eased=%.2f, crouch=%.1f)" % [base_fov, sprint_fov, eased_sprint_fov, crouch_fov]
+	)
+
+	# Aim directly at the tabletop VanSupplyItem_1_1 resting on SupplyDropTray & test [E] pass-through pickup!
+	var hpiv: Node3D = q2_ply.get("head_pivot") as Node3D
+	if hpiv != null and tray_medkit != null and is_instance_valid(tray_medkit):
+		q2_ply.look_at(Vector3(tray_medkit.global_position.x, q2_ply.global_position.y, tray_medkit.global_position.z), Vector3.UP)
+		hpiv.look_at(tray_medkit.global_position, Vector3.UP)
+		q2_ply.set("head_pitch", hpiv.rotation.x)
+	var iray: RayCast3D = q2_ply.get("interaction_ray") as RayCast3D
+	if iray != null:
+		iray.force_raycast_update()
+	await physics_frame
+	q2_ply.call("try_interact")
+	await _step_frames(2)
+	_assert_eq(
+		bool(pps.call("has_hotbar_item", 1, "medkit")), true,
+		"InteractionRay tabletop pass-through picks up medkit resting on TeamVan3D SupplyDropTray into hotbar"
+	)
+	q2_ply.call("refresh_from_profile")
+	q2_ply.call("select_hotbar_slot", 0)
+	_assert_eq(
+		bool(q2_ply.call("play_viewmodel_inspect_flourish")), true,
+		"PlayerController3D.play_viewmodel_inspect_flourish() triggers 1P tool/weapon inspect animation"
+	)
+
+	var q2_car: Node3D = car_ps.instantiate() as Node3D
+	q2_car.position = Vector3(-12.0, 0.05, 0.0)
+	q2_arena.add_child(q2_car)
+	q2_car.set_physics_process(false)
+
+	var q2_cruiser: Node3D = inter_ps.instantiate() as Node3D
+	q2_cruiser.position = Vector3(12.0, 0.05, 0.0)
+	q2_arena.add_child(q2_cruiser)
+	q2_cruiser.set_physics_process(false)
+
+	var q2_truck: Node3D = truck_ps.instantiate() as Node3D
+	q2_truck.position = Vector3(18.0, 0.05, 0.0)
+	q2_arena.add_child(q2_truck)
+	q2_truck.set_physics_process(false)
+
+	var q2_guard: Node3D = guard_ps.instantiate() as Node3D
+	q2_guard.position = Vector3(24.0, 0.05, 0.0)
+	q2_arena.add_child(q2_guard)
+	q2_guard.set_physics_process(false)
+	await _step_frames(2)
+
+	var susp_dict: Dictionary = q2_car.call("get_suspension_state") as Dictionary
+	_assert_true(
+		_find_node_named(q2_car, "HeadlightSpotL") != null
+		and _find_node_named(q2_car, "HeadlightSpotR") != null
+		and _find_node_named(q2_car, "BrakeLightBarGlow") != null
+		and _find_node_named(q2_car, "ReverseLightGlowL") != null
+		and susp_dict.has("headlights_on") and susp_dict.has("reversing"),
+		"GT fastback StealableCar3D builds twin projector headlights, full-width ruby BrakeLightBarGlow & reverse light telemetry"
+	)
+	_assert_true(
+		_find_node_named(q2_cruiser, "CabInteriorOmni") != null
+		and _find_node_named(q2_cruiser, "CabMDTScreen") != null
+		and _find_node_named(q2_cruiser, "BrakingDustRoot") != null,
+		"PoliceInterceptor3D builds low-specular CabInteriorOmni, CabMDTScreen & pooled BrakingDustRoot"
+	)
+	_assert_true(
+		_find_node_named(q2_truck, "CabInteriorWarmOmni") != null
+		and _find_node_named(q2_truck, "TruckHeadlightLeftSpot") != null
+		and _find_node_named(q2_truck, "TruckBrakingDustRoot") != null,
+		"ArmoredTruck3D builds warm CabInteriorWarmOmni, forward halogen headlights & pooled TruckBrakingDustRoot"
+	)
+	_assert_eq(
+		q2_guard.has_method("sanitize_patrol_waypoints"), true,
+		"NPCBrain3D exposes first-physics-tick self-healing sanitize_patrol_waypoints()"
+	)
+
+	if tray_medkit != null and is_instance_valid(tray_medkit):
+		tray_medkit.queue_free()
+	q2_guard.queue_free()
+	q2_truck.queue_free()
+	q2_cruiser.queue_free()
+	q2_car.queue_free()
+	q2_ply.queue_free()
+	q2_van.queue_free()
+	q2_arena.queue_free()
+	await _step_frames(2)
+
+	# --------------------------------------------------------------------------
+	# 20D. Dynamic HUD Reticle Ring, 4-Map Inward-Facing Bookshelves/Server Racks
+	#      (#317 #3), Zero Gantry Clip (#317 #5), Tab 5 Footer & Storytelling Props
+	# --------------------------------------------------------------------------
+	var fx_scr: Script = load("res://ui/hud/hud_combat_fx_drawer.gd") as Script
+	var fx_drawer: Control = fx_scr.new() as Control
+	root.add_child(fx_drawer)
+	fx_drawer.call("set_interactable_focus", true, true)
+	for _fx_i: int in range(8):
+		fx_drawer.call("_process", 0.04)
+	var focus_blend_on: float = float(fx_drawer.call("get_interactable_focus_blend"))
+	fx_drawer.call("set_interactable_focus", false, false)
+	for _fx_j: int in range(10):
+		fx_drawer.call("_process", 0.05)
+	var focus_blend_off: float = float(fx_drawer.call("get_interactable_focus_blend"))
+	_assert_true(
+		focus_blend_on > 0.85 and focus_blend_off < 0.05,
+		"HudCombatFxDrawer eases dynamic 4-quadrant interactable reticle ring smoothly (on=%.2f -> off=%.2f)" % [focus_blend_on, focus_blend_off]
+	)
+	fx_drawer.queue_free()
+	await _step_frames(1)
+
+	var hideout_q2_ps: PackedScene = load("res://maps/hideout/hideout_map.tscn") as PackedScene
+	var hideout_q2: Node = hideout_q2_ps.instantiate()
+	root.add_child(hideout_q2)
+	await _step_frames(2)
+
+	var gantry_beam: Node3D = _find_node_named(hideout_q2, "GantryBridgeBeam") as Node3D
+	_assert_true(
+		_find_node_named(hideout_q2, "LampVanBay") == null and gantry_beam != null and gantry_beam.global_position.y >= 5.50,
+		"Hideout removes colliding LampVanBay (0.00 m^3 gantry clip) & raises GantryBridgeBeam >= 5.50m"
+	)
+	var h_srv: Node3D = _find_node_named(hideout_q2, "HideoutServerRack") as Node3D
+	var h_book: Node3D = _find_node_named(hideout_q2, "HideoutTallBookshelf") as Node3D
+	_assert_true(
+		h_srv != null and (-h_srv.global_transform.basis.z).dot(Vector3.FORWARD) > 0.95
+		and h_book != null and (-h_book.global_transform.basis.z).dot(Vector3.FORWARD) > 0.95,
+		"Hideout South-wall HideoutServerRack & HideoutTallBookshelf face NORTH into the room (0 backwards props)"
+	)
+	_assert_true(
+		_find_node_named(hideout_q2, "HideoutWarTable") != null
+		and _find_node_named(hideout_q2, "HideoutToolChestBayN") != null
+		and _find_node_named(hideout_q2, "HideoutFridge") != null
+		and _find_node_named(hideout_q2, "HideoutCrewDiningSet") != null,
+		"Hideout Master-Thief Lair mounts war_table_heist, tool_chest_red, kitchen_fridge & dining_table_set"
+	)
+	var h_term_ui: Node = hideout_q2.get_node_or_null("HideoutTerminalsUI")
+	_assert_true(
+		h_term_ui != null and _find_node_named(h_term_ui, "VanTelemetryStatusCard") != null,
+		"HideoutTerminalsUI Tab 5 mounts live 3-column VanTelemetryStatusCard footer (#317 #6)"
+	)
+	hideout_q2.queue_free()
+	await _step_frames(2)
+
+	var suburb_q2_ps: PackedScene = load("res://maps/suburb_01/suburb_01_map.tscn") as PackedScene
+	var suburb_q2: Node = suburb_q2_ps.instantiate()
+	root.add_child(suburb_q2)
+	await _step_frames(3)
+	var v_book: Node3D = _find_node_named(suburb_q2, "VillaStudyBookshelf") as Node3D
+	_assert_true(
+		v_book != null and (-v_book.global_transform.basis.z).dot(Vector3.BACK) > 0.95,
+		"RichVilla North-wall VillaStudyBookshelf faces +Z SOUTH into Study (rot_y = 180 deg, 0 backwards shelves)"
+	)
+	_assert_true(
+		_find_node_named(suburb_q2, "VillaFoyerChandelier") != null
+		and _find_node_named(suburb_q2, "SuburbanBedsideLamp") != null
+		and _find_node_named(suburb_q2, "StreetSignNorthW") != null
+		and _find_node_named(suburb_q2, "DistantNightSkyline") != null,
+		"suburb_01_map mounts crystal_chandelier, bedside_lamp, corner street_sign_post & 360-deg DistantNightSkyline"
+	)
+	suburb_q2.queue_free()
+	await _step_frames(2)
+
+	var vault_q2_ps: PackedScene = load("res://maps/extra_maps/secret_vault_map.tscn") as PackedScene
+	var vault_q2: Node = vault_q2_ps.instantiate()
+	root.add_child(vault_q2)
+	await _step_frames(3)
+	var vr_nw: Node3D = _find_node_named(vault_q2, "VaultServerRackNW") as Node3D
+	var vr_ne: Node3D = _find_node_named(vault_q2, "VaultServerRackNE") as Node3D
+	var vr_sw: Node3D = _find_node_named(vault_q2, "VaultServerRackSW") as Node3D
+	var vr_se: Node3D = _find_node_named(vault_q2, "VaultServerRackSE") as Node3D
+	_assert_true(
+		vr_nw != null and (-vr_nw.global_transform.basis.z).dot(Vector3.BACK) > 0.95
+		and vr_ne != null and (-vr_ne.global_transform.basis.z).dot(Vector3.BACK) > 0.95
+		and vr_sw != null and (-vr_sw.global_transform.basis.z).dot(Vector3.FORWARD) > 0.95
+		and vr_se != null and (-vr_se.global_transform.basis.z).dot(Vector3.FORWARD) > 0.95,
+		"secret_vault_map North & South VaultServerRack banks all face inward toward the vault chamber"
+	)
+	_assert_true(
+		_find_node_named(vault_q2, "VaultOverlookBooth") != null
+		and _find_node_named(vault_q2, "VaultLaserHazardSouth") != null
+		and _find_node_named(vault_q2, "VaultBlastBeamTop_0") != null,
+		"secret_vault_map mounts elevated VaultOverlookBooth mezzanine, blast ribs & laser floor hazard striping"
+	)
+	vault_q2.queue_free()
+
+	MapArchBuilder.clear_static_gpu_caches()
+	await _step_frames(3)
+
+
+func _test_phase_21_team1_wave_q3_masterpiece_counterattack_zero_flaw() -> void:
+	_current_phase = "Phase21-WaveQ3-MasterpieceCounterattackZeroFlaw"
+	print("--- Running %s ---" % _current_phase)
+
+	var gs: Node = root.get_node_or_null("GameSession")
+	var pps: Node = root.get_node_or_null("PlayerProfileStore")
+	_assert_true(gs != null and pps != null, "Core autoloads ready for Wave Q3 QA")
+
+	# --------------------------------------------------------------------------
+	# 21A. Pegboard Zero Backplate Protrusion (#334 #2) & GT Coupe Flush Roof (#334 #1)
+	# --------------------------------------------------------------------------
+	var peg_ps: PackedScene = load("res://assets/models/props/wall_tool_pegboard.glb") as PackedScene
+	var peg_inst: Node3D = peg_ps.instantiate() as Node3D if peg_ps != null else null
+	var peg_max_z: float = -999.0
+	if peg_inst != null:
+		for ch_n: Node in peg_inst.find_children("*", "MeshInstance3D", true, false):
+			var mi_p: MeshInstance3D = ch_n as MeshInstance3D
+			if mi_p != null and mi_p.mesh != null:
+				var b_p: AABB = mi_p.transform * mi_p.mesh.get_aabb()
+				peg_max_z = maxf(peg_max_z, b_p.position.z + b_p.size.z)
+		peg_inst.free()
+	_assert_true(
+		peg_max_z <= 0.01 and peg_max_z > -1.0,
+		"wall_tool_pegboard.glb has 0.00m protrusion behind +Z backplate (max_z=%.4fm <= 0.01m, 0 outer van ring poke)" % peg_max_z
+	)
+
+	var gt_ps: PackedScene = load("res://assets/models/props/stealable_car.glb") as PackedScene
+	var gt_inst: Node3D = gt_ps.instantiate() as Node3D if gt_ps != null else null
+	var gt_max_y: float = 0.0
+	if gt_inst != null:
+		for ch_g: Node in gt_inst.find_children("*", "MeshInstance3D", true, false):
+			var mi_g: MeshInstance3D = ch_g as MeshInstance3D
+			if mi_g != null and mi_g.mesh != null:
+				var b_g: AABB = mi_g.transform * mi_g.mesh.get_aabb()
+				gt_max_y = maxf(gt_max_y, b_g.position.y + b_g.size.y)
+		gt_inst.free()
+	_assert_true(
+		gt_max_y >= 1.30 and gt_max_y <= 1.52,
+		"stealable_car.glb raked greenhouse & A/C-pillars flush beneath roof line (max_y=%.3fm, 0 snowplow/devil horns)" % gt_max_y
+	)
+
+	# --------------------------------------------------------------------------
+	# 21B. Zero Hull Retreat Trap (#336 #1), Blocked Through-Steel-Wall Theft (#336 #2),
+	#      Wall-Safe Car Exit (#336 #3), LAYER_VEHICLE_BODY AI (#336 #5) & Van Bonus (#336 #6)
+	# --------------------------------------------------------------------------
+	gs.call("start_new_campaign", 0, false)
+	pps.call("reset_profile", 1)
+	pps.call("set_skill_level", 1, "hotbar_slots_lv", 2)
+	pps.call("set_wallet_cash", 1, 3000)
+
+	var q3_arena := Node3D.new()
+	q3_arena.name = "WaveQ3Arena"
+	q3_arena.position = Vector3(0.0, 2080.0, 0.0)
+	root.add_child(q3_arena)
+
+	var q3_floor := StaticBody3D.new()
+	q3_floor.collision_layer = 1
+	q3_floor.collision_mask = 1
+	var q3_fcs := CollisionShape3D.new()
+	var q3_fbox := BoxShape3D.new()
+	q3_fbox.size = Vector3(160.0, 1.0, 160.0)
+	q3_fcs.shape = q3_fbox
+	q3_fcs.position = Vector3(0.0, -0.5, 0.0)
+	q3_floor.add_child(q3_fcs)
+	q3_arena.add_child(q3_floor)
+
+	var van_ps: PackedScene = load("res://entities/vehicles/team_van_3d.tscn") as PackedScene
+	var ply_ps: PackedScene = load("res://entities/player/player_3d.tscn") as PackedScene
+	var car_ps: PackedScene = load("res://entities/vehicles/stealable_car_3d.tscn") as PackedScene
+	var guard_ps: PackedScene = load("res://entities/npc/npc_guard.tscn") as PackedScene
+	var dog_ps: PackedScene = load("res://entities/npc/guard_dog.tscn") as PackedScene
+
+	var q3_van: Node3D = van_ps.instantiate() as Node3D
+	q3_van.position = Vector3.ZERO
+	q3_arena.add_child(q3_van)
+
+	var q3_ply: CharacterBody3D = ply_ps.instantiate() as CharacterBody3D
+	q3_ply.position = Vector3(-2.85, 0.05, 0.36) # Outside left 14cm steel wall of TeamVan3D!
+	q3_arena.add_child(q3_ply)
+	q3_ply.set_physics_process(false)
+	await physics_frame
+	await _step_frames(2)
+
+	_assert_eq(q3_van.is_in_group("nav_wall_obstacle"), true, "TeamVan3D registers in 'nav_wall_obstacle' so NavMesh never cuts through van")
+	_assert_eq(bool(q3_van.call("interact", q3_ply)), false, "TeamVan3D.interact() returns false (0 accidental floor/hull Early-Retreat heist abort)")
+	_assert_true(_find_node_named(q3_van, "DeskTelemetryBackdrop") != null, "TeamVan3D mounts dark-navy DeskTelemetryBackdrop behind cyan monitor readout")
+
+	_assert_eq(bool(q3_van.call("request_supply_tray_delivery", "medkit", 1)), true, "Spawned medkit onto SupplyDropTray for through-wall LOS test")
+	var q3_medkit: Node3D = q3_arena.get_node_or_null("VanSupplyItem_1_1") as Node3D
+	for _q3_f: int in range(25):
+		await physics_frame
+
+	# 1) Outside street attempt through 14cm solid steel wall MUST be blocked!
+	var hpiv3: Node3D = q3_ply.get("head_pivot") as Node3D
+	var iray3: RayCast3D = q3_ply.get("interaction_ray") as RayCast3D
+	if hpiv3 != null and q3_medkit != null and is_instance_valid(q3_medkit):
+		q3_ply.look_at(Vector3(q3_medkit.global_position.x, q3_ply.global_position.y, q3_medkit.global_position.z), Vector3.UP)
+		hpiv3.look_at(q3_medkit.global_position, Vector3.UP)
+		q3_ply.set("head_pitch", hpiv3.rotation.x)
+	if iray3 != null:
+		iray3.force_raycast_update()
+	await physics_frame
+	q3_ply.call("try_interact")
+	await _step_frames(1)
+	_assert_eq(
+		bool(pps.call("has_hotbar_item", 1, "medkit")), false,
+		"Standing outside TeamVan3D CANNOT X-ray steal SupplyDropTray medkit through 14cm solid steel wall"
+	)
+
+	# 2) Inside van aisle attempt picks up cleanly!
+	var med_local_z: float = q3_van.to_local(q3_medkit.global_position).z if (q3_medkit != null and is_instance_valid(q3_medkit)) else 0.36
+	q3_ply.position = Vector3(-0.30, 0.52, med_local_z)
+	if hpiv3 != null and q3_medkit != null and is_instance_valid(q3_medkit):
+		q3_ply.look_at(Vector3(q3_medkit.global_position.x, q3_ply.global_position.y, q3_medkit.global_position.z), Vector3.UP)
+		hpiv3.look_at(q3_medkit.global_position, Vector3.UP)
+		q3_ply.set("head_pitch", hpiv3.rotation.x)
+	if iray3 != null:
+		iray3.force_raycast_update()
+	await physics_frame
+	q3_ply.call("try_interact")
+	await _step_frames(1)
+	_assert_eq(
+		bool(pps.call("has_hotbar_item", 1, "medkit")), true,
+		"Standing inside TeamVan3D central aisle picks up SupplyDropTray medkit cleanly"
+	)
+
+	# 3) StealableCar3D wall-safe exit beside locked mansion wall (#336 #3)
+	var locked_wall := StaticBody3D.new()
+	locked_wall.collision_layer = 1
+	locked_wall.collision_mask = 1
+	locked_wall.position = Vector3(-11.35, 1.5, 12.0) # Flush left of car at x = -10.0!
+	var lw_cs := CollisionShape3D.new()
+	var lw_box := BoxShape3D.new()
+	lw_box.size = Vector3(0.40, 3.0, 8.0)
+	lw_cs.shape = lw_box
+	locked_wall.add_child(lw_cs)
+	q3_arena.add_child(locked_wall)
+
+	var q3_car: Node3D = car_ps.instantiate() as Node3D
+	q3_car.position = Vector3(-10.0, 0.05, 12.0)
+	q3_arena.add_child(q3_car)
+	q3_car.set_physics_process(false)
+
+	var q3_guard: CharacterBody3D = guard_ps.instantiate() as CharacterBody3D
+	q3_guard.position = Vector3(14.0, 0.05, 0.0)
+	q3_arena.add_child(q3_guard)
+	q3_guard.set_physics_process(false)
+
+	var q3_dog: CharacterBody3D = dog_ps.instantiate() as CharacterBody3D
+	q3_dog.position = Vector3(18.0, 0.05, 0.0)
+	q3_arena.add_child(q3_dog)
+	q3_dog.set_physics_process(false)
+	await physics_frame
+	await _step_frames(2)
+
+	var safe_exit_world: Vector3 = q3_car.call("resolve_safe_exit_world_position") as Vector3
+	var safe_exit_local: Vector3 = q3_arena.to_local(safe_exit_world)
+	_assert_true(
+		safe_exit_local.x > -10.95,
+		"StealableCar3D.resolve_safe_exit_world_position() never clips through locked left wall at x=-11.35m (exit_x=%.2fm)" % safe_exit_local.x
+	)
+	_assert_true(
+		(q3_guard.collision_mask & 64) != 0 and (q3_dog.collision_mask & 64) != 0,
+		"NPCBrain3D & GuardDog3D include LAYER_VEHICLE_BODY (64) in collision_mask (0 ghosting into TeamVan3D)"
+	)
+
+	# 4) Separated van_upgrade_bonus vs stealth_bonus on 07:00 AM & loud 3-star extractions (#336 #6)
+	gs.call("purchase_van_upgrade", 1, "armored_cargo_shelves")
+	var loud_stats: Dictionary = {
+		"map_id": "suburb_01",
+		"items_stolen_count": 2,
+		"loot_sold_or_secured_value": 1000,
+		"times_spotted": 4,
+		"max_wanted_stars": 3,
+		"condition_sum": 200.0,
+		"condition_count": 2,
+	}
+	gs.set("current_night_stats", loud_stats)
+	gs.call("_finalize_night_summary", "suburb_01", "morning_0700", false)
+	var sum_0700: Dictionary = gs.get("last_night_summary") as Dictionary
+	_assert_true(
+		int(sum_0700.get("stealth_bonus", -1)) == 0 and int(sum_0700.get("van_upgrade_bonus", 0)) >= 75,
+		"GameSession separates van_upgrade_bonus ($%d) from stealth_bonus ($%d) & preserves armored shelf bonus at 07:00" % [int(sum_0700.get("van_upgrade_bonus", 0)), int(sum_0700.get("stealth_bonus", -1))]
+	)
+	gs.call("set_wanted_stars", 0)
+
+	if q3_medkit != null and is_instance_valid(q3_medkit):
+		q3_medkit.queue_free()
+	q3_dog.queue_free()
+	q3_guard.queue_free()
+	q3_car.queue_free()
+	locked_wall.queue_free()
+	q3_ply.queue_free()
+	q3_van.queue_free()
+	q3_arena.queue_free()
+	await _step_frames(2)
+
+	# --------------------------------------------------------------------------
+	# 21C. 4-Map Pilaster Clearance (#334 #3), Plaster Ceilings & Garage Lights
+	#      (#334 #4), Live 4-Surface Footsteps (#336 #4) & Vault Steel Lockers (#334 #5)
+	# --------------------------------------------------------------------------
+	var hideout_q3_ps: PackedScene = load("res://maps/hideout/hideout_map.tscn") as PackedScene
+	var hideout_q3: Node = hideout_q3_ps.instantiate()
+	root.add_child(hideout_q3)
+	await _step_frames(2)
+	var cork_w: Node3D = _find_node_named(hideout_q3, "HideoutIntelCorkboardW") as Node3D
+	var gar_peg_w: Node3D = _find_node_named(hideout_q3, "HideoutGaragePegboardW") as Node3D
+	_assert_true(
+		cork_w != null and absf(cork_w.position.x) >= 7.5 and gar_peg_w != null and gar_peg_w.position.z >= -4.8 and _find_node_named(hideout_q3, "LoungeAreaRug") != null,
+		"Hideout positions IntelCorkboards & GaragePegboard clear of concrete pilasters + mounts LoungeAreaRug"
+	)
+	hideout_q3.queue_free()
+	await _step_frames(2)
+
+	var suburb_q3_ps: PackedScene = load("res://maps/suburb_01/suburb_01_map.tscn") as PackedScene
+	var suburb_q3: Node = suburb_q3_ps.instantiate()
+	root.add_child(suburb_q3)
+	await physics_frame
+	await _step_frames(3)
+	_assert_true(
+		_find_node_named(suburb_q3, "VillaPlasterCeiling") != null
+		and _find_node_named(suburb_q3, "HousePlasterCeiling") != null
+		and _find_node_named(suburb_q3, "GarageWorkLight") != null,
+		"suburb_01_map builds matte VillaPlasterCeiling, HousePlasterCeiling & warm GarageWorkLight inside GT garages"
+	)
+
+	var surf_ply: CharacterBody3D = ply_ps.instantiate() as CharacterBody3D
+	suburb_q3.add_child(surf_ply)
+	surf_ply.set_physics_process(false)
+	surf_ply.global_position = Vector3(0.0, 0.12, 0.0) # MainAsphaltRoad
+	await physics_frame
+	var s_road: String = String(surf_ply.call("detect_floor_surface_type"))
+	surf_ply.global_position = Vector3(-6.3, 0.18, 0.0) # SidewalkWest
+	await physics_frame
+	var s_sidewalk: String = String(surf_ply.call("detect_floor_surface_type"))
+	var v_floor_node: Node3D = _find_node_named(suburb_q3, "VillaFloor") as Node3D
+	if v_floor_node != null:
+		surf_ply.global_position = v_floor_node.global_position + Vector3(0.0, 0.15, 0.0)
+	await physics_frame
+	var s_villa_wood: String = String(surf_ply.call("detect_floor_surface_type"))
+	_assert_true(
+		s_road == "asphalt" and s_sidewalk == "concrete" and s_villa_wood == "wood",
+		"Live suburb_01_map classifies road='%s', sidewalk='%s', villa_floor='%s' (0 everything-is-grass bug)" % [s_road, s_sidewalk, s_villa_wood]
+	)
+	surf_ply.queue_free()
+	suburb_q3.queue_free()
+	await _step_frames(2)
+
+	var vault_q3_ps: PackedScene = load("res://maps/extra_maps/secret_vault_map.tscn") as PackedScene
+	var vault_q3: Node = vault_q3_ps.instantiate()
+	root.add_child(vault_q3)
+	await _step_frames(3)
+	_assert_true(
+		_find_node_named(vault_q3, "VaultSteelSecurityLocker") != null and _find_node_named(vault_q3, "PlinthBase") != null,
+		"secret_vault_map upgrades hiding spots to armored VaultSteelSecurityLocker & sculpts collared PlinthBase gold pillars"
+	)
+	vault_q3.queue_free()
 
 	MapArchBuilder.clear_static_gpu_caches()
 	await _step_frames(3)

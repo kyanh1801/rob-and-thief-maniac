@@ -16,6 +16,12 @@ const LAYER_CARRYABLE_HEAVY: int = 1 << 4
 const LAYER_VEHICLE_BODY: int = 1 << 6
 
 const MASK_OBSTACLE_BRAKE: int = LAYER_PLAYER_BODY | LAYER_NPC_HITBOX | LAYER_VEHICLE_BODY | LAYER_CARRYABLE_HEAVY | LAYER_DOOR_BREAKABLE
+const CRUISER_FRONT_EXTENT_M: float = 2.38
+const CRUISER_ROOF_TOP_Y: float = 1.50
+const TEAM_VAN_CAB_LOCAL_Z: float = -3.75
+const TEAM_VAN_RAMP_LOCAL_Z: float = 5.30
+const TEAM_VAN_HALF_WIDTH_M: float = 1.72
+const TEAM_VAN_MIN_CLEARANCE_M: float = 4.15
 
 signal state_changed(old_state: int, new_state: int)
 signal interceptor_siren_toggled(active: bool)
@@ -57,6 +63,7 @@ var is_ping_highlighted: bool = false
 var ping_highlight_timer: float = 0.0
 
 var body_collider: CollisionShape3D = null
+var roof_collider: CollisionShape3D = null
 var visual_root: Node3D = null
 var lightbar_pivot: Node3D = null
 var red_lightbar_spot: SpotLight3D = null
@@ -65,12 +72,19 @@ var red_road_bounce_light: OmniLight3D = null
 var blue_road_bounce_light: OmniLight3D = null
 var headlight_left_spot: SpotLight3D = null
 var headlight_right_spot: SpotLight3D = null
+var cab_interior_light: OmniLight3D = null
+var cab_mdt_screen: MeshInstance3D = null
 var red_beacon_mesh: MeshInstance3D = null
 var blue_beacon_mesh: MeshInstance3D = null
 var _red_beacon_mat: StandardMaterial3D = null
 var _blue_beacon_mat: StandardMaterial3D = null
 var _takedown_beacon_mat: StandardMaterial3D = null
 var _taillight_brake_mat: StandardMaterial3D = null
+var _braking_dust_root: Node3D = null
+var _braking_dust_puffs: Array[MeshInstance3D] = []
+var _braking_dust_mat: StandardMaterial3D = null
+var _braking_dust_phase: float = 0.0
+var _braking_dust_alpha: float = 0.0
 
 var chassis_pitch_rad: float = 0.0
 var chassis_roll_rad: float = 0.0
@@ -179,6 +193,42 @@ func _resolve_route_bounds() -> void:
 	if _eff_max_z - _eff_min_z < 6.0:
 		_eff_min_z = _spawn_origin.z - 16.0
 		_eff_max_z = _spawn_origin.z + 16.0
+	_apply_team_van_route_clearance()
+
+
+func _compute_uturn_outer_sweep_z() -> float:
+	var r: float = maxf(uturn_radius, 1.4) + 0.96
+	return sqrt(r * r + CRUISER_FRONT_EXTENT_M * CRUISER_FRONT_EXTENT_M)
+
+
+func _apply_team_van_route_clearance() -> void:
+	if not is_inside_tree() or get_tree() == null:
+		return
+	var route_mid_z: float = (_eff_min_z + _eff_max_z) * 0.5
+	var required_margin_z: float = _compute_uturn_outer_sweep_z() + TEAM_VAN_MIN_CLEARANCE_M
+	for v_node: Node in get_tree().get_nodes_in_group("team_van"):
+		if not (v_node is Node3D) or not is_instance_valid(v_node):
+			continue
+		var van3d: Node3D = v_node as Node3D
+		if not van3d.is_inside_tree():
+			continue
+		if "is_in_hideout" in van3d and bool(van3d.get("is_in_hideout")):
+			continue
+		var van_pos: Vector3 = van3d.global_position
+		if absf(van_pos.x) > 7.8:
+			continue
+		var pt_cab: Vector3 = van3d.to_global(Vector3(0.0, 0.0, TEAM_VAN_CAB_LOCAL_Z))
+		var pt_ramp: Vector3 = van3d.to_global(Vector3(0.0, 0.0, TEAM_VAN_RAMP_LOCAL_Z))
+		var van_min_z: float = minf(pt_cab.z, pt_ramp.z)
+		var van_max_z: float = maxf(pt_cab.z, pt_ramp.z)
+		if van_min_z >= route_mid_z:
+			var cand_max: float = van_min_z - required_margin_z
+			if cand_max < _eff_max_z and (cand_max - _eff_min_z) >= 8.0:
+				_eff_max_z = cand_max
+		elif van_max_z <= route_mid_z:
+			var cand_min: float = van_max_z + required_margin_z
+			if cand_min > _eff_min_z and (_eff_max_z - cand_min) >= 8.0:
+				_eff_min_z = cand_min
 
 
 func _initialize_lane_and_heading() -> void:
@@ -205,14 +255,32 @@ func _ensure_structure() -> void:
 	var existing_col: Node = get_node_or_null("BodyCollider")
 	if existing_col is CollisionShape3D:
 		body_collider = existing_col as CollisionShape3D
+		if body_collider.shape is BoxShape3D:
+			(body_collider.shape as BoxShape3D).size = Vector3(1.92, 0.90, 4.64)
+		body_collider.position = Vector3(0.0, 0.45, -0.04)
 	else:
 		body_collider = CollisionShape3D.new()
 		body_collider.name = "BodyCollider"
 		var box := BoxShape3D.new()
-		box.size = Vector3(1.88, 1.36, 4.35)
+		box.size = Vector3(1.92, 0.90, 4.64)
 		body_collider.shape = box
-		body_collider.position = Vector3(0.0, 0.72, 0.0)
+		body_collider.position = Vector3(0.0, 0.45, -0.04)
 		add_child(body_collider)
+
+	var existing_roof: Node = get_node_or_null("RoofCollider")
+	if existing_roof is CollisionShape3D:
+		roof_collider = existing_roof as CollisionShape3D
+		if roof_collider.shape is BoxShape3D:
+			(roof_collider.shape as BoxShape3D).size = Vector3(1.66, 0.60, 2.16)
+		roof_collider.position = Vector3(0.0, 1.20, 0.06)
+	else:
+		roof_collider = CollisionShape3D.new()
+		roof_collider.name = "RoofCollider"
+		var roof_box := BoxShape3D.new()
+		roof_box.size = Vector3(1.66, 0.60, 2.16)
+		roof_collider.shape = roof_box
+		roof_collider.position = Vector3(0.0, 1.20, 0.06)
+		add_child(roof_collider)
 
 	var existing_vis: Node = get_node_or_null("VisualRoot")
 	if existing_vis is Node3D:
@@ -525,35 +593,69 @@ func _ensure_lightbar_rig() -> void:
 		if headlight_left_spot == null:
 			headlight_left_spot = SpotLight3D.new()
 			headlight_left_spot.name = "HeadlightLeftSpot"
-			headlight_left_spot.position = Vector3(-0.64, 0.62, -2.18)
-			headlight_left_spot.rotation.x = deg_to_rad(-7.5)
+			headlight_left_spot.position = Vector3(-0.66, 0.62, -2.20)
+			headlight_left_spot.rotation.x = deg_to_rad(-7.2)
 			headlight_left_spot.light_color = Color(0.96, 0.95, 0.88, 1.0)
 			headlight_left_spot.light_energy = 1.65
-			headlight_left_spot.light_specular = 0.42
+			headlight_left_spot.light_specular = 0.38
 			headlight_left_spot.spot_range = 15.5
 			headlight_left_spot.spot_angle = 34.0
 			headlight_left_spot.spot_attenuation = 1.25
 			headlight_left_spot.shadow_enabled = false
 			visual_root.add_child(headlight_left_spot)
 		else:
-			headlight_left_spot.light_specular = 0.42
+			headlight_left_spot.position = Vector3(-0.66, 0.62, -2.20)
+			headlight_left_spot.light_specular = 0.38
 
 		headlight_right_spot = visual_root.get_node_or_null("HeadlightRightSpot") as SpotLight3D
 		if headlight_right_spot == null:
 			headlight_right_spot = SpotLight3D.new()
 			headlight_right_spot.name = "HeadlightRightSpot"
-			headlight_right_spot.position = Vector3(0.64, 0.62, -2.18)
-			headlight_right_spot.rotation.x = deg_to_rad(-7.5)
+			headlight_right_spot.position = Vector3(0.66, 0.62, -2.20)
+			headlight_right_spot.rotation.x = deg_to_rad(-7.2)
 			headlight_right_spot.light_color = Color(0.96, 0.95, 0.88, 1.0)
 			headlight_right_spot.light_energy = 1.65
-			headlight_right_spot.light_specular = 0.42
+			headlight_right_spot.light_specular = 0.38
 			headlight_right_spot.spot_range = 15.5
 			headlight_right_spot.spot_angle = 34.0
 			headlight_right_spot.spot_attenuation = 1.25
 			headlight_right_spot.shadow_enabled = false
 			visual_root.add_child(headlight_right_spot)
 		else:
-			headlight_right_spot.light_specular = 0.42
+			headlight_right_spot.position = Vector3(0.66, 0.62, -2.20)
+			headlight_right_spot.light_specular = 0.38
+
+		# Cool Tactical MDT / Dashboard Cab Interior Glow (strictly inside y=0.85..1.38m cabin -> 0 roof clipping!)
+		cab_interior_light = visual_root.get_node_or_null("CabInteriorOmni") as OmniLight3D
+		if cab_interior_light == null:
+			cab_interior_light = OmniLight3D.new()
+			cab_interior_light.name = "CabInteriorOmni"
+			cab_interior_light.position = Vector3(0.08, 0.98, -0.22)
+			cab_interior_light.light_color = Color(0.24, 0.68, 1.0, 1.0)
+			cab_interior_light.light_energy = 0.44
+			cab_interior_light.light_specular = 0.14
+			cab_interior_light.omni_range = 1.65
+			cab_interior_light.omni_attenuation = 1.45
+			cab_interior_light.shadow_enabled = false
+			visual_root.add_child(cab_interior_light)
+
+		cab_mdt_screen = visual_root.get_node_or_null("CabMDTScreen") as MeshInstance3D
+		if cab_mdt_screen == null:
+			cab_mdt_screen = MeshInstance3D.new()
+			cab_mdt_screen.name = "CabMDTScreen"
+			var mdt_box := BoxMesh.new()
+			mdt_box.size = Vector3(0.21, 0.13, 0.018)
+			cab_mdt_screen.mesh = mdt_box
+			cab_mdt_screen.position = Vector3(0.14, 0.92, -0.34)
+			cab_mdt_screen.rotation = Vector3(deg_to_rad(-22.0), deg_to_rad(14.0), 0.0)
+			var mdt_mat := StandardMaterial3D.new()
+			mdt_mat.albedo_color = Color(0.08, 0.18, 0.28, 1.0)
+			mdt_mat.roughness = 0.86
+			mdt_mat.emission_enabled = true
+			mdt_mat.emission = Color(0.18, 0.62, 0.92, 1.0)
+			mdt_mat.emission_energy_multiplier = 0.72
+			cab_mdt_screen.material_override = mdt_mat
+			visual_root.add_child(cab_mdt_screen)
 
 		if _taillight_brake_mat == null:
 			_taillight_brake_mat = StandardMaterial3D.new()
@@ -568,11 +670,35 @@ func _ensure_lightbar_rig() -> void:
 				var tl_mi := MeshInstance3D.new()
 				tl_mi.name = tl_name
 				var tl_box := BoxMesh.new()
-				tl_box.size = Vector3(0.30, 0.11, 0.04)
+				tl_box.size = Vector3(0.35, 0.13, 0.03)
 				tl_mi.mesh = tl_box
-				tl_mi.position = Vector3(side_tl * 0.66, 0.64, 2.16)
+				tl_mi.position = Vector3(side_tl * 0.64, 0.64, 2.195)
 				tl_mi.material_override = _taillight_brake_mat
 				visual_root.add_child(tl_mi)
+
+		_braking_dust_root = visual_root.get_node_or_null("BrakingDustRoot") as Node3D
+		if _braking_dust_root == null:
+			_braking_dust_root = Node3D.new()
+			_braking_dust_root.name = "BrakingDustRoot"
+			_braking_dust_root.visible = false
+			visual_root.add_child(_braking_dust_root)
+			_braking_dust_puffs.clear()
+			_braking_dust_mat = StandardMaterial3D.new()
+			_braking_dust_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+			_braking_dust_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+			_braking_dust_mat.albedo_color = Color(0.58, 0.62, 0.68, 0.0)
+			var dust_sphere := SphereMesh.new()
+			dust_sphere.radius = 0.14
+			dust_sphere.height = 0.24
+			dust_sphere.radial_segments = 8
+			dust_sphere.rings = 4
+			for d_idx: int in range(4):
+				var d_mi := MeshInstance3D.new()
+				d_mi.name = "BrakeDustPuff_%d" % d_idx
+				d_mi.mesh = dust_sphere
+				d_mi.material_override = _braking_dust_mat
+				_braking_dust_root.add_child(d_mi)
+				_braking_dust_puffs.append(d_mi)
 
 
 func _connect_autoload_signals() -> void:
@@ -713,15 +839,45 @@ func _sync_siren_and_lightbar_with_stars(stars: int, initial: bool) -> void:
 			_set_state(State.PATROL)
 
 
+func get_vehicle_roof_height_m() -> float:
+	return CRUISER_ROOF_TOP_Y
+
+
+func _is_approaching_team_van_turnaround() -> bool:
+	if not is_inside_tree() or get_tree() == null:
+		return false
+	var cur_pos: Vector3 = _safe_world_pos()
+	var required_margin_z: float = _compute_uturn_outer_sweep_z() + TEAM_VAN_MIN_CLEARANCE_M
+	for v_node: Node in get_tree().get_nodes_in_group("team_van"):
+		if not (v_node is Node3D) or not is_instance_valid(v_node):
+			continue
+		var van3d: Node3D = v_node as Node3D
+		if not van3d.is_inside_tree():
+			continue
+		if "is_in_hideout" in van3d and bool(van3d.get("is_in_hideout")):
+			continue
+		if absf(van3d.global_position.x) > 7.8:
+			continue
+		var pt_cab: Vector3 = van3d.to_global(Vector3(0.0, 0.0, TEAM_VAN_CAB_LOCAL_Z))
+		var pt_ramp: Vector3 = van3d.to_global(Vector3(0.0, 0.0, TEAM_VAN_RAMP_LOCAL_Z))
+		var van_min_z: float = minf(pt_cab.z, pt_ramp.z)
+		var van_max_z: float = maxf(pt_cab.z, pt_ramp.z)
+		if heading_dir_z > 0.0 and van_min_z > cur_pos.z - 1.0 and (van_min_z - cur_pos.z) <= required_margin_z:
+			return true
+		if heading_dir_z < 0.0 and van_max_z < cur_pos.z + 1.0 and (cur_pos.z - van_max_z) <= required_margin_z:
+			return true
+	return false
+
+
 func _process_street_patrol(dt: float) -> void:
 	_resolve_route_bounds()
 	is_executing_uturn = false
 	var cur_pos: Vector3 = _safe_world_pos()
 
-	if heading_dir_z < 0.0 and (cur_pos.z <= _eff_min_z or _has_world_wall_ahead(uturn_radius + 2.45)):
+	if heading_dir_z < 0.0 and (cur_pos.z <= _eff_min_z or _is_approaching_team_van_turnaround() or _has_world_wall_ahead(uturn_radius + 2.45)):
 		_begin_smooth_uturn(1.0)
 		return
-	if heading_dir_z > 0.0 and (cur_pos.z >= _eff_max_z or _has_world_wall_ahead(uturn_radius + 2.45)):
+	if heading_dir_z > 0.0 and (cur_pos.z >= _eff_max_z or _is_approaching_team_van_turnaround() or _has_world_wall_ahead(uturn_radius + 2.45)):
 		_begin_smooth_uturn(-1.0)
 		return
 
@@ -984,7 +1140,10 @@ func _is_adjacent_lane_clear_for_overtake(candidate_lane_x: float) -> bool:
 					if ("is_being_carried" in n3d_adj and bool(n3d_adj.get("is_being_carried"))) or ("is_hidden_in_cover" in n3d_adj and bool(n3d_adj.get("is_hidden_in_cover"))):
 						continue
 					var p: Vector3 = n3d_adj.global_position
-					if absf(p.x - candidate_lane_x) <= 1.60 and (p.z - cur_pos.z) * heading_dir_z > -2.6 and (p.z - cur_pos.z) * heading_dir_z < obstacle_detect_distance + 4.2:
+					var lat_adj_lim: float = 2.65 if g == "team_van" else 1.60
+					var back_lim: float = -5.4 if g == "team_van" else -2.6
+					var fwd_lim: float = obstacle_detect_distance + (7.5 if g == "team_van" else 4.2)
+					if absf(p.x - candidate_lane_x) <= lat_adj_lim and (p.z - cur_pos.z) * heading_dir_z > back_lim and (p.z - cur_pos.z) * heading_dir_z < fwd_lim:
 						return false
 	return true
 
@@ -1013,6 +1172,15 @@ func has_obstacle_ahead() -> bool:
 	if get_world_3d() != null and get_world_3d().direct_space_state != null:
 		var space: PhysicsDirectSpaceState3D = get_world_3d().direct_space_state
 		var excl: Array[RID] = [get_rid()]
+		if state in [State.PATROL, State.UTURN] and get_tree() != null:
+			for v_n: Node in get_tree().get_nodes_in_group("team_van"):
+				if v_n is CollisionObject3D and is_instance_valid(v_n) and (v_n as Node3D).is_inside_tree():
+					var v3d: Node3D = v_n as Node3D
+					var pt_c: Vector3 = v3d.to_global(Vector3(0.0, 0.0, TEAM_VAN_CAB_LOCAL_Z))
+					var pt_r: Vector3 = v3d.to_global(Vector3(0.0, 0.0, TEAM_VAN_RAMP_LOCAL_Z))
+					var gap_v: float = minf(absf(pt_c.z - self_pos.z), absf(pt_r.z - self_pos.z)) - CRUISER_FRONT_EXTENT_M
+					if gap_v >= 3.45:
+						excl.append((v_n as CollisionObject3D).get_rid())
 		for off: NPCBrain3D in _deployed_officers:
 			if off != null and is_instance_valid(off):
 				excl.append(off.get_rid())
@@ -1037,14 +1205,21 @@ func has_obstacle_ahead() -> bool:
 	# 2. Group proximity guard for players, standing/downed NPCs, guard dogs & vehicles directly in lane ahead
 	if get_tree() != null:
 		for g: String in ["player", "players", "npc", "guard_dog", "stealable_car", "team_van", "armored_truck"]:
-			var extra_half_len: float = 2.85 if g == "armored_truck" else (1.85 if g in ["npc", "guard_dog"] else 2.25)
+			var extra_half_len: float = 5.35 if g == "team_van" else (2.85 if g == "armored_truck" else (1.85 if g in ["npc", "guard_dog"] else 2.25))
 			var min_fwd_proj: float = 0.20 if g in ["npc", "guard_dog", "player", "players"] else 1.15
+			var lat_half_lim: float = (TEAM_VAN_HALF_WIDTH_M + 0.96) if g == "team_van" else 1.65
 			for n: Node in get_tree().get_nodes_in_group(g):
 				if n == self or not (n is Node3D) or not is_instance_valid(n):
 					continue
 				var n3d: Node3D = n as Node3D
 				if not n3d.is_inside_tree():
 					continue
+				if g == "team_van" and state in [State.PATROL, State.UTURN]:
+					var pt_c2: Vector3 = n3d.to_global(Vector3(0.0, 0.0, TEAM_VAN_CAB_LOCAL_Z))
+					var pt_r2: Vector3 = n3d.to_global(Vector3(0.0, 0.0, TEAM_VAN_RAMP_LOCAL_Z))
+					var gap_v2: float = minf(absf(pt_c2.z - self_pos.z), absf(pt_r2.z - self_pos.z)) - CRUISER_FRONT_EXTENT_M
+					if gap_v2 >= 3.45:
+						continue
 				if ("is_being_carried" in n3d and bool(n3d.get("is_being_carried"))) or ("is_hidden_in_cover" in n3d and bool(n3d.get("is_hidden_in_cover"))):
 					continue
 				if g == "npc" and n3d is NPCBrain3D and _deployed_officers.has(n3d as NPCBrain3D):
@@ -1055,7 +1230,7 @@ func has_obstacle_ahead() -> bool:
 				rel.y = 0.0
 				var fwd_proj: float = rel.dot(fwd)
 				var lat_proj: float = absf(rel.dot(right))
-				if fwd_proj > min_fwd_proj and fwd_proj <= obstacle_detect_distance + extra_half_len and lat_proj <= 1.65:
+				if fwd_proj > min_fwd_proj and fwd_proj <= obstacle_detect_distance + extra_half_len and lat_proj <= lat_half_lim:
 					return true
 				# Check ragdolled NPC head position as well so an outstretched corpse head in the lane triggers braking!
 				if g == "npc" and "head_hitbox" in n3d:
@@ -1443,38 +1618,72 @@ func _animate_wheels_and_lightbar(dt: float) -> void:
 			rear_w.transform.basis = (spin_basis * rest_rb).orthonormalized()
 
 	if lightbar_active:
-		_lightbar_phase = fmod(_lightbar_phase + dt * 16.0, TAU)
-		var red_on: bool = sin(_lightbar_phase) >= 0.0
+		# Authentic Law-Enforcement Double-Strobe Pursuit Rhythm (Red-Red -> Blue-Blue + Takedown pulse)
+		_lightbar_phase = fmod(_lightbar_phase + dt * 13.5, TAU)
+		var cyc: float = _lightbar_phase / TAU
+		var red_side: bool = cyc < 0.5
+		var half_t: float = fmod(cyc * 2.0, 1.0)
+		var double_pulse: bool = (half_t >= 0.03 and half_t < 0.34) or (half_t >= 0.48 and half_t < 0.86)
+		var red_on: bool = red_side and double_pulse
+		var blue_on: bool = (not red_side) and double_pulse
 		if red_lightbar_spot != null:
-			red_lightbar_spot.visible = red_on
+			red_lightbar_spot.visible = red_side
+			red_lightbar_spot.light_energy = 2.25 if red_on else 0.35
 			red_lightbar_spot.rotation.y = deg_to_rad(65.0) + sin(_lightbar_phase * 0.5) * deg_to_rad(28.0)
 		if blue_lightbar_spot != null:
-			blue_lightbar_spot.visible = not red_on
+			blue_lightbar_spot.visible = not red_side
+			blue_lightbar_spot.light_energy = 2.25 if blue_on else 0.35
 			blue_lightbar_spot.rotation.y = deg_to_rad(-65.0) - sin(_lightbar_phase * 0.5) * deg_to_rad(28.0)
 		if red_road_bounce_light != null:
 			red_road_bounce_light.visible = true
-			red_road_bounce_light.light_energy = 2.85 if red_on else 0.18
+			red_road_bounce_light.light_energy = 2.85 if red_on else 0.16
 			red_road_bounce_light.position.x = -1.25 - sin(_lightbar_phase * 0.5) * 0.45
 		if blue_road_bounce_light != null:
 			blue_road_bounce_light.visible = true
-			blue_road_bounce_light.light_energy = 2.85 if (not red_on) else 0.18
+			blue_road_bounce_light.light_energy = 2.85 if blue_on else 0.16
 			blue_road_bounce_light.position.x = 1.25 + sin(_lightbar_phase * 0.5) * 0.45
-		var high_beam_boost: float = 1.95 + 0.25 * absf(sin(_lightbar_phase * 2.0))
+		var high_beam_boost: float = 1.95 + 0.25 * (1.0 if double_pulse else 0.0)
 		if headlight_left_spot != null:
-			headlight_left_spot.light_energy = high_beam_boost if red_on else 1.50
+			headlight_left_spot.light_energy = high_beam_boost if red_side else 1.50
 		if headlight_right_spot != null:
-			headlight_right_spot.light_energy = high_beam_boost if (not red_on) else 1.50
+			headlight_right_spot.light_energy = high_beam_boost if (not red_side) else 1.50
+		if cab_interior_light != null:
+			cab_interior_light.light_energy = 0.66
 		if _red_beacon_mat != null:
 			_red_beacon_mat.albedo_color = Color(1.0, 0.14, 0.18, 1.0) if red_on else Color(0.28, 0.04, 0.06, 1.0)
-			_red_beacon_mat.emission_energy_multiplier = 2.60 if red_on else 0.06
+			_red_beacon_mat.emission_energy_multiplier = 2.65 if red_on else (0.32 if red_side else 0.06)
 		if _blue_beacon_mat != null:
-			_blue_beacon_mat.albedo_color = Color(0.16, 0.52, 1.0, 1.0) if (not red_on) else Color(0.05, 0.12, 0.34, 1.0)
-			_blue_beacon_mat.emission_energy_multiplier = 2.60 if (not red_on) else 0.06
+			_blue_beacon_mat.albedo_color = Color(0.16, 0.52, 1.0, 1.0) if blue_on else Color(0.05, 0.12, 0.34, 1.0)
+			_blue_beacon_mat.emission_energy_multiplier = 2.65 if blue_on else (0.32 if (not red_side) else 0.06)
 		if _takedown_beacon_mat != null:
-			var td_pulse: bool = cos(_lightbar_phase * 2.0) >= 0.0
-			_takedown_beacon_mat.emission_energy_multiplier = 1.45 if td_pulse else 0.25
+			var td_pulse: bool = (half_t >= 0.36 and half_t < 0.48) or (half_t >= 0.88)
+			_takedown_beacon_mat.emission_energy_multiplier = 1.50 if td_pulse else 0.22
 	else:
 		_set_lightbar_visuals_off()
+
+	_update_braking_dust_visuals(dt)
+
+
+func _update_braking_dust_visuals(dt: float) -> void:
+	if _braking_dust_root == null or _braking_dust_mat == null:
+		return
+	var scrubbing_now: bool = is_braking_for_obstacle and current_speed > 0.45
+	var target_alpha: float = 0.32 if scrubbing_now else 0.0
+	_braking_dust_alpha = move_toward(_braking_dust_alpha, target_alpha, dt * (1.8 if scrubbing_now else 1.2))
+	if _braking_dust_alpha <= 0.015:
+		_braking_dust_root.visible = false
+		return
+	_braking_dust_root.visible = true
+	_braking_dust_mat.albedo_color = Color(0.58, 0.62, 0.68, _braking_dust_alpha)
+	_braking_dust_phase = fmod(_braking_dust_phase + dt * 2.6, 1.0)
+	for idx: int in range(_braking_dust_puffs.size()):
+		var puff: MeshInstance3D = _braking_dust_puffs[idx]
+		if puff == null or not is_instance_valid(puff):
+			continue
+		var side_s: float = -1.0 if (idx % 2 == 0) else 1.0
+		var t: float = fmod(_braking_dust_phase + float(idx) * 0.25, 1.0)
+		puff.position = Vector3(side_s * (0.86 + t * 0.18), 0.12 + t * 0.26, 1.38 + t * 0.55)
+		puff.scale = Vector3.ONE * lerpf(0.55, 1.45, t)
 
 
 func _set_lightbar_visuals_off() -> void:
@@ -1490,12 +1699,14 @@ func _set_lightbar_visuals_off() -> void:
 		headlight_left_spot.light_energy = 1.55
 	if headlight_right_spot != null:
 		headlight_right_spot.light_energy = 1.55
+	if cab_interior_light != null:
+		cab_interior_light.light_energy = 0.44
 	if _red_beacon_mat != null:
-		_red_beacon_mat.albedo_color = Color(0.28, 0.04, 0.06, 1.0)
-		_red_beacon_mat.emission_energy_multiplier = 0.0
+		_red_beacon_mat.albedo_color = Color(0.32, 0.05, 0.08, 1.0)
+		_red_beacon_mat.emission_energy_multiplier = 0.10
 	if _blue_beacon_mat != null:
-		_blue_beacon_mat.albedo_color = Color(0.05, 0.12, 0.34, 1.0)
-		_blue_beacon_mat.emission_energy_multiplier = 0.0
+		_blue_beacon_mat.albedo_color = Color(0.06, 0.14, 0.36, 1.0)
+		_blue_beacon_mat.emission_energy_multiplier = 0.10
 	if _takedown_beacon_mat != null:
 		_takedown_beacon_mat.emission_energy_multiplier = 0.0
 

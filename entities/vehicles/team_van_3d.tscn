@@ -1,21 +1,42 @@
-[gd_scene load_steps=7 format=3]
+[gd_scene load_steps=14 format=3]
 
 [ext_resource type="Script" path="res://entities/vehicles/team_van_3d.gd" id="1_van"]
 
 [sub_resource type="BoxShape3D" id="BoxShape3D_floor"]
-size = Vector3(2.4, 0.45, 5.2)
+size = Vector3(3.36, 0.5, 5.3)
+
+[sub_resource type="BoxShape3D" id="BoxShape3D_ramp"]
+size = Vector3(2.84, 0.1, 1.72)
+
+[sub_resource type="BoxShape3D" id="BoxShape3D_roof"]
+size = Vector3(3.4, 0.24, 5.45)
+
+[sub_resource type="BoxShape3D" id="BoxShape3D_side_wall"]
+size = Vector3(0.14, 2.6, 5.45)
+
+[sub_resource type="BoxShape3D" id="BoxShape3D_bulkhead"]
+size = Vector3(3.4, 2.6, 0.16)
+
+[sub_resource type="BoxShape3D" id="BoxShape3D_rear_header"]
+size = Vector3(3.4, 0.48, 0.18)
 
 [sub_resource type="BoxShape3D" id="BoxShape3D_cab"]
-size = Vector3(2.35, 1.8, 1.6)
+size = Vector3(3.26, 2.55, 1.84)
+
+[sub_resource type="BoxShape3D" id="BoxShape3D_desk_support"]
+size = Vector3(0.72, 0.848, 1.92)
+
+[sub_resource type="BoxShape3D" id="BoxShape3D_rack_support"]
+size = Vector3(0.62, 1.86, 2.18)
 
 [sub_resource type="BoxShape3D" id="BoxShape3D_cargo"]
-size = Vector3(2.4, 2.0, 3.6)
+size = Vector3(3.08, 2.46, 5.1)
 
 [sub_resource type="BoxMesh" id="BoxMesh_van"]
-size = Vector3(2.35, 1.9, 5.0)
+size = Vector3(3.36, 2.8, 5.3)
 
 [sub_resource type="BoxShape3D" id="BoxShape3D_btn"]
-size = Vector3(0.32, 0.45, 0.45)
+size = Vector3(0.32, 0.52, 0.48)
 
 [node name="TeamVan3D" type="StaticBody3D"]
 collision_layer = 64
@@ -23,15 +44,47 @@ collision_mask = 49
 script = ExtResource("1_van")
 
 [node name="FloorCollision" type="CollisionShape3D" parent="."]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.45, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.25, 1.05)
 shape = SubResource("BoxShape3D_floor")
 
+[node name="RearRampCollision" type="CollisionShape3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 0.951703, 0.307021, 0, -0.307021, 0.951703, 0, 0.2024, 4.4596)
+shape = SubResource("BoxShape3D_ramp")
+
+[node name="RoofCollision" type="CollisionShape3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 3.2, 0.975)
+shape = SubResource("BoxShape3D_roof")
+
+[node name="LeftWallCollision" type="CollisionShape3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.63, 1.8, 0.975)
+shape = SubResource("BoxShape3D_side_wall")
+
+[node name="RightWallCollision" type="CollisionShape3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.63, 1.8, 0.975)
+shape = SubResource("BoxShape3D_side_wall")
+
+[node name="CabBulkheadCollision" type="CollisionShape3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.8, -1.68)
+shape = SubResource("BoxShape3D_bulkhead")
+
+[node name="RearHeaderCollision" type="CollisionShape3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 3.06, 3.61)
+shape = SubResource("BoxShape3D_rear_header")
+
 [node name="CabCollision" type="CollisionShape3D" parent="."]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.45, -1.75)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.38, -2.68)
 shape = SubResource("BoxShape3D_cab")
 
+[node name="DeskTabletopCollision" type="CollisionShape3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.16, 0.924, -0.15)
+shape = SubResource("BoxShape3D_desk_support")
+
+[node name="LootRackCollision" type="CollisionShape3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.24, 1.43, 0.25)
+shape = SubResource("BoxShape3D_rack_support")
+
 [node name="CargoArea" type="Area3D" parent="."]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.45, 0.75)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.75, 1.02)
 collision_layer = 128
 collision_mask = 48
 
@@ -41,13 +94,20 @@ shape = SubResource("BoxShape3D_cargo")
 [node name="VisualRoot" type="Node3D" parent="."]
 
 [node name="FallbackVanBody" type="MeshInstance3D" parent="VisualRoot"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.25, 0)
+visible = false
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.85, 0.95)
 mesh = SubResource("BoxMesh_van")
 
 [node name="EarlyRetreatButton" type="StaticBody3D" parent="."]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.28, 1.35, 2.25)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.44, 1.52, 3.36)
 collision_layer = 2
 collision_mask = 1
 
 [node name="CollisionShape3D" type="CollisionShape3D" parent="EarlyRetreatButton"]
 shape = SubResource("BoxShape3D_btn")
+
+[node name="SupplyTray" type="Marker3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.12, 1.38, 0.43)
+
+[node name="SupplyDropTray" type="Marker3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.12, 1.38, 0.43)

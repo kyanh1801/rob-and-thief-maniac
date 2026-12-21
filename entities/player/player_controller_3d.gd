@@ -33,6 +33,7 @@ signal player_jailed(peer_id: int, jail_pos: Vector3)
 signal player_released_from_jail(peer_id: int)
 signal notification_requested(message: String)
 signal camera_mode_changed(is_third_person: bool)
+signal footstep_stepped(surface_type: String, is_sprinting: bool, pitch_scale: float)
 
 const LAYER_WORLD_WALL: int = 1 << 0
 const LAYER_DOOR_BREAKABLE: int = 1 << 1
@@ -72,6 +73,9 @@ const LOW_HP_THRESHOLD: float = 35.0
 const LOW_HP_HEARTBEAT_INTERVAL: float = 0.95
 const SLEEP_GAS_COLLAPSE_DURATION: float = 4.5
 const MAX_DUFFLE_CAPACITY: int = 4
+const BASE_FP_FOV: float = 75.0
+const SPRINT_FP_FOV: float = 79.5
+const CROUCH_FP_FOV: float = 74.0
 
 @export var peer_id: int = 1
 @export var max_hp: float = 100.0
@@ -144,6 +148,7 @@ var _landing_dip_offset: float = 0.0
 var _landing_dip_vel: float = 0.0
 var _landing_pitch_offset: float = 0.0
 var _landing_pitch_vel: float = 0.0
+var _strafe_roll_rad: float = 0.0
 var _was_on_floor_prev: bool = true
 var _prev_sway_yaw: float = 0.0
 var _prev_sway_pitch: float = 0.0
@@ -182,6 +187,13 @@ var _tp_attack_swing_timer: float = 0.0
 var _tp_attack_is_ranged: bool = false
 var _tp_prev_world_pos: Vector3 = Vector3.INF
 var _fp_left_hand: Node3D = null
+var _last_footstep_surface: String = "concrete"
+var _last_footstep_pitch: float = 1.0
+var _footstep_step_toggle: bool = false
+var _surface_footstep_player: AudioStreamPlayer3D = null
+var _surface_step_streams: Dictionary = {}
+var _visual_floor_cache_scene_id: int = 0
+var _visual_floor_meshes: Array[MeshInstance3D] = []
 
 static var _drop_seq_counter: int = 0
 
@@ -242,6 +254,11 @@ func _ready() -> void:
 
 
 func _exit_tree() -> void:
+	if _surface_footstep_player != null and is_instance_valid(_surface_footstep_player):
+		_surface_footstep_player.stop()
+		_surface_footstep_player.stream = null
+	_surface_step_streams.clear()
+	_visual_floor_meshes.clear()
 	var vrb: Node = ModelLoaderHelper.get_autoload(self, "VoiceRadioBus")
 	if vrb != null and vrb.has_method("unregister_peer_voice_player_3d"):
 		vrb.call("unregister_peer_voice_player_3d", peer_id)
@@ -518,8 +535,10 @@ func _physics_move_local(delta: float) -> void:
 
 	move_and_slide()
 	var on_floor_now: bool = is_on_floor()
-	if (was_airborne_before_slide or not _was_on_floor_prev) and on_floor_now and pre_slide_vy < -2.2:
+	if (was_airborne_before_slide or not _was_on_floor_prev) and on_floor_now and pre_slide_vy < -1.35:
 		trigger_landing_camera_dip(-pre_slide_vy)
+		if not is_crouching and pre_slide_vy < -2.2:
+			play_surface_footstep_sfx(false, true)
 	_was_on_floor_prev = on_floor_now
 
 	if wish_dir.length_squared() > 0.01 and is_on_wall():
@@ -527,19 +546,19 @@ func _physics_move_local(delta: float) -> void:
 	_update_head_height(delta)
 	_update_viewmodel_walk_bob(delta, wish_dir.length_squared() > 0.04 and on_floor_now)
 
-	# Footstep noise & SFX: sprinting emits 9.0m NoiseBus + step_sprint SFX; walking plays quiet SFX; crouching is silent!
-	if is_on_floor() and wish_dir.length_squared() > 0.05:
+	# Footstep noise & surface-aware SFX: sprinting emits 9.0m NoiseBus + surface-aware sprint step; walking plays quiet surface step; crouching is silent!
+	if on_floor_now and wish_dir.length_squared() > 0.05:
 		if is_sprinting and not is_crouching:
 			_footstep_noise_timer -= delta
 			if _footstep_noise_timer <= 0.0:
 				_footstep_noise_timer = 0.33
 				ModelLoaderHelper.emit_world_noise(self, global_position, get_effective_sprint_noise_radius(), "footstep_sprint", peer_id)
-				ModelLoaderHelper.play_sfx_3d(self, "step_sprint", global_position, -3.5, 0.08, false)
+				play_surface_footstep_sfx(true, false)
 		elif not is_crouching and state in [State.NORMAL, State.CARRYING_LIGHT, State.CARRYING_HEAVY]:
 			_walk_sfx_timer -= delta
 			if _walk_sfx_timer <= 0.0:
 				_walk_sfx_timer = 0.48
-				ModelLoaderHelper.play_sfx_3d(self, "step_walk", global_position, -9.0, 0.07, false)
+				play_surface_footstep_sfx(false, false)
 
 
 func set_crouch_state(enable_crouch: bool) -> bool:
@@ -601,12 +620,451 @@ func _can_stand_up_safely() -> bool:
 	var world: World3D = get_world_3d()
 	if world == null:
 		return true
-	var from_pt: Vector3 = global_position + Vector3(0.0, CROUCH_CAPSULE_HEIGHT - 0.10, 0.0)
-	var to_pt: Vector3 = global_position + Vector3(0.0, STANDING_CAPSULE_HEIGHT + 0.04, 0.0)
-	var q := PhysicsRayQueryParameters3D.create(from_pt, to_pt, LAYER_WORLD_WALL | LAYER_DOOR_BREAKABLE)
-	q.exclude = [get_rid()]
-	var hit: Dictionary = world.direct_space_state.intersect_ray(q)
-	return hit.is_empty()
+	var mask: int = LAYER_WORLD_WALL | LAYER_DOOR_BREAKABLE | LAYER_VEHICLE_BODY
+	var excl: Array[RID] = [get_rid()]
+	if carried_heavy_node is CollisionObject3D and is_instance_valid(carried_heavy_node):
+		excl.append((carried_heavy_node as CollisionObject3D).get_rid())
+	if carried_light_item is CollisionObject3D and is_instance_valid(carried_light_item):
+		excl.append((carried_light_item as CollisionObject3D).get_rid())
+	var offsets: Array[Vector3] = [
+		Vector3.ZERO,
+		Vector3(0.18, 0.0, 0.0),
+		Vector3(-0.18, 0.0, 0.0),
+		Vector3(0.0, 0.0, 0.18),
+		Vector3(0.0, 0.0, -0.18),
+	]
+	for off: Vector3 in offsets:
+		var from_pt: Vector3 = global_position + off + Vector3(0.0, CROUCH_CAPSULE_HEIGHT - 0.12, 0.0)
+		var to_pt: Vector3 = global_position + off + Vector3(0.0, STANDING_CAPSULE_HEIGHT + 0.05, 0.0)
+		var q := PhysicsRayQueryParameters3D.create(from_pt, to_pt, mask)
+		q.exclude = excl
+		var hit: Dictionary = world.direct_space_state.intersect_ray(q)
+		if not hit.is_empty():
+			return false
+	return true
+
+
+func _clamp_head_ceiling_clearance(desired_local_y: float) -> float:
+	if state == State.DRIVING_CAR or not is_inside_tree() or get_world_3d() == null:
+		return desired_local_y
+	var excl: Array[RID] = [get_rid()]
+	if carried_heavy_node is CollisionObject3D and is_instance_valid(carried_heavy_node):
+		excl.append((carried_heavy_node as CollisionObject3D).get_rid())
+	if carried_light_item is CollisionObject3D and is_instance_valid(carried_light_item):
+		excl.append((carried_light_item as CollisionObject3D).get_rid())
+	var base_pos: Vector3 = global_position
+	var start_y: float = minf(0.75, desired_local_y - 0.05)
+	var q := PhysicsRayQueryParameters3D.create(
+		base_pos + Vector3(0.0, start_y, 0.0),
+		base_pos + Vector3(0.0, desired_local_y + 0.20, 0.0),
+		LAYER_WORLD_WALL | LAYER_DOOR_BREAKABLE | LAYER_VEHICLE_BODY
+	)
+	q.exclude = excl
+	q.collide_with_bodies = true
+	q.collide_with_areas = false
+	var hit: Dictionary = get_world_3d().direct_space_state.intersect_ray(q)
+	if hit.is_empty():
+		return desired_local_y
+	var hit_pt: Vector3 = hit["position"] as Vector3
+	var max_safe_y: float = maxf(0.46, (hit_pt.y - base_pos.y) - 0.18)
+	return minf(desired_local_y, max_safe_y)
+
+
+func get_last_footstep_surface() -> String:
+	return _last_footstep_surface
+
+
+func get_last_footstep_pitch() -> float:
+	return _last_footstep_pitch
+
+
+func detect_floor_surface_type() -> String:
+	var best_surf: String = "concrete"
+	var first_hit_y: float = NAN
+	var hit_non_terrain_specific: bool = false
+
+	if is_inside_tree() and get_world_3d() != null:
+		var orig: Vector3 = global_position + Vector3(0.0, 0.28, 0.0)
+		var dest: Vector3 = global_position + Vector3(0.0, -0.48, 0.0)
+		var excl: Array[RID] = [get_rid()]
+		for _pass_f: int in range(4):
+			var q := PhysicsRayQueryParameters3D.create(
+				orig,
+				dest,
+				LAYER_WORLD_WALL | LAYER_DOOR_BREAKABLE | LAYER_VEHICLE_BODY
+			)
+			q.exclude = excl
+			q.collide_with_bodies = true
+			q.collide_with_areas = false
+			var hit: Dictionary = get_world_3d().direct_space_state.intersect_ray(q)
+			if hit.is_empty():
+				break
+			var hit_pt: Vector3 = hit["position"] as Vector3
+			if is_nan(first_hit_y):
+				first_hit_y = hit_pt.y
+			elif absf(hit_pt.y - first_hit_y) > 0.08:
+				break
+			var col_obj: Object = hit.get("collider") as Object
+			var surf_cand: String = _classify_surface_collider(col_obj)
+			var col_nm: String = (col_obj as Node).name.to_lower() if (col_obj is Node) else ""
+			var is_base_terrain: bool = col_nm.contains("groundterrain") or col_nm.contains("terrain")
+			if surf_cand == "metal" or hit_pt.y > 0.16:
+				return surf_cand
+			if not is_base_terrain and (surf_cand != "concrete" or col_nm.contains("sidewalk") or col_nm.contains("curb")):
+				best_surf = surf_cand
+				hit_non_terrain_specific = true
+				break
+			if not hit_non_terrain_specific:
+				best_surf = surf_cand
+			if col_obj is CollisionObject3D:
+				excl.append((col_obj as CollisionObject3D).get_rid())
+			else:
+				break
+
+	# Wave Q3 (#336 #4): Check visual floor MeshInstance3D slabs (e.g. non-collidable MainAsphaltRoad, SidewalkWest/East, HouseFloor/VillaFloor resting on GroundTerrain)
+	if not hit_non_terrain_specific and is_inside_tree() and absf(global_position.y) <= 0.36:
+		var overlay_surf: String = _detect_visual_floor_mesh_overlay_surface(global_position)
+		if not overlay_surf.is_empty():
+			return overlay_surf
+
+	if not is_nan(first_hit_y):
+		return best_surf
+	if get_slide_collision_count() > 0:
+		for s_idx: int in range(get_slide_collision_count()):
+			var sc: KinematicCollision3D = get_slide_collision(s_idx)
+			if sc != null and sc.get_normal().y > 0.55:
+				var sc_surf: String = _classify_surface_collider(sc.get_collider())
+				if sc_surf != "concrete":
+					return sc_surf
+				best_surf = sc_surf
+	return best_surf
+
+
+func _get_cached_visual_floor_meshes() -> Array[MeshInstance3D]:
+	if not is_inside_tree() or get_tree() == null:
+		return _visual_floor_meshes
+	var scene_root: Node = get_tree().current_scene if get_tree().current_scene != null else get_parent()
+	if scene_root == null:
+		return _visual_floor_meshes
+	var sc_id: int = scene_root.get_instance_id()
+	if sc_id != _visual_floor_cache_scene_id or _visual_floor_meshes.is_empty():
+		_visual_floor_cache_scene_id = sc_id
+		_visual_floor_meshes.clear()
+		_collect_visual_floor_meshes_recursive(scene_root)
+	return _visual_floor_meshes
+
+
+func _collect_visual_floor_meshes_recursive(node: Node) -> void:
+	if node == null or not is_instance_valid(node) or node == self:
+		return
+	if node is CharacterBody3D or node is RigidBody3D:
+		return
+	if node is MeshInstance3D:
+		var mi: MeshInstance3D = node as MeshInstance3D
+		if mi.visible and mi.mesh != null and mi.is_inside_tree():
+			var local_aabb: AABB = mi.get_aabb()
+			var sc: Vector3 = mi.global_transform.basis.get_scale().abs()
+			var wx: float = local_aabb.size.x * sc.x
+			var wy: float = local_aabb.size.y * sc.y
+			var wz: float = local_aabb.size.z * sc.z
+			if wx >= 1.25 and wz >= 1.25 and wy <= 0.90:
+				var top_y: float = mi.global_position.y + (local_aabb.position.y + local_aabb.size.y) * sc.y
+				if top_y >= -0.25 and top_y <= 0.42:
+					_visual_floor_meshes.append(mi)
+	for ch: Node in node.get_children():
+		_collect_visual_floor_meshes_recursive(ch)
+
+
+func _detect_visual_floor_mesh_overlay_surface(feet_pos: Vector3) -> String:
+	var candidates: Array[MeshInstance3D] = _get_cached_visual_floor_meshes()
+	if candidates.is_empty():
+		return ""
+	var best_mi: MeshInstance3D = null
+	var best_area: float = INF
+	var best_top_y: float = -INF
+
+	for mi: MeshInstance3D in candidates:
+		if mi == null or not is_instance_valid(mi) or not mi.is_inside_tree() or not mi.visible:
+			continue
+		var xf: Transform3D = mi.global_transform
+		var local_pt: Vector3 = xf.affine_inverse() * feet_pos
+		var aabb: AABB = mi.get_aabb()
+		if (
+			local_pt.x < aabb.position.x - 0.04
+			or local_pt.x > aabb.position.x + aabb.size.x + 0.04
+			or local_pt.z < aabb.position.z - 0.04
+			or local_pt.z > aabb.position.z + aabb.size.z + 0.04
+		):
+			continue
+		var sc: Vector3 = xf.basis.get_scale().abs()
+		var top_y: float = xf.origin.y + (aabb.position.y + aabb.size.y) * sc.y
+		if absf(top_y - feet_pos.y) > 0.24:
+			continue
+		var area: float = (aabb.size.x * sc.x) * (aabb.size.z * sc.z)
+		# Smaller horizontal overlay slabs (HouseFloor 72m², Sidewalk 240m², Road 1200m²) take priority over 25,000m² GroundTerrain!
+		if area < best_area * 0.82 or (absf(area - best_area) <= best_area * 0.18 and top_y > best_top_y):
+			best_area = area
+			best_top_y = top_y
+			best_mi = mi
+
+	if best_mi == null:
+		return ""
+	var target_node: Node = best_mi.get_parent() if (best_mi.get_parent() is StaticBody3D) else best_mi
+	return _classify_surface_collider(target_node)
+
+
+func _classify_surface_collider(col: Object) -> String:
+	if col == null or not (col is Node):
+		return "concrete"
+	var n: Node = col as Node
+	if n.has_meta("footstep_surface"):
+		return str(n.get_meta("footstep_surface"))
+	if n.has_meta("surface_type"):
+		return str(n.get_meta("surface_type"))
+
+	if (
+		n is TeamVan3D
+		or n.is_in_group("team_van")
+		or n.is_in_group("stealable_car")
+		or n.is_in_group("armored_truck")
+		or n.is_in_group("police_interceptor")
+	):
+		return "metal"
+	if col is CollisionObject3D and (((col as CollisionObject3D).collision_layer & LAYER_VEHICLE_BODY) != 0):
+		return "metal"
+
+	var nm_chain: String = n.name.to_lower()
+	if n.get_parent() != null:
+		nm_chain += " " + n.get_parent().name.to_lower()
+
+	if (
+		nm_chain.contains("grass")
+		or nm_chain.contains("lawn")
+		or nm_chain.contains("turf")
+		or nm_chain.contains("verge")
+		or nm_chain.contains("garden")
+	):
+		return "grass"
+	if (
+		nm_chain.contains("van")
+		or nm_chain.contains("ramp")
+		or nm_chain.contains("steel")
+		or nm_chain.contains("metal")
+		or nm_chain.contains("container")
+		or nm_chain.contains("grate")
+		or nm_chain.contains("catwalk")
+		or nm_chain.contains("vaultdoor")
+	):
+		return "metal"
+	if (
+		nm_chain.contains("wood")
+		or nm_chain.contains("plank")
+		or nm_chain.contains("parquet")
+		or nm_chain.contains("porch")
+		or nm_chain.contains("crate")
+		or nm_chain.contains("table")
+		or nm_chain.contains("desk")
+		or nm_chain.contains("bed")
+		or nm_chain.contains("shelf")
+		or nm_chain.contains("cabinet")
+	):
+		return "wood"
+
+	# Inspect MeshInstance3D (self AND children) material texture / shader / metallic cues
+	var mesh_list: Array[MeshInstance3D] = []
+	if n is MeshInstance3D:
+		mesh_list.append(n as MeshInstance3D)
+	for ch: Node in n.get_children():
+		if ch is MeshInstance3D:
+			mesh_list.append(ch as MeshInstance3D)
+	for mi: MeshInstance3D in mesh_list:
+		var mat: Material = mi.material_override
+		if mat == null and mi.mesh != null and mi.mesh.get_surface_count() > 0:
+			mat = mi.get_surface_override_material(0)
+			if mat == null:
+				mat = mi.mesh.surface_get_material(0)
+		if mat is ShaderMaterial:
+			var sm: ShaderMaterial = mat as ShaderMaterial
+			var spath: String = sm.shader.resource_path.to_lower() if (sm.shader != null) else ""
+			if spath.contains("asphalt") or spath.contains("road"):
+				return "asphalt"
+			if spath.contains("grass"):
+				return "grass"
+		elif mat is StandardMaterial3D:
+			var std: StandardMaterial3D = mat as StandardMaterial3D
+			var tpath: String = std.albedo_texture.resource_path.to_lower() if (std.albedo_texture != null) else ""
+			if tpath.contains("grass"):
+				return "grass"
+			if tpath.contains("wood"):
+				return "wood"
+			if tpath.contains("steel") or tpath.contains("metal") or std.metallic >= 0.50:
+				return "metal"
+			if tpath.contains("asphalt"):
+				return "asphalt"
+			if tpath.contains("concrete") or tpath.contains("marble") or tpath.contains("brick"):
+				return "concrete"
+			var c: Color = std.albedo_color
+			if c.g > c.r * 1.25 and c.g > c.b * 1.25 and std.roughness >= 0.88:
+				return "grass"
+
+	if nm_chain.contains("housefloor"):
+		return "wood"
+	if nm_chain.contains("road") or nm_chain.contains("asphalt") or nm_chain.contains("street") or nm_chain.contains("courtyard") or nm_chain.contains("lot"):
+		return "asphalt"
+	return "concrete"
+
+
+func _get_or_build_surface_step_stream(surface: String, sprinting: bool) -> AudioStreamWAV:
+	var key: String = "%s_%s" % [surface, "sprint" if sprinting else "walk"]
+	if _surface_step_streams.has(key):
+		return _surface_step_streams[key] as AudioStreamWAV
+
+	var mix_rate: int = 22050
+	var dur: float = 0.105 if sprinting else 0.088
+	var f0: float = 190.0
+	var f1: float = 78.0
+	var ring_freq: float = 0.0
+	var ring_mix: float = 0.0
+	var noise_mix: float = 0.36
+	var gain: float = 0.40 if sprinting else 0.28
+
+	match surface:
+		"metal":
+			dur = 0.125 if sprinting else 0.102
+			f0 = 225.0 if sprinting else 185.0
+			f1 = 86.0
+			ring_freq = 945.0
+			ring_mix = 0.34
+			noise_mix = 0.22
+			gain = 0.46 if sprinting else 0.33
+		"wood":
+			dur = 0.112 if sprinting else 0.094
+			f0 = 152.0 if sprinting else 126.0
+			f1 = 58.0
+			ring_freq = 365.0
+			ring_mix = 0.26
+			noise_mix = 0.24
+			gain = 0.44 if sprinting else 0.31
+		"grass":
+			dur = 0.118 if sprinting else 0.098
+			f0 = 96.0
+			f1 = 46.0
+			ring_freq = 1650.0
+			ring_mix = 0.10
+			noise_mix = 0.78
+			gain = 0.30 if sprinting else 0.21
+		"asphalt":
+			dur = 0.095 if sprinting else 0.082
+			f0 = 235.0 if sprinting else 185.0
+			f1 = 92.0
+			ring_freq = 1320.0
+			ring_mix = 0.14
+			noise_mix = 0.46
+			gain = 0.40 if sprinting else 0.28
+		_:
+			dur = 0.092 if sprinting else 0.080
+			f0 = 208.0 if sprinting else 168.0
+			f1 = 82.0
+			ring_freq = 640.0
+			ring_mix = 0.12
+			noise_mix = 0.38
+			gain = 0.38 if sprinting else 0.27
+
+	var samples: int = maxi(int(dur * float(mix_rate)), 64)
+	var pcm := PackedByteArray()
+	pcm.resize(samples * 2)
+	var ph0: float = 0.0
+	var ph_ring: float = 0.0
+	var seed_st: int = absi(key.hash()) + 4242
+	var prev_noise: float = 0.0
+	for i: int in range(samples):
+		var t: float = float(i) / float(samples)
+		var body_env: float = pow(1.0 - t, 1.85)
+		var ring_env: float = pow(1.0 - t, 2.75)
+		ph0 += TAU * lerpf(f0, f1, t) / float(mix_rate)
+		ph_ring += TAU * ring_freq / float(mix_rate)
+		seed_st = int((seed_st * 1103515245 + 12345) & 0x7fffffff)
+		var white: float = (float(seed_st % 65536) / 32768.0) - 1.0
+		var shaped_noise: float = (white - prev_noise * 0.55) if surface == "grass" else white
+		prev_noise = white
+		var tone: float = sin(ph0) * (1.0 - ring_mix) + (sin(ph_ring) * ring_mix * ring_env)
+		var s_val: float = (tone * (1.0 - noise_mix) + shaped_noise * noise_mix) * body_env * gain
+		pcm.encode_s16(i * 2, clampi(int(round(s_val * 32767.0)), -32768, 32767))
+
+	var wav := AudioStreamWAV.new()
+	wav.format = AudioStreamWAV.FORMAT_16_BITS
+	wav.mix_rate = mix_rate
+	wav.stereo = false
+	wav.data = pcm
+	_surface_step_streams[key] = wav
+	return wav
+
+
+func play_surface_footstep_sfx(sprinting: bool, is_landing_thud: bool = false) -> String:
+	var surf: String = detect_floor_surface_type()
+	_footstep_step_toggle = not _footstep_step_toggle
+	var alt_bias: float = 0.032 if _footstep_step_toggle else -0.032
+	var base_pitch: float = 1.0
+	var base_vol_db: float = -3.8 if sprinting else -9.2
+	match surf:
+		"metal":
+			base_pitch = (1.14 if sprinting else 1.06) + alt_bias
+			base_vol_db = -2.6 if sprinting else -7.6
+		"wood":
+			base_pitch = (0.95 if sprinting else 0.89) + alt_bias
+			base_vol_db = -3.2 if sprinting else -8.2
+		"grass":
+			base_pitch = (1.19 if sprinting else 1.13) + alt_bias
+			base_vol_db = -6.2 if sprinting else -11.5
+		"asphalt":
+			base_pitch = (1.06 if sprinting else 1.01) + alt_bias
+			base_vol_db = -3.6 if sprinting else -8.8
+		_:
+			base_pitch = (1.01 if sprinting else 0.97) + alt_bias
+			base_vol_db = -3.8 if sprinting else -9.0
+
+	if is_landing_thud:
+		base_pitch *= 0.91
+		base_vol_db += 2.2
+
+	_last_footstep_surface = surf
+	_last_footstep_pitch = base_pitch
+
+	var pos: Vector3 = global_position if is_inside_tree() else position
+	var surf_wav_id: String = "step_%s" % ("concrete" if surf == "asphalt" and not ResourceLoader.exists("res://assets/audio/sfx/step_asphalt.wav") else surf)
+	var step_sfx_id: String = (
+		surf_wav_id
+		if (ResourceLoader.exists("res://assets/audio/sfx/%s.wav" % surf_wav_id) or FileAccess.file_exists("res://assets/audio/sfx/%s.wav" % surf_wav_id))
+		else ("step_sprint" if (sprinting or is_landing_thud) else "step_walk")
+	)
+	# Keep SfxManager base step events firing for full telemetry & Co-op/QA compatibility
+	ModelLoaderHelper.play_sfx_3d(
+		self,
+		step_sfx_id,
+		pos,
+		base_vol_db - 2.0,
+		0.05,
+		false
+	)
+	if surf == "metal" and (sprinting or is_landing_thud):
+		ModelLoaderHelper.play_sfx_3d(self, "metal_thud", pos, -13.5 if not is_landing_thud else -9.5, 0.07, false)
+
+	if (
+		DisplayServer.get_name() != "headless"
+		and _surface_footstep_player != null
+		and is_instance_valid(_surface_footstep_player)
+		and _surface_footstep_player.is_inside_tree()
+	):
+		var st: AudioStreamWAV = _get_or_build_surface_step_stream(surf, sprinting or is_landing_thud)
+		if st != null:
+			_surface_footstep_player.stop()
+			_surface_footstep_player.stream = st
+			_surface_footstep_player.volume_db = base_vol_db
+			_surface_footstep_player.pitch_scale = clampf(base_pitch, 0.72, 1.42)
+			_surface_footstep_player.play()
+
+	footstep_stepped.emit(surf, sprinting, base_pitch)
+	return surf
 
 
 func _can_sprint_now() -> bool:
@@ -632,7 +1090,8 @@ func _update_head_height(delta: float) -> void:
 		target_y = 0.52
 	elif is_crouching or is_hidden_in_spot:
 		target_y = 0.88
-	head_pivot.position.y = lerpf(head_pivot.position.y, target_y, minf(1.0, delta * 14.0))
+	target_y = _clamp_head_ceiling_clearance(target_y)
+	head_pivot.position.y = minf(lerpf(head_pivot.position.y, target_y, minf(1.0, delta * 14.0)), target_y + 0.04)
 
 
 func _get_equipped_weight_inertia_scale() -> float:
@@ -694,7 +1153,7 @@ func _update_viewmodel_walk_bob(delta: float, is_moving: bool) -> void:
 	var target_hands_rot := Vector3(
 		_recoil_spring_pitch + _carry_sway_offset.y * (0.85 * weight_scale) + _landing_pitch_offset * 0.55,
 		_carry_sway_offset.x * (0.75 * weight_scale),
-		-_carry_sway_offset.x * (1.10 * weight_scale)
+		-_carry_sway_offset.x * (1.10 * weight_scale) - _strafe_roll_rad * 0.65
 	)
 	if state == State.CARRYING_HEAVY:
 		target_hands_rot.x += deg_to_rad(12.0)
@@ -2550,15 +3009,15 @@ func _trigger_camera_damage_punch(final_dmg: float, hit_angle_rad: float, has_di
 
 
 func trigger_landing_camera_dip(downward_speed: float) -> void:
-	if downward_speed <= 1.8 or state in [State.DRIVING_CAR, State.CUFFED_JAILED]:
+	if downward_speed <= 1.15 or state in [State.DRIVING_CAR, State.CUFFED_JAILED]:
 		return
 	var weight_mult: float = 1.32 if state == State.CARRYING_HEAVY else 1.0
-	var norm_spd: float = clampf((downward_speed - 1.8) / 8.5, 0.15, 1.45) * weight_mult
-	_landing_dip_vel -= 0.72 + 1.55 * norm_spd
-	_landing_pitch_vel -= deg_to_rad(14.0 + 26.0 * norm_spd)
-	_heavy_sway_vel.y -= 0.36 * norm_spd
-	_carry_sway_vel.y -= 0.28 * norm_spd
-	if is_inside_tree():
+	var norm_spd: float = clampf((downward_speed - 1.15) / 8.5, 0.12, 1.45) * weight_mult
+	_landing_dip_vel -= 0.58 + 1.48 * norm_spd
+	_landing_pitch_vel -= deg_to_rad(10.5 + 24.5 * norm_spd)
+	_heavy_sway_vel.y -= 0.34 * norm_spd
+	_carry_sway_vel.y -= 0.26 * norm_spd
+	if is_inside_tree() and downward_speed >= 2.2:
 		var thud_vol: float = clampf(lerpf(-8.0, -1.8, norm_spd), -8.5, -1.2)
 		ModelLoaderHelper.play_sfx_3d(self, "step_walk", global_position, thud_vol, 0.06, false)
 
@@ -2567,23 +3026,58 @@ func get_landing_dip_offset() -> float:
 	return _landing_dip_offset
 
 
+func get_target_fp_fov() -> float:
+	if state == State.DRIVING_CAR:
+		return BASE_FP_FOV
+	if is_sprinting and not is_crouching and state in [State.NORMAL, State.CARRYING_LIGHT, State.CARRYING_HEAVY]:
+		return SPRINT_FP_FOV
+	if is_crouching:
+		return CROUCH_FP_FOV
+	return BASE_FP_FOV
+
+
+func get_current_fp_fov() -> float:
+	return fp_camera.fov if fp_camera != null else BASE_FP_FOV
+
+
+func update_dynamic_camera_fov(delta: float) -> void:
+	if fp_camera == null:
+		return
+	var dt_fov: float = clampf(delta, 0.0, 0.1)
+	if dt_fov <= 0.0:
+		return
+	var target_fov: float = get_target_fp_fov()
+	var ease_rate: float = 9.5 if target_fov > fp_camera.fov else 8.2
+	fp_camera.fov = lerpf(fp_camera.fov, target_fov, 1.0 - exp(-ease_rate * dt_fov))
+
+
 func _update_visceral_camera_trauma_and_low_hp(delta: float) -> void:
 	var dt: float = clampf(delta, 0.0, 0.05)
 	if dt > 0.0:
-		_landing_dip_vel += (-_landing_dip_offset * 148.0 - _landing_dip_vel * 16.8) * dt
-		_landing_dip_offset = clampf(_landing_dip_offset + _landing_dip_vel * dt, -0.14, 0.03)
+		_landing_dip_vel += (-_landing_dip_offset * 134.0 - _landing_dip_vel * 17.2) * dt
+		_landing_dip_offset = clampf(_landing_dip_offset + _landing_dip_vel * dt, -0.14, 0.025)
 		if absf(_landing_dip_offset) < 0.0004 and absf(_landing_dip_vel) < 0.004:
 			_landing_dip_offset = 0.0
 			_landing_dip_vel = 0.0
 
-		_landing_pitch_vel += (-_landing_pitch_offset * 136.0 - _landing_pitch_vel * 15.8) * dt
-		_landing_pitch_offset = clampf(_landing_pitch_offset + _landing_pitch_vel * dt, -deg_to_rad(5.5), deg_to_rad(2.2))
+		_landing_pitch_vel += (-_landing_pitch_offset * 126.0 - _landing_pitch_vel * 16.4) * dt
+		_landing_pitch_offset = clampf(_landing_pitch_offset + _landing_pitch_vel * dt, -deg_to_rad(5.5), deg_to_rad(2.0))
 		if absf(_landing_pitch_offset) < 0.0004 and absf(_landing_pitch_vel) < 0.004:
 			_landing_pitch_offset = 0.0
 			_landing_pitch_vel = 0.0
 
+		var local_vx: float = 0.0
+		if state not in [State.DRIVING_CAR, State.CUFFED_JAILED] and not is_hidden_in_spot:
+			local_vx = (global_transform.basis.x if is_inside_tree() else transform.basis.x).dot(velocity)
+		var desired_strafe_roll: float = clampf(-local_vx / maxf(BASE_SPRINT_SPEED, 1.0), -1.0, 1.0) * deg_to_rad(1.20)
+		_strafe_roll_rad = lerpf(_strafe_roll_rad, desired_strafe_roll, 1.0 - exp(-11.5 * dt))
+		if absf(_strafe_roll_rad) < 0.0002:
+			_strafe_roll_rad = 0.0
+
+		update_dynamic_camera_fov(dt)
+
 	var target_cam_pitch: float = _landing_pitch_offset
-	var target_cam_roll: float = 0.0
+	var target_cam_roll: float = _strafe_roll_rad
 
 	if _damage_punch_timer > 0.0:
 		_damage_punch_timer = maxf(0.0, _damage_punch_timer - delta)
@@ -2607,8 +3101,11 @@ func _update_visceral_camera_trauma_and_low_hp(delta: float) -> void:
 		_low_hp_heartbeat_timer = 0.0
 
 	if fp_camera != null:
-		fp_camera.position.y = 0.0 if state == State.DRIVING_CAR else _landing_dip_offset
-		if _damage_punch_timer > 0.0 or (hp > 0.0 and hp <= LOW_HP_THRESHOLD) or absf(_landing_pitch_offset) > 0.0005:
+		var cam_dip_y: float = 0.0 if state == State.DRIVING_CAR else _landing_dip_offset
+		if cam_dip_y > 0.0 and head_pivot != null and _clamp_head_ceiling_clearance(head_pivot.position.y + cam_dip_y) < head_pivot.position.y + cam_dip_y:
+			cam_dip_y = 0.0
+		fp_camera.position.y = cam_dip_y
+		if _damage_punch_timer > 0.0 or (hp > 0.0 and hp <= LOW_HP_THRESHOLD) or absf(_landing_pitch_offset) > 0.0005 or absf(_strafe_roll_rad) > 0.0003:
 			fp_camera.rotation.x = target_cam_pitch
 			fp_camera.rotation.z = target_cam_roll
 		else:
@@ -2655,7 +3152,7 @@ func _clamp_drop_spawn_against_walls(
 	var q := PhysicsRayQueryParameters3D.create(
 		from_pt,
 		desired_pt,
-		LAYER_WORLD_WALL | LAYER_DOOR_BREAKABLE
+		LAYER_WORLD_WALL | LAYER_DOOR_BREAKABLE | LAYER_VEHICLE_BODY
 	)
 	q.exclude = excl
 	q.collide_with_bodies = true
@@ -2800,15 +3297,42 @@ func compute_throw_arc_ballistics(max_steps: int = 36, step_dt: float = 0.055) -
 		cur_pt = next_pt
 		hit_pos = next_pt
 
+	var in_catch_zone: bool = hit_surface and _is_landing_point_in_loot_catch_zone(hit_pos)
+	if in_catch_zone:
+		arc_color = Color(0.18, 0.98, 0.56, 0.74)
+
 	return {
 		"origin": p0,
 		"velocity": v0,
 		"points": points,
 		"hit_surface": hit_surface,
+		"in_catch_zone": in_catch_zone,
 		"landing_pos": hit_pos,
 		"landing_normal": hit_normal,
 		"color": arc_color,
 	}
+
+
+func _is_landing_point_in_loot_catch_zone(world_pt: Vector3) -> bool:
+	if not is_inside_tree() or get_tree() == null:
+		return false
+	for v_node: Node in get_tree().get_nodes_in_group("team_van"):
+		if v_node != null and is_instance_valid(v_node):
+			if v_node.has_method("_is_point_inside_cargo") and bool(v_node.call("_is_point_inside_cargo", world_pt)):
+				return true
+	for c_node: Node in get_tree().get_nodes_in_group("stealable_car"):
+		if c_node != null and is_instance_valid(c_node) and ("is_trunk_open" in c_node) and bool(c_node.get("is_trunk_open")):
+			if c_node.has_method("get_trunk_loot_count") and int(c_node.call("get_trunk_loot_count")) < 3:
+				if c_node.has_method("get_trunk_catch_world_position"):
+					var t_pt: Vector3 = c_node.call("get_trunk_catch_world_position") as Vector3
+					if world_pt.distance_to(t_pt) <= 1.20:
+						return true
+	for s_node: Node in get_tree().get_nodes_in_group("sell_zone_lever"):
+		if s_node is Node3D and is_instance_valid(s_node) and (s_node as Node3D).is_inside_tree():
+			var sp: Vector3 = (s_node as Node3D).global_position
+			if Vector2(world_pt.x - sp.x, world_pt.z - sp.z).length() <= 2.25 and absf(world_pt.y - sp.y) <= 1.65:
+				return true
+	return false
 
 
 func update_throw_arc_preview() -> void:
@@ -3064,17 +3588,37 @@ func on_entered_vehicle(vehicle: Node3D) -> void:
 		head_pivot.rotation.y = 0.0
 	if spring_arm_3p != null:
 		spring_arm_3p.rotation.y = 0.0
+		spring_arm_3p.clear_excluded_objects()
+		if vehicle is CollisionObject3D:
+			spring_arm_3p.add_excluded_object((vehicle as CollisionObject3D).get_rid())
 	_set_state_internal(State.DRIVING_CAR)
 
 
 func on_exited_vehicle(exit_pos: Vector3) -> void:
+	var safe_exit: Vector3 = exit_pos
+	if current_vehicle != null and is_instance_valid(current_vehicle) and is_inside_tree() and get_world_3d() != null:
+		var veh_orig: Vector3 = current_vehicle.global_position + Vector3(0.0, 0.82, 0.0)
+		var q := PhysicsRayQueryParameters3D.create(veh_orig, exit_pos + Vector3(0.0, 0.82, 0.0), LAYER_WORLD_WALL | LAYER_DOOR_BREAKABLE)
+		var excl: Array[RID] = [get_rid()]
+		if current_vehicle is CollisionObject3D:
+			excl.append((current_vehicle as CollisionObject3D).get_rid())
+		q.exclude = excl
+		var hit: Dictionary = get_world_3d().direct_space_state.intersect_ray(q)
+		if not hit.is_empty():
+			if current_vehicle.has_method("resolve_safe_exit_world_position"):
+				safe_exit = current_vehicle.call("resolve_safe_exit_world_position") as Vector3
+			else:
+				var hp: Vector3 = hit["position"] as Vector3
+				var hn: Vector3 = (hit.get("normal", Vector3.UP) as Vector3).normalized()
+				safe_exit = Vector3(hp.x + hn.x * 0.44, exit_pos.y, hp.z + hn.z * 0.44)
 	current_vehicle = null
-	global_position = exit_pos
+	global_position = safe_exit
 	if head_pivot != null:
 		head_pivot.position.y = 1.52
 		head_pivot.rotation.y = 0.0
 	if spring_arm_3p != null:
 		spring_arm_3p.rotation.y = 0.0
+		spring_arm_3p.clear_excluded_objects()
 	_apply_capsule_dimensions(false)
 	_set_state_internal(State.NORMAL)
 	set_camera_third_person(false)
@@ -3106,13 +3650,20 @@ func try_interact() -> bool:
 			return true
 
 	if state == State.CARRYING_HEAVY:
-		# Fix P0.5: Allow [E] while CARRYING_HEAVY to stash corpses into Bushes/Closets,
-		# press TeamVan Early Retreat, or pull SellZoneLever3D!
+		# Fix P0.5 + Wave Q1: Allow [E] while CARRYING_HEAVY to stash corpses into Bushes/Closets,
+		# press TeamVan Early Retreat / VanCommandDesk, or pull SellZoneLever3D!
 		var carry_target: Node = _get_raycast_interact_target()
 		if carry_target != null:
-			if _is_hiding_cover_target(carry_target) or carry_target is TeamVan3D or carry_target is SellZoneLever3D:
+			if (
+				_is_hiding_cover_target(carry_target)
+				or carry_target is TeamVan3D
+				or carry_target is SellZoneLever3D
+				or carry_target.is_in_group("van_command_desk")
+				or carry_target.is_in_group("hideout_terminal")
+				or carry_target.is_in_group("early_retreat_button")
+			):
 				if carry_target.has_method("interact"):
-					return bool(carry_target.call("interact", self))
+					return _call_target_interact_safe(carry_target)
 		# Also check nearby hiding spots within 2.2m if carrying an NPC body
 		if carried_heavy_node != null and carried_heavy_node.is_in_group("npc") and is_inside_tree() and get_tree() != null:
 			for hs in get_tree().get_nodes_in_group("hiding_spot"):
@@ -3148,8 +3699,18 @@ func try_interact() -> bool:
 			return try_start_heavy_carry(target as Node3D)
 
 	if target.has_method("interact"):
-		return bool(target.call("interact", self))
+		return _call_target_interact_safe(target)
 	return false
+
+
+func _call_target_interact_safe(target: Node) -> bool:
+	if target == null or not is_instance_valid(target) or not target.has_method("interact"):
+		return false
+	for md: Dictionary in target.get_method_list():
+		if str(md.get("name", "")) == "interact":
+			var argc: int = (md.get("args", []) as Array).size()
+			return bool(target.call("interact", self) if argc >= 1 else target.call("interact"))
+	return bool(target.call("interact", self))
 
 
 func try_use_utility() -> bool:
@@ -3190,7 +3751,33 @@ func try_use_utility() -> bool:
 func try_reload() -> bool:
 	if not can_use_weapons() or weapon_system == null:
 		return false
-	return weapon_system.try_reload_weapon(get_equipped_item_id())
+	var eq_id: String = get_equipped_item_id()
+	if weapon_system.try_reload_weapon(eq_id):
+		return true
+	if _is_live_input_interaction and not eq_id.is_empty() and eq_id != "fists":
+		return play_viewmodel_inspect_flourish()
+	return false
+
+
+func play_viewmodel_inspect_flourish() -> bool:
+	if fp_hands_root == null or not is_inside_tree() or state != State.NORMAL or is_hidden_in_spot:
+		return false
+	var eq_id: String = get_equipped_item_id()
+	if eq_id.is_empty() or eq_id == "fists":
+		return false
+	if _vm_tween != null and _vm_tween.is_valid():
+		_vm_tween.kill()
+	_vm_animating = true
+	var base_rest: Vector3 = FP_HANDS_LIGHT_CRADLE_POS if _equipped_is_light_loot else FP_HANDS_REST_POS
+	_vm_tween = create_tween()
+	_vm_tween.tween_property(fp_hands_root, "position", base_rest + Vector3(-0.045, 0.036, -0.032), 0.19).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
+	_vm_tween.parallel().tween_property(fp_hands_root, "rotation", Vector3(deg_to_rad(10.5), deg_to_rad(21.0), deg_to_rad(15.0)), 0.19).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
+	_vm_tween.tween_property(fp_hands_root, "rotation", Vector3(deg_to_rad(6.0), deg_to_rad(-11.0), deg_to_rad(-7.5)), 0.18).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+	_vm_tween.tween_property(fp_hands_root, "position", base_rest, 0.18).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	_vm_tween.parallel().tween_property(fp_hands_root, "rotation", Vector3.ZERO, 0.18).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	_vm_tween.finished.connect(func() -> void: _vm_animating = false)
+	ModelLoaderHelper.play_sfx_ui(self, "pocket_stash", -9.5)
+	return true
 
 
 func try_ping_mark() -> Node:
@@ -3306,8 +3893,12 @@ func _refresh_equipped_viewmodel() -> void:
 		_sync_fp_left_hand_visibility()
 		return
 
+	var prev_vm_id: String = _equipped_viewmodel_id
 	_equipped_viewmodel_id = eq_id
 	_equipped_is_light_loot = is_light_loot
+	if prev_vm_id != "__none__" and prev_vm_id != eq_id and not eq_id.is_empty() and eq_id != "fists":
+		_recoil_spring_pos = Vector3(0.010, -0.052, 0.028)
+		_recoil_spring_pitch = deg_to_rad(-8.5)
 
 	for child in equipped_model_anchor.get_children():
 		child.queue_free()
@@ -3481,11 +4072,30 @@ func _get_aim_direction() -> Vector3:
 
 
 func _unwrap_forward_interact_owner(n: Node) -> Node:
+	if n != null and (n.has_method("interact") or n.has_method("get_interaction_prompt")):
+		return n
 	if n != null and n.has_meta("forward_interact_owner"):
 		var owner_ref: Variant = n.get_meta("forward_interact_owner")
 		if owner_ref is Node and is_instance_valid(owner_ref):
 			return owner_ref as Node
 	return n
+
+
+func _is_ray_transparent_non_interactable(raw_col: Object, unwrapped_node: Node) -> bool:
+	if unwrapped_node == null or not is_instance_valid(unwrapped_node):
+		return false
+	if unwrapped_node.is_in_group("physics_clutter"):
+		return true
+	if raw_col is Area3D:
+		if (
+			not unwrapped_node.is_in_group("interactable")
+			and not unwrapped_node.has_method("interact")
+			and not unwrapped_node.has_method("get_interaction_prompt")
+			and not unwrapped_node.has_method("use_utility")
+			and not unwrapped_node.has_method("get_npc_brain")
+		):
+			return true
+	return false
 
 
 func _get_raw_raycast_collider_node() -> Node:
@@ -3498,10 +4108,10 @@ func _get_raw_raycast_collider_node() -> Node:
 	if not (col is Node):
 		return null
 	var n: Node = _unwrap_forward_interact_owner(col as Node)
-	if not n.is_in_group("physics_clutter"):
+	if not _is_ray_transparent_non_interactable(col, n):
 		return n
 
-	# Wave G3 (#263 #2): Loop up to 6 passes piercing ALL non-interactable PhysicsClutterProp3Ds so mugs/boxes never block [E] loot!
+	# Wave G3 + Wave Q1: Loop up to 6 passes piercing PhysicsClutterProp3Ds AND passive non-interactable trigger Area3Ds (e.g. TeamVan3D/CargoArea)!
 	if not is_inside_tree() or get_world_3d() == null:
 		return null
 	var aim_orig: Vector3 = _get_aim_origin()
@@ -3525,12 +4135,12 @@ func _get_raw_raycast_collider_node() -> Node:
 		if not (h_col is Node):
 			return null
 		var h_node: Node = _unwrap_forward_interact_owner(h_col as Node)
-		if h_node.is_in_group("physics_clutter"):
+		if _is_ray_transparent_non_interactable(h_col as Object, h_node):
 			if h_col is CollisionObject3D:
 				excl.append((h_col as CollisionObject3D).get_rid())
 				continue
 			return null
-		# Stop if a solid non-interactable wall blocks line-of-sight behind clutter
+		# Stop if a solid non-interactable wall blocks line-of-sight behind clutter/trigger
 		if h_col is CollisionObject3D and (((h_col as CollisionObject3D).collision_layer & interaction_ray.collision_mask) == 0):
 			return null
 		return h_node
@@ -3579,7 +4189,7 @@ func _resolve_open_container_inner_item(container_node: Node) -> WorldItem3D:
 			if pass_hit.is_empty():
 				break
 			var inner_col: Variant = pass_hit.get("collider")
-			if inner_col is Node and (inner_col as Node).is_in_group("physics_clutter") and inner_col is CollisionObject3D:
+			if inner_col is Node and _is_ray_transparent_non_interactable(inner_col as Object, _unwrap_forward_interact_owner(inner_col as Node)) and inner_col is CollisionObject3D:
 				excl.append((inner_col as CollisionObject3D).get_rid())
 				continue
 			if inner_col is WorldItem3D:
@@ -3597,6 +4207,129 @@ func _resolve_open_container_inner_item(container_node: Node) -> WorldItem3D:
 	return null
 
 
+func _is_table_or_command_desk_surface(n: Node) -> bool:
+	if n == null or not is_instance_valid(n):
+		return false
+	if n is SearchableContainer3D or n is MountedSafe3D or n is TeamVan3D or n.is_in_group("team_van"):
+		return false
+	if n.is_in_group("van_command_desk") or n.is_in_group("hideout_terminal"):
+		return true
+	var nm: String = n.name.to_lower()
+	return nm.contains("commanddesk") or nm.contains("opsdesk") or nm.contains("wartable") or nm.contains("deliverytable")
+
+
+func _find_enclosing_team_van(n: Node) -> Node3D:
+	var cur: Node = n
+	while cur != null:
+		if cur is TeamVan3D or cur.is_in_group("team_van"):
+			return cur as Node3D
+		cur = cur.get_parent()
+	return null
+
+
+func _is_point_inside_open_van_bay_or_ramp(van_node: Node3D, world_pt: Vector3) -> bool:
+	if van_node == null or not is_instance_valid(van_node) or not van_node.is_inside_tree():
+		return true
+	var lp: Vector3 = van_node.to_local(world_pt)
+	# Strictly inside the 3.12m inner steel walls (|x| <= 1.56), above ground/deck, and aft of cab bulkhead (z >= -1.66..+5.45)
+	return absf(lp.x) <= 1.56 and lp.y >= -0.05 and lp.y <= 3.10 and lp.z >= -1.66 and lp.z <= 5.45
+
+
+func _has_unobstructed_tabletop_los(from_pt: Vector3, to_pt: Vector3, desk_node: Node, wi: WorldItem3D) -> bool:
+	if not is_inside_tree() or get_world_3d() == null:
+		return true
+	var excl: Array[RID] = [get_rid()]
+	if wi != null and is_instance_valid(wi):
+		excl.append(wi.get_rid())
+	if desk_node is CollisionObject3D and not (desk_node is TeamVan3D or desk_node.is_in_group("team_van")):
+		excl.append((desk_node as CollisionObject3D).get_rid())
+	# Wave Q3 (#336 #2): NEVER exclude TeamVan3D steel walls (LAYER_VEHICLE_BODY = 64) or locked doors (LAYER_DOOR_BREAKABLE = 2)!
+	var los_mask: int = LAYER_WORLD_WALL | LAYER_DOOR_BREAKABLE | LAYER_VEHICLE_BODY
+	for _pass_los: int in range(4):
+		var los_q := PhysicsRayQueryParameters3D.create(from_pt, to_pt, los_mask)
+		los_q.collide_with_bodies = true
+		los_q.collide_with_areas = false
+		los_q.exclude = excl
+		var hit: Dictionary = get_world_3d().direct_space_state.intersect_ray(los_q)
+		if hit.is_empty():
+			return true
+		var h_col: Variant = hit.get("collider")
+		if h_col is Node and (h_col as Node).is_in_group("physics_clutter") and h_col is CollisionObject3D:
+			excl.append((h_col as CollisionObject3D).get_rid())
+			continue
+		return false
+	return false
+
+
+func _resolve_desk_surface_world_item(desk_node: Node) -> WorldItem3D:
+	if desk_node == null or not is_instance_valid(desk_node) or not is_inside_tree():
+		return null
+	if desk_node is TeamVan3D or desk_node.is_in_group("team_van"):
+		return null
+	var aim_origin: Vector3 = _get_aim_origin()
+	var enclosing_van: Node3D = _find_enclosing_team_van(desk_node)
+	if enclosing_van != null and not _is_point_inside_open_van_bay_or_ramp(enclosing_van, aim_origin):
+		return null
+	var aim_dir: Vector3 = _get_aim_direction().normalized()
+	if aim_dir.length_squared() < 0.0001:
+		return null
+	var reach: float = maxf(interaction_ray.target_position.length() if interaction_ray != null else 3.45, 3.45)
+
+	# 1. Direct pass-through ray excluding ONLY the desk node (NEVER TeamVan3D steel hull!)
+	if get_world_3d() != null and interaction_ray != null:
+		var excl: Array[RID] = [get_rid()]
+		if desk_node is CollisionObject3D:
+			excl.append((desk_node as CollisionObject3D).get_rid())
+		for _pass_d: int in range(6):
+			var q := PhysicsRayQueryParameters3D.create(
+				aim_origin,
+				aim_origin + aim_dir * reach,
+				interaction_ray.collision_mask | LAYER_WORLD_WALL
+			)
+			q.collide_with_areas = true
+			q.collide_with_bodies = true
+			q.exclude = excl
+			var hit: Dictionary = get_world_3d().direct_space_state.intersect_ray(q)
+			if hit.is_empty():
+				break
+			var col_v: Variant = hit.get("collider")
+			if col_v is Node and _is_ray_transparent_non_interactable(col_v as Object, _unwrap_forward_interact_owner(col_v as Node)) and col_v is CollisionObject3D:
+				excl.append((col_v as CollisionObject3D).get_rid())
+				continue
+			if col_v is WorldItem3D:
+				var wi_hit: WorldItem3D = col_v as WorldItem3D
+				if not wi_hit.is_sold_or_consumed and not wi_hit.is_being_carried and not wi_hit._pickup_locked:
+					if _has_unobstructed_tabletop_los(aim_origin, wi_hit.global_position, desk_node, wi_hit):
+						return wi_hit
+			break
+
+	# 2. Tight crosshair ray proximity (<= 0.17m) for tabletop / SupplyTray items with strict LAYER_WORLD_WALL | LAYER_DOOR_BREAKABLE | LAYER_VEHICLE_BODY LOS!
+	if get_tree() != null:
+		var best_wi: WorldItem3D = null
+		var best_perp: float = 0.17
+		for node: Node in get_tree().get_nodes_in_group("world_item"):
+			if not (node is WorldItem3D) or not is_instance_valid(node) or not (node as Node3D).is_inside_tree():
+				continue
+			var wi: WorldItem3D = node as WorldItem3D
+			if wi.is_sold_or_consumed or wi.is_being_carried or wi._pickup_locked:
+				continue
+			if not wi.detached_from_container and wi.get_parent() != null and wi.get_parent().get_parent() is SearchableContainer3D:
+				continue
+			var wpos: Vector3 = wi.global_position
+			if enclosing_van != null and not _is_point_inside_open_van_bay_or_ramp(enclosing_van, wpos):
+				continue
+			var along: float = (wpos - aim_origin).dot(aim_dir)
+			if along < 0.15 or along > reach:
+				continue
+			var perp: float = wpos.distance_to(aim_origin + aim_dir * along)
+			if perp <= best_perp and _has_unobstructed_tabletop_los(aim_origin, wpos, desk_node, wi):
+				best_perp = perp
+				best_wi = wi
+		if best_wi != null:
+			return best_wi
+	return null
+
+
 func _get_raycast_interact_target() -> Node:
 	var n: Node = _get_raw_raycast_collider_node()
 	if n == null:
@@ -3605,6 +4338,10 @@ func _get_raycast_interact_target() -> Node:
 		var inner_item: WorldItem3D = _resolve_open_container_inner_item(n)
 		if inner_item != null:
 			return inner_item
+	elif _is_table_or_command_desk_surface(n):
+		var surface_item: WorldItem3D = _resolve_desk_surface_world_item(n)
+		if surface_item != null:
+			return surface_item
 	if n.has_method("get_npc_brain"):
 		var brain: Variant = n.call("get_npc_brain")
 		if brain is Node and is_instance_valid(brain):
@@ -3649,10 +4386,21 @@ func _update_interaction_prompt_scan() -> void:
 		return
 	if state == State.CARRYING_HEAVY:
 		var carry_tgt: Node = _get_raycast_interact_target()
-		if carry_tgt != null and (_is_hiding_cover_target(carry_tgt) or carry_tgt is TeamVan3D or carry_tgt is SellZoneLever3D):
+		if carry_tgt != null and (
+			_is_hiding_cover_target(carry_tgt)
+			or carry_tgt is TeamVan3D
+			or carry_tgt is SellZoneLever3D
+			or carry_tgt.is_in_group("van_command_desk")
+			or carry_tgt.is_in_group("hideout_terminal")
+			or carry_tgt.is_in_group("early_retreat_button")
+		):
 			if carry_tgt.has_method("get_interaction_prompt"):
-				current_prompt_text = str(carry_tgt.call("get_interaction_prompt"))
-				return
+				var c_mlist: Array[Dictionary] = carry_tgt.get_method_list()
+				for c_md: Dictionary in c_mlist:
+					if str(c_md.get("name", "")) == "get_interaction_prompt":
+						var c_argc: int = (c_md.get("args", []) as Array).size()
+						current_prompt_text = str(carry_tgt.call("get_interaction_prompt", self) if c_argc >= 1 else carry_tgt.call("get_interaction_prompt"))
+						return
 		current_prompt_text = "[G] Thả / Ném vật nặng đang bê"
 		return
 	if state == State.CARRYING_LIGHT:
@@ -3813,6 +4561,11 @@ func _on_profile_updated(updated_peer_id: int) -> void:
 func _ensure_hierarchy() -> void:
 	collision_layer = LAYER_PLAYER_BODY
 	collision_mask = LAYER_WORLD_WALL | LAYER_DOOR_BREAKABLE | LAYER_VEHICLE_BODY
+	floor_max_angle = deg_to_rad(48.0)
+	floor_snap_length = 0.30
+	floor_stop_on_slope = true
+	floor_constant_speed = true
+	safe_margin = 0.002
 
 	if body_collision == null:
 		body_collision = CollisionShape3D.new()
@@ -3841,8 +4594,9 @@ func _ensure_hierarchy() -> void:
 	if fp_camera == null:
 		fp_camera = Camera3D.new()
 		fp_camera.name = "FPCamera"
-		fp_camera.fov = 78.0
+		fp_camera.fov = BASE_FP_FOV
 		head_pivot.add_child(fp_camera)
+	fp_camera.near = 0.035
 
 	if fp_hands_root == null:
 		fp_hands_root = Node3D.new()
@@ -3897,8 +4651,21 @@ func _ensure_hierarchy() -> void:
 		spring_arm_3p.name = "SpringArm3P"
 		spring_arm_3p.position = Vector3(0.0, 1.55, 0.0)
 		spring_arm_3p.spring_length = 3.8
-		spring_arm_3p.collision_mask = LAYER_WORLD_WALL
+		spring_arm_3p.collision_mask = LAYER_WORLD_WALL | LAYER_DOOR_BREAKABLE | LAYER_VEHICLE_BODY
 		add_child(spring_arm_3p)
+	else:
+		spring_arm_3p.collision_mask = LAYER_WORLD_WALL | LAYER_DOOR_BREAKABLE | LAYER_VEHICLE_BODY
+
+	if _surface_footstep_player == null:
+		_surface_footstep_player = get_node_or_null("FootstepSurfacePlayer3D") as AudioStreamPlayer3D
+		if _surface_footstep_player == null:
+			_surface_footstep_player = AudioStreamPlayer3D.new()
+			_surface_footstep_player.name = "FootstepSurfacePlayer3D"
+			_surface_footstep_player.bus = "SFX" if AudioServer.get_bus_index("SFX") >= 0 else "Master"
+			_surface_footstep_player.max_distance = 18.0
+			_surface_footstep_player.unit_size = 4.0
+			_surface_footstep_player.attenuation_model = AudioStreamPlayer3D.ATTENUATION_INVERSE_DISTANCE
+			add_child(_surface_footstep_player)
 
 	if tp_camera == null:
 		tp_camera = Camera3D.new()

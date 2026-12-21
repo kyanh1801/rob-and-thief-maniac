@@ -11,14 +11,18 @@ signal driver_exited(peer_id: int)
 signal trunk_toggled(is_open_now: bool, peer_id: int)
 signal trunk_loot_latched(item_id: String, effective_value: int, stored_count: int)
 signal trunk_item_unloaded(item_node: Node3D, remaining_count: int)
+signal npc_bumper_impacted(npc: Node3D, impact_speed: float, damage: float, driver_peer_id: int)
 
 const LAYER_WORLD_WALL: int = 1 << 0
 const LAYER_DOOR_BREAKABLE: int = 1 << 1
+const LAYER_PLAYER_BODY: int = 1 << 2
+const LAYER_NPC_HITBOX: int = 1 << 3
 const LAYER_CARRYABLE_HEAVY: int = 1 << 4
 const LAYER_LOOT_LIGHT: int = 1 << 5
 const LAYER_VEHICLE_BODY: int = 1 << 6
 const MAX_TRUNK_LOOT_ITEMS: int = 3
 const MAX_TRUNK_ITEMS: int = 3
+const BUMPER_MIN_IMPACT_SPEED: float = 2.5
 
 @export var car_id: String = "stealable_sedan"
 @export var display_name_vi: String = "Xe hơi sang trọng"
@@ -39,10 +43,14 @@ var trunk_stored_items: Array[Dictionary]:
 var driver: Node3D = null
 var driver_peer_id: int = 0
 var current_speed: float = 0.0
+var bumper_impact_count: int = 0
+var last_bumper_impact_npc: Node3D = null
 
 var _engine_noise_timer: float = 0.0
 var _pose_sync_timer: float = 0.0
 var _gravity: float = 20.0
+var _npc_hit_cooldowns: Dictionary = {}
+var _bumper_sweep_box: BoxShape3D = null
 var _trunk_lid_pivot: Node3D = null
 var _trunk_well_mesh: MeshInstance3D = null
 var _trunk_cargo_visuals: Node3D = null
@@ -59,7 +67,10 @@ var _prev_speed_for_susp: float = 0.0
 var _engine_vib_phase: float = 0.0
 var _wheel_spin_angle: float = 0.0
 var _wheel_steer_yaw: float = 0.0
+var _smoothed_steer_input: float = 0.0
 var _is_braking_visual: bool = false
+var _is_reversing_visual: bool = false
+var _headlights_active_visual: bool = false
 var _wheel_fl: Node3D = null
 var _wheel_fr: Node3D = null
 var _wheel_rl: Node3D = null
@@ -67,7 +78,17 @@ var _wheel_rr: Node3D = null
 var _wheel_rest_basis: Dictionary = {}
 var _brake_glow_l: MeshInstance3D = null
 var _brake_glow_r: MeshInstance3D = null
+var _brake_bar_glow: MeshInstance3D = null
+var _brake_tail_omni: OmniLight3D = null
 var _brake_mat: StandardMaterial3D = null
+var _reverse_glow_l: MeshInstance3D = null
+var _reverse_glow_r: MeshInstance3D = null
+var _reverse_mat: StandardMaterial3D = null
+var _headlight_spot_l: SpotLight3D = null
+var _headlight_spot_r: SpotLight3D = null
+var _headlight_halo_l: MeshInstance3D = null
+var _headlight_halo_r: MeshInstance3D = null
+var _headlight_halo_mat: StandardMaterial3D = null
 
 @onready var driver_seat_marker: Marker3D = get_node_or_null("DriverSeatMarker") as Marker3D
 @onready var exit_marker: Marker3D = get_node_or_null("ExitMarker") as Marker3D
@@ -130,7 +151,7 @@ func get_interaction_prompt(player: Node = null) -> String:
 		else "[F] Mở cốp sau hứng đồ (%d/%d)" % [trunk_loot_manifest.size(), MAX_TRUNK_LOOT_ITEMS]
 	)
 	if is_aiming_at_open_trunk(player):
-		var near_van: Node3D = find_nearby_team_van(6.5)
+		var near_van: Node3D = find_nearby_team_van(9.5)
 		if near_van != null:
 			return "[E] Lấy đồ cốp sau / Chuyển sang Xe Tải (%d/%d món)  |  %s" % [
 				trunk_loot_manifest.size(), MAX_TRUNK_LOOT_ITEMS, trunk_hint
@@ -266,7 +287,7 @@ func is_aiming_at_open_trunk(player: Node) -> bool:
 	return false
 
 
-func find_nearby_team_van(max_dist: float = 6.5) -> Node3D:
+func find_nearby_team_van(max_dist: float = 9.5) -> Node3D:
 	if not is_inside_tree() or get_tree() == null:
 		return null
 	var my_pos: Vector3 = global_position
@@ -284,7 +305,7 @@ func find_nearby_team_van(max_dist: float = 6.5) -> Node3D:
 func unload_trunk_to_van(van_node: Node = null, peer_id: int = 1) -> int:
 	if is_sold or trunk_loot_manifest.is_empty():
 		return 0
-	var target_van: Node = van_node if (van_node != null and is_instance_valid(van_node)) else find_nearby_team_van(6.5)
+	var target_van: Node = van_node if (van_node != null and is_instance_valid(van_node)) else find_nearby_team_van(9.5)
 	if target_van == null or not target_van.has_method("unload_car_trunk"):
 		return 0
 	var res: Variant = target_van.call("unload_car_trunk", self, peer_id)
@@ -293,7 +314,7 @@ func unload_trunk_to_van(van_node: Node = null, peer_id: int = 1) -> int:
 	return int(res)
 
 
-func unload_trunk_to_nearby_van(max_dist: float = 6.5, peer_id: int = 1) -> int:
+func unload_trunk_to_nearby_van(max_dist: float = 9.5, peer_id: int = 1) -> int:
 	var target_van: Node3D = find_nearby_team_van(max_dist)
 	if target_van == null:
 		return 0
@@ -508,9 +529,9 @@ func _rebuild_trunk_cargo_visuals() -> void:
 	for ch in _trunk_cargo_visuals.get_children():
 		ch.queue_free()
 	var offsets: Array[Vector3] = [
-		Vector3(-0.36, 1.03, 1.58),
-		Vector3(0.36, 1.03, 1.58),
-		Vector3(0.0, 1.12, 1.48),
+		Vector3(-0.36, 0.90, 1.56),
+		Vector3(0.36, 0.90, 1.56),
+		Vector3(0.0, 0.98, 1.46),
 	]
 	for i: int in range(mini(trunk_loot_manifest.size(), offsets.size())):
 		var entry: Dictionary = trunk_loot_manifest[i]
@@ -688,6 +709,65 @@ func _authoritative_enter_car(peer_id: int, player_node: Node3D) -> bool:
 	return true
 
 
+func resolve_safe_exit_world_position() -> Vector3:
+	var default_left: Vector3 = (
+		exit_marker.global_position
+		if (exit_marker != null and exit_marker.is_inside_tree())
+		else (to_global(Vector3(-1.65, 0.35, 0.0)) if is_inside_tree() else (position + Vector3(-1.65, 0.35, 0.0)))
+	)
+	if not is_inside_tree() or get_world_3d() == null:
+		return default_left
+
+	var space: PhysicsDirectSpaceState3D = get_world_3d().direct_space_state
+	var mask: int = LAYER_WORLD_WALL | LAYER_DOOR_BREAKABLE | LAYER_VEHICLE_BODY
+	var excl: Array[RID] = [get_rid()]
+	if driver is CollisionObject3D and is_instance_valid(driver):
+		excl.append((driver as CollisionObject3D).get_rid())
+
+	var cabin_low: Vector3 = to_global(Vector3(0.0, 0.58, 0.0))
+	var cabin_high: Vector3 = to_global(Vector3(0.0, 1.24, 0.0))
+	var candidates: Array[Vector3] = [
+		default_left,
+		to_global(Vector3(1.65, 0.35, 0.0)),
+		to_global(Vector3(0.0, 0.35, 2.86)),
+		to_global(Vector3(0.0, 0.35, -2.86)),
+		to_global(Vector3(0.0, 1.50, 0.0)),
+	]
+	var probe_cap := CapsuleShape3D.new()
+	probe_cap.radius = 0.31
+	probe_cap.height = 1.44
+
+	for cand: Vector3 in candidates:
+		var q_low := PhysicsRayQueryParameters3D.create(cabin_low, cand + Vector3(0.0, 0.30, 0.0), mask)
+		q_low.exclude = excl
+		if not space.intersect_ray(q_low).is_empty():
+			continue
+		var q_high := PhysicsRayQueryParameters3D.create(cabin_high, cand + Vector3(0.0, 1.02, 0.0), mask)
+		q_high.exclude = excl
+		if not space.intersect_ray(q_high).is_empty():
+			continue
+
+		var sq := PhysicsShapeQueryParameters3D.new()
+		sq.shape = probe_cap
+		sq.transform = Transform3D(Basis.IDENTITY, cand + Vector3(0.0, 0.94, 0.0))
+		sq.collision_mask = mask
+		sq.collide_with_bodies = true
+		sq.collide_with_areas = false
+		sq.exclude = excl
+		if space.intersect_shape(sq, 4).is_empty():
+			return cand
+
+	# Boxed-in fallback: exit onto car roof clamped below any low garage ceiling
+	var roof_cand: Vector3 = to_global(Vector3(0.0, 1.50, 0.0))
+	var q_roof := PhysicsRayQueryParameters3D.create(cabin_high, roof_cand + Vector3(0.0, 0.90, 0.0), LAYER_WORLD_WALL | LAYER_DOOR_BREAKABLE)
+	q_roof.exclude = excl
+	var roof_hit: Dictionary = space.intersect_ray(q_roof)
+	if not roof_hit.is_empty():
+		var hp: Vector3 = roof_hit["position"] as Vector3
+		roof_cand.y = maxf(0.45, hp.y - 1.76)
+	return roof_cand
+
+
 func exit_car() -> Node3D:
 	if driver == null or not is_instance_valid(driver):
 		driver = null
@@ -699,7 +779,7 @@ func exit_car() -> Node3D:
 		return driver
 
 	var prev_driver: Node3D = driver
-	var exit_pos: Vector3 = exit_marker.global_position if exit_marker != null else (global_position + global_transform.basis.x * -1.8 + Vector3(0.0, 0.35, 0.0))
+	var exit_pos: Vector3 = resolve_safe_exit_world_position()
 	var prev_pid: int = driver_peer_id
 	_clear_driver_state(exit_pos)
 	if ModelLoaderHelper.is_online_multiplayer(self) and ModelLoaderHelper.is_host_authority(self):
@@ -763,13 +843,14 @@ func despawn_sold_everywhere() -> void:
 func _rpc_despawn_sold() -> void:
 	is_sold = true
 	if driver != null:
-		var exit_pos: Vector3 = exit_marker.global_position if exit_marker != null else (global_position + Vector3(-1.8, 0.35, 0.0))
+		var exit_pos: Vector3 = resolve_safe_exit_world_position()
 		_clear_driver_state(exit_pos)
 	queue_free()
 
 
 func drive_step(throttle: float, steer: float, delta: float) -> void:
 	var dt: float = clampf(delta, 0.0, 0.1)
+	_tick_npc_bumper_cooldowns(dt)
 	var prev_spd: float = current_speed
 	if absf(throttle) > 0.01:
 		var target_spd: float = max_forward_speed * throttle if throttle > 0.0 else max_reverse_speed * throttle
@@ -777,10 +858,15 @@ func drive_step(throttle: float, steer: float, delta: float) -> void:
 	else:
 		current_speed = move_toward(current_speed, 0.0, brake_deceleration * delta)
 
+	var steer_Target: float = clampf(steer, -1.0, 1.0)
+	var steer_rate_in: float = 10.5 if absf(steer_Target) > absf(_smoothed_steer_input) else 13.5
+	_smoothed_steer_input = move_toward(_smoothed_steer_input, steer_Target, steer_rate_in * dt)
+
 	# Parked Zero-Drift Invariant: unoccupied stopped cars hold exact 0.00 m/s
 	var is_parked_idle: bool = (driver == null and absf(throttle) <= 0.01 and absf(current_speed) < 0.05)
 	if is_parked_idle:
 		current_speed = 0.0
+		_smoothed_steer_input = 0.0
 		velocity.x = 0.0
 		velocity.z = 0.0
 		if not is_on_floor():
@@ -791,10 +877,11 @@ func drive_step(throttle: float, steer: float, delta: float) -> void:
 		_update_chassis_suspension_visuals(0.0, 0.0, dt, prev_spd)
 		return
 
-	if absf(current_speed) > 0.35 and absf(steer) > 0.01:
+	if absf(current_speed) > 0.35 and absf(_smoothed_steer_input) > 0.005:
 		var dir_sign: float = 1.0 if current_speed >= 0.0 else -1.0
-		var speed_factor: float = clampf(absf(current_speed) / 6.0, 0.35, 1.0)
-		rotate_y(steer * steer_rate_rad * speed_factor * dir_sign * delta)
+		var speed_norm: float = absf(current_speed)
+		var speed_factor: float = clampf(speed_norm / 5.6, 0.38, 1.0) * lerpf(1.0, 0.84, clampf((speed_norm - 9.0) / 7.0, 0.0, 1.0))
+		rotate_y(_smoothed_steer_input * steer_rate_rad * speed_factor * dir_sign * delta)
 
 	var forward_dir: Vector3 = -global_transform.basis.z
 	velocity.x = forward_dir.x * current_speed
@@ -804,8 +891,13 @@ func drive_step(throttle: float, steer: float, delta: float) -> void:
 	else:
 		velocity.y = -0.1
 
+	var pre_move_pos: Vector3 = global_position if is_inside_tree() else position
+	var pre_impact_speed: float = current_speed
 	move_and_slide()
-	_update_chassis_suspension_visuals(throttle, steer, dt, prev_spd)
+	var post_move_pos: Vector3 = global_position if is_inside_tree() else position
+	if absf(pre_impact_speed) >= BUMPER_MIN_IMPACT_SPEED:
+		_sweep_and_resolve_npc_bumper_impacts(pre_move_pos, post_move_pos, pre_impact_speed)
+	_update_chassis_suspension_visuals(throttle, _smoothed_steer_input, dt, prev_spd)
 
 	if driver != null and is_instance_valid(driver):
 		_sync_driver_transform()
@@ -815,6 +907,286 @@ func drive_step(throttle: float, steer: float, delta: float) -> void:
 				_engine_noise_timer = 0.70
 				ModelLoaderHelper.emit_world_noise(self, global_position, 18.0, "car_engine", driver_peer_id)
 				ModelLoaderHelper.play_sfx_3d(self, "car_engine", global_position, -4.0, 0.08, false)
+
+
+func _tick_npc_bumper_cooldowns(dt: float) -> void:
+	if _npc_hit_cooldowns.is_empty() or dt <= 0.0:
+		return
+	var expired: Array = []
+	for k: Variant in _npc_hit_cooldowns.keys():
+		var rem: float = float(_npc_hit_cooldowns[k]) - dt
+		if rem <= 0.0:
+			expired.append(k)
+		else:
+			_npc_hit_cooldowns[k] = rem
+	for ek: Variant in expired:
+		_npc_hit_cooldowns.erase(ek)
+
+
+func _resolve_hit_npc_actor(candidate: Object) -> Node3D:
+	if candidate == null or not (candidate is Node) or not is_instance_valid(candidate):
+		return null
+	var n: Node = candidate as Node
+	if n == self or n == driver:
+		return null
+	if n.has_method("get_npc_brain"):
+		var b: Variant = n.call("get_npc_brain")
+		if b is Node3D and is_instance_valid(b):
+			return b as Node3D
+	if n.has_method("_resolve_brain"):
+		var b2: Variant = n.call("_resolve_brain")
+		if b2 is Node3D and is_instance_valid(b2):
+			return b2 as Node3D
+	if (n.is_in_group("npc") or n.is_in_group("guard_dog")) and n is Node3D:
+		return n as Node3D
+	if n.get_parent() != null and (n.get_parent().is_in_group("npc") or n.get_parent().is_in_group("guard_dog")) and n.get_parent() is Node3D:
+		return n.get_parent() as Node3D
+	return null
+
+
+func _sweep_and_resolve_npc_bumper_impacts(
+	pre_move_pos: Vector3,
+	post_move_pos: Vector3,
+	signed_speed: float
+) -> int:
+	if not is_inside_tree() or get_tree() == null:
+		return 0
+	var candidates: Array[Node3D] = []
+	var car_basis: Basis = global_transform.basis
+	var inv_basis: Basis = car_basis.inverse()
+	var lead_z_offset: float = -1.25 if signed_speed >= 0.0 else 1.25
+
+	# 1. Jolt PhysicsShapeQueryParameters3D swept bumper box against LAYER_NPC_HITBOX + body layers
+	if get_world_3d() != null:
+		if _bumper_sweep_box == null:
+			_bumper_sweep_box = BoxShape3D.new()
+			_bumper_sweep_box.size = Vector3(2.14, 1.38, 2.55)
+		var sq := PhysicsShapeQueryParameters3D.new()
+		sq.shape = _bumper_sweep_box
+		sq.transform = Transform3D(car_basis, post_move_pos + car_basis * Vector3(0.0, 0.78, lead_z_offset))
+		sq.collision_mask = LAYER_NPC_HITBOX | LAYER_PLAYER_BODY | LAYER_CARRYABLE_HEAVY
+		sq.collide_with_areas = true
+		sq.collide_with_bodies = true
+		var excl: Array[RID] = [get_rid()]
+		if driver is CollisionObject3D and is_instance_valid(driver):
+			excl.append((driver as CollisionObject3D).get_rid())
+		sq.exclude = excl
+		var hits: Array[Dictionary] = get_world_3d().direct_space_state.intersect_shape(sq, 16)
+		for h: Dictionary in hits:
+			var actor: Node3D = _resolve_hit_npc_actor(h.get("collider") as Object)
+			if actor != null and not candidates.has(actor):
+				candidates.append(actor)
+
+	# 2. Deterministic swept local-OBB check across all live "npc" & "guard_dog" group nodes (zero high-speed tunneling!)
+	for grp_name: String in ["npc", "guard_dog"]:
+		for g_node: Node in get_tree().get_nodes_in_group(grp_name):
+			if not (g_node is Node3D) or not is_instance_valid(g_node) or not (g_node as Node3D).is_inside_tree():
+				continue
+			var npc_node: Node3D = g_node as Node3D
+			if candidates.has(npc_node):
+				continue
+			var npc_pos: Vector3 = npc_node.global_position
+			for seg_t: float in [0.0, 0.5, 1.0]:
+				var sample_car_pos: Vector3 = pre_move_pos.lerp(post_move_pos, seg_t)
+				var rel_local: Vector3 = inv_basis * (npc_pos - sample_car_pos)
+				if absf(rel_local.x) <= 1.18 and rel_local.y >= -0.45 and rel_local.y <= 1.68:
+					var z_hit: bool = (
+						(signed_speed >= 0.0 and rel_local.z >= -2.56 and rel_local.z <= 0.45)
+						or (signed_speed < 0.0 and rel_local.z >= -0.45 and rel_local.z <= 2.56)
+					)
+					if z_hit:
+						candidates.append(npc_node)
+						break
+
+	var hit_cnt: int = 0
+	for npc: Node3D in candidates:
+		if try_apply_bumper_impact_to_npc(npc, signed_speed):
+			hit_cnt += 1
+	return hit_cnt
+
+
+func try_apply_bumper_impact_to_npc(npc: Node3D, override_signed_speed: float = INF) -> bool:
+	if npc == null or not is_instance_valid(npc) or npc == driver:
+		return false
+	if "is_being_carried" in npc and bool(npc.get("is_being_carried")):
+		return false
+	var signed_speed: float = current_speed if is_inf(override_signed_speed) else override_signed_speed
+	var spd_mag: float = absf(signed_speed)
+	if spd_mag < BUMPER_MIN_IMPACT_SPEED:
+		return false
+
+	var npc_id: int = npc.get_instance_id()
+	if _npc_hit_cooldowns.has(npc_id):
+		return false
+	_npc_hit_cooldowns[npc_id] = 0.85
+
+	var was_already_down: bool = npc.has_method("is_incapacitated") and bool(npc.call("is_incapacitated"))
+	var car_pos: Vector3 = global_position if is_inside_tree() else position
+	var car_basis: Basis = global_transform.basis if is_inside_tree() else transform.basis
+	var travel_dir: Vector3 = (-car_basis.z if signed_speed >= 0.0 else car_basis.z).normalized()
+	var right_dir: Vector3 = car_basis.x.normalized()
+	var npc_pos: Vector3 = npc.global_position if npc.is_inside_tree() else npc.position
+	var rel_local: Vector3 = car_basis.inverse() * (npc_pos - car_pos)
+	var side_sign: float = 1.0 if rel_local.x >= -0.02 else -1.0
+	var knock_dir: Vector3 = (travel_dir * 0.76 + right_dir * (side_sign * 0.65)).normalized()
+
+	var impulse: Vector3 = knock_dir * clampf(spd_mag * 1.48, 6.0, 18.5) + Vector3(0.0, clampf(spd_mag * 0.30, 1.15, 3.4), 0.0)
+	var damage: float = clampf(28.0 + (spd_mag - BUMPER_MIN_IMPACT_SPEED) * 9.2, 28.0, 125.0)
+	var by_pid: int = driver_peer_id if driver_peer_id > 0 else 1
+
+	# Physically deflect NPC clear of bumper OBB (wall-clamped against LAYER_WORLD_WALL | LAYER_DOOR_BREAKABLE so 0 wall-clip!)
+	_displace_hit_npc_clear_of_bumper(npc, car_pos, travel_dir, right_dir, side_sign)
+
+	# Visceral vehicle momentum transfer & hood suspension jolt (car NEVER ghost-glides untouched!)
+	current_speed *= (0.80 if was_already_down else 0.58)
+	var fwd_now: Vector3 = -car_basis.z
+	velocity.x = fwd_now.x * current_speed
+	velocity.z = fwd_now.z * current_speed
+	var pitch_sign: float = -1.0 if signed_speed >= 0.0 else 1.0
+	trigger_suspension_jolt(-0.34 * clampf(spd_mag / 9.0, 0.45, 1.25), 0.28 * pitch_sign)
+
+	if was_already_down:
+		if npc.has_method("apply_ragdoll_impulse"):
+			npc.call("apply_ragdoll_impulse", impulse * 0.60)
+		ModelLoaderHelper.play_sfx_3d(self, "ragdoll_body_thud", npc_pos, -2.0, 0.08, false)
+		return true
+
+	if ModelLoaderHelper.is_online_multiplayer(self) and not ModelLoaderHelper.is_host_authority(self) and is_inside_tree():
+		ModelLoaderHelper.play_sfx_3d(self, "ragdoll_body_thud", npc_pos, 1.0, 0.06, false)
+		ModelLoaderHelper.play_sfx_3d(self, "metallic_safe_thud", npc_pos, -3.2, 0.08, false)
+		_rpc_notify_host_bumper_impact.rpc_id(1, npc.get_path(), impulse, damage, spd_mag, by_pid)
+		bumper_impact_count += 1
+		last_bumper_impact_npc = npc
+		npc_bumper_impacted.emit(npc, spd_mag, damage, by_pid)
+		return true
+
+	_apply_authoritative_bumper_impact_on_npc(npc, impulse, damage, spd_mag, by_pid)
+	return true
+
+
+func _displace_hit_npc_clear_of_bumper(
+	npc: Node3D,
+	car_pos: Vector3,
+	travel_dir: Vector3,
+	right_dir: Vector3,
+	side_sign: float
+) -> void:
+	if npc == null or not is_instance_valid(npc):
+		return
+	var start_pt: Vector3 = npc.global_position if npc.is_inside_tree() else npc.position
+	var desired_pt := Vector3(
+		car_pos.x + travel_dir.x * 2.48 + right_dir.x * (side_sign * 1.28),
+		start_pt.y,
+		car_pos.z + travel_dir.z * 2.48 + right_dir.z * (side_sign * 1.28)
+	)
+	var safe_pt: Vector3 = desired_pt
+	if is_inside_tree() and get_world_3d() != null:
+		var ray_from: Vector3 = start_pt + Vector3(0.0, 0.55, 0.0)
+		var ray_to: Vector3 = desired_pt + Vector3(0.0, 0.55, 0.0)
+		var q := PhysicsRayQueryParameters3D.create(ray_from, ray_to, LAYER_WORLD_WALL | LAYER_DOOR_BREAKABLE)
+		var excl: Array[RID] = [get_rid()]
+		if npc is CollisionObject3D:
+			excl.append((npc as CollisionObject3D).get_rid())
+		q.exclude = excl
+		var hit: Dictionary = get_world_3d().direct_space_state.intersect_ray(q)
+		if not hit.is_empty():
+			var h_pos: Vector3 = hit["position"] as Vector3
+			var h_nrm: Vector3 = (hit.get("normal", Vector3.ZERO) as Vector3)
+			if h_nrm.length_squared() > 0.001:
+				h_nrm = Vector3(h_nrm.x, 0.0, h_nrm.z).normalized()
+			var pulled: Vector3 = h_pos + h_nrm * 0.52
+			safe_pt = Vector3(pulled.x, start_pt.y, pulled.z)
+	if npc.is_inside_tree():
+		npc.global_position = safe_pt
+	else:
+		npc.position = safe_pt
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _rpc_notify_host_bumper_impact(
+	npc_path: NodePath,
+	impulse: Vector3,
+	damage: float,
+	spd_mag: float,
+	by_peer_id: int
+) -> void:
+	if not ModelLoaderHelper.is_host_authority(self):
+		return
+	var target_npc: Node3D = get_node_or_null(npc_path) as Node3D
+	if target_npc == null or not is_instance_valid(target_npc):
+		return
+	var npc_id: int = target_npc.get_instance_id()
+	if _npc_hit_cooldowns.has(npc_id):
+		return
+	_npc_hit_cooldowns[npc_id] = 0.85
+	var car_pos: Vector3 = global_position if is_inside_tree() else position
+	var car_basis: Basis = global_transform.basis if is_inside_tree() else transform.basis
+	var flat_imp := Vector3(impulse.x, 0.0, impulse.z)
+	var travel_dir: Vector3 = flat_imp.normalized() if flat_imp.length_squared() > 0.001 else (-car_basis.z).normalized()
+	var right_dir: Vector3 = car_basis.x.normalized()
+	var side_sign: float = 1.0 if right_dir.dot(travel_dir) >= 0.0 else -1.0
+	_displace_hit_npc_clear_of_bumper(target_npc, car_pos, (-car_basis.z).normalized(), right_dir, side_sign)
+	_apply_authoritative_bumper_impact_on_npc(target_npc, impulse, damage, spd_mag, by_peer_id)
+
+
+func _apply_authoritative_bumper_impact_on_npc(
+	npc: Node3D,
+	impulse: Vector3,
+	damage: float,
+	spd_mag: float,
+	by_pid: int
+) -> void:
+	var gs: Node = ModelLoaderHelper.get_autoload(self, "GameSession")
+	var stars_before: int = (
+		int(gs.call("get_wanted_stars"))
+		if (gs != null and gs.has_method("get_wanted_stars"))
+		else 0
+	)
+
+	if npc.has_method("apply_vehicle_impact"):
+		var called_vi: bool = false
+		for md: Dictionary in npc.get_method_list():
+			if str(md.get("name", "")) == "apply_vehicle_impact":
+				var argc: int = (md.get("args", []) as Array).size()
+				if argc >= 4:
+					npc.call("apply_vehicle_impact", impulse, damage, by_pid, self)
+				elif argc == 3:
+					npc.call("apply_vehicle_impact", impulse, damage, by_pid)
+				elif argc == 2:
+					npc.call("apply_vehicle_impact", impulse, damage)
+				elif argc == 1:
+					npc.call("apply_vehicle_impact", impulse)
+				else:
+					npc.call("apply_vehicle_impact")
+				called_vi = true
+				break
+		if not called_vi:
+			npc.call("apply_vehicle_impact", impulse, damage, by_pid)
+	else:
+		if spd_mag >= 10.5 and npc.has_method("apply_lethal_damage"):
+			npc.call("apply_lethal_damage", maxf(damage, 115.0), impulse, by_pid)
+		elif npc.has_method("apply_non_lethal_stun_damage"):
+			npc.call("apply_non_lethal_stun_damage", maxf(damage * 2.2, 125.0), impulse, by_pid)
+		elif npc.has_method("take_damage"):
+			npc.call("take_damage", damage, spd_mag >= 10.5, by_pid)
+		if npc.has_method("apply_ragdoll_impulse"):
+			npc.call("apply_ragdoll_impulse", impulse)
+		if "velocity" in npc:
+			npc.set("velocity", impulse * 0.65)
+
+	var hit_pt: Vector3 = npc.global_position if npc.is_inside_tree() else global_position
+	ModelLoaderHelper.play_sfx_3d(self, "ragdoll_body_thud", hit_pt, 1.2, 0.06, true)
+	ModelLoaderHelper.play_sfx_3d(self, "metallic_safe_thud", hit_pt, -3.2, 0.08, false)
+	ModelLoaderHelper.emit_world_noise(self, hit_pt, 22.0, "vehicle_npc_impact", by_pid)
+
+	# Guarantee +1★ Wanted escalation on vehicle hit-and-run without double-incrementing if apply_vehicle_impact already added +1★
+	if gs != null and gs.has_method("add_wanted_stars") and gs.has_method("get_wanted_stars"):
+		if int(gs.call("get_wanted_stars")) <= stars_before:
+			gs.call("add_wanted_stars", 1, 1)
+
+	bumper_impact_count += 1
+	last_bumper_impact_npc = npc
+	npc_bumper_impacted.emit(npc, spd_mag, damage, by_pid)
 
 
 func trigger_suspension_jolt(heave_impulse: float = -0.32, pitch_impulse: float = 0.25) -> void:
@@ -830,6 +1202,8 @@ func get_suspension_state() -> Dictionary:
 		"steer_yaw_rad": _wheel_steer_yaw,
 		"wheel_spin_rad": _wheel_spin_angle,
 		"braking": _is_braking_visual,
+		"reversing": _is_reversing_visual,
+		"headlights_on": _headlights_active_visual,
 	}
 
 
@@ -887,19 +1261,51 @@ func _update_chassis_suspension_visuals(
 			var rest_r: Basis = _wheel_rest_basis.get(rw.get_instance_id(), Basis.IDENTITY) as Basis
 			rw.transform.basis = (spin_rot * rest_r).orthonormalized()
 
-	# Live brake-light emissive surge
+	# Live brake-light, reverse-light & twin projector headlight response
 	var actively_braking: bool = (
-		(current_speed > 0.4 and (throttle < -0.05 or long_accel < -3.5))
-		or (current_speed < -0.4 and throttle > 0.05)
-		or (driver != null and absf(current_speed) <= 0.4 and absf(throttle) <= 0.05)
+		(current_speed > 0.35 and (throttle < -0.05 or long_accel < -3.2))
+		or (current_speed < -0.35 and throttle > 0.05)
+		or (driver != null and absf(current_speed) <= 0.35 and absf(throttle) <= 0.05)
 	)
 	if actively_braking != _is_braking_visual and _brake_mat != null:
 		_is_braking_visual = actively_braking
 		_brake_mat.albedo_color = (
-			Color(1.0, 0.16, 0.14, 0.96)
+			Color(1.0, 0.14, 0.12, 0.96)
 			if actively_braking
-			else Color(0.45, 0.05, 0.06, 0.55)
+			else Color(0.46, 0.05, 0.06, 0.54)
 		)
+	if _brake_tail_omni != null:
+		var show_brake_bounce: bool = actively_braking and (driver != null or is_hotwired or absf(current_speed) > 0.35)
+		_brake_tail_omni.visible = show_brake_bounce
+		if show_brake_bounce:
+			_brake_tail_omni.light_energy = 0.85 if driver != null else 0.45
+
+	var actively_reversing: bool = (
+		current_speed < -0.22
+		or (driver != null and throttle < -0.15 and current_speed <= 0.12)
+	)
+	if actively_reversing != _is_reversing_visual and _reverse_mat != null:
+		_is_reversing_visual = actively_reversing
+		_reverse_mat.albedo_color = (
+			Color(1.0, 0.97, 0.90, 0.94)
+			if actively_reversing
+			else Color(0.26, 0.27, 0.30, 0.18)
+		)
+
+	var wants_headlights: bool = (driver != null or is_hotwired or absf(current_speed) > 0.25)
+	if wants_headlights != _headlights_active_visual or (wants_headlights and _headlight_spot_l != null):
+		_headlights_active_visual = wants_headlights
+		var beam_energy: float = 1.68 if driver != null else (0.72 if is_hotwired else 0.0)
+		for hs: SpotLight3D in [_headlight_spot_l, _headlight_spot_r]:
+			if hs != null:
+				hs.visible = wants_headlights
+				hs.light_energy = beam_energy
+		if _headlight_halo_mat != null:
+			_headlight_halo_mat.albedo_color = (
+				Color(1.0, 0.96, 0.88, 0.92)
+				if wants_headlights
+				else Color(0.75, 0.78, 0.84, 0.22)
+			)
 
 
 func _sync_driver_transform() -> void:
@@ -919,14 +1325,18 @@ func _is_driver_local_authority() -> bool:
 
 
 func _ensure_nodes() -> void:
-	if get_node_or_null("CollisionShape3D") == null:
-		var cs := CollisionShape3D.new()
-		cs.name = "CollisionShape3D"
+	var body_cs: CollisionShape3D = get_node_or_null("CollisionShape3D") as CollisionShape3D
+	if body_cs == null:
+		body_cs = CollisionShape3D.new()
+		body_cs.name = "CollisionShape3D"
 		var box := BoxShape3D.new()
-		box.size = Vector3(1.95, 1.35, 4.2)
-		cs.shape = box
-		cs.position = Vector3(0.0, 0.75, 0.0)
-		add_child(cs)
+		box.size = Vector3(1.94, 1.40, 4.36)
+		body_cs.shape = box
+		body_cs.position = Vector3(0.0, 0.71, 0.0)
+		add_child(body_cs)
+	elif body_cs.shape is BoxShape3D:
+		(body_cs.shape as BoxShape3D).size = Vector3(1.94, 1.40, 4.36)
+		body_cs.position = Vector3(0.0, 0.71, 0.0)
 
 	if driver_seat_marker == null:
 		driver_seat_marker = Marker3D.new()
@@ -947,8 +1357,8 @@ func _ensure_nodes() -> void:
 		add_child(visual_root)
 
 	var glb_inst: Node3D = ModelLoaderHelper.instantiate_glb_or_null([
-		"res://assets/models/props/stealable_sedan.glb",
 		"res://assets/models/props/stealable_car.glb",
+		"res://assets/models/props/stealable_sedan.glb",
 		"res://assets/models/loot_vehicles_props/stealable_car.glb",
 	])
 	if glb_inst != null:
@@ -994,7 +1404,7 @@ func _ensure_nodes() -> void:
 			var well_bm := BoxMesh.new()
 			well_bm.size = Vector3(1.34, 0.055, 0.76)
 			_trunk_well_mesh.mesh = well_bm
-			_trunk_well_mesh.position = Vector3(0.0, 0.95, 1.57)
+			_trunk_well_mesh.position = Vector3(0.0, 0.855, 1.52)
 			_trunk_well_mesh.material_override = ModelLoaderHelper.make_flat_material(Color(0.07, 0.08, 0.10), 0.12, 0.88)
 			visual_root.add_child(_trunk_well_mesh)
 
@@ -1003,11 +1413,11 @@ func _ensure_nodes() -> void:
 		if _trunk_lid_pivot == null:
 			_trunk_lid_pivot = Node3D.new()
 			_trunk_lid_pivot.name = "TrunkLidPivot"
-			_trunk_lid_pivot.position = Vector3(0.0, 0.97, 1.18)
+			_trunk_lid_pivot.position = Vector3(0.0, 0.872, 1.14)
 			var lid_mi := MeshInstance3D.new()
 			lid_mi.name = "TrunkLidMesh"
 			var lid_bm := BoxMesh.new()
-			lid_bm.size = Vector3(1.42, 0.055, 0.78)
+			lid_bm.size = Vector3(1.40, 0.05, 0.78)
 			lid_mi.mesh = lid_bm
 			lid_mi.position = Vector3(0.0, 0.02, 0.39)
 			lid_mi.material_override = ModelLoaderHelper.make_flat_material(Color(0.18, 0.21, 0.26), 0.72, 0.28)
@@ -1033,7 +1443,7 @@ func _ensure_nodes() -> void:
 		_brake_mat = StandardMaterial3D.new()
 		_brake_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 		_brake_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-		_brake_mat.albedo_color = Color(0.45, 0.05, 0.06, 0.55)
+		_brake_mat.albedo_color = Color(0.46, 0.05, 0.06, 0.54)
 	for side_idx: int in [-1, 1]:
 		var b_name: String = "BrakeLightGlowL" if side_idx < 0 else "BrakeLightGlowR"
 		var existing_b: MeshInstance3D = visual_root.get_node_or_null(b_name) as MeshInstance3D
@@ -1041,14 +1451,106 @@ func _ensure_nodes() -> void:
 			existing_b = MeshInstance3D.new()
 			existing_b.name = b_name
 			var b_box := BoxMesh.new()
-			b_box.size = Vector3(0.32, 0.09, 0.04)
+			b_box.size = Vector3(0.36, 0.095, 0.024)
 			existing_b.mesh = b_box
-			existing_b.position = Vector3(float(side_idx) * 0.62, 0.72, 2.06)
 			existing_b.material_override = _brake_mat
 			visual_root.add_child(existing_b)
+		existing_b.position = Vector3(float(side_idx) * 0.64, 0.67, 2.168)
 		if side_idx < 0:
 			_brake_glow_l = existing_b
 		else:
 			_brake_glow_r = existing_b
+
+	if _brake_bar_glow == null:
+		_brake_bar_glow = visual_root.get_node_or_null("BrakeLightBarGlow") as MeshInstance3D
+		if _brake_bar_glow == null:
+			_brake_bar_glow = MeshInstance3D.new()
+			_brake_bar_glow.name = "BrakeLightBarGlow"
+			var bar_bm := BoxMesh.new()
+			bar_bm.size = Vector3(1.62, 0.042, 0.022)
+			_brake_bar_glow.mesh = bar_bm
+			_brake_bar_glow.position = Vector3(0.0, 0.70, 2.166)
+			_brake_bar_glow.material_override = _brake_mat
+			visual_root.add_child(_brake_bar_glow)
+
+	if _brake_tail_omni == null:
+		_brake_tail_omni = visual_root.get_node_or_null("BrakeTailOmni") as OmniLight3D
+		if _brake_tail_omni == null:
+			_brake_tail_omni = OmniLight3D.new()
+			_brake_tail_omni.name = "BrakeTailOmni"
+			_brake_tail_omni.position = Vector3(0.0, 0.56, 2.38)
+			_brake_tail_omni.light_color = Color(1.0, 0.16, 0.14)
+			_brake_tail_omni.light_energy = 0.0
+			_brake_tail_omni.light_specular = 0.32
+			_brake_tail_omni.omni_range = 2.6
+			_brake_tail_omni.shadow_enabled = false
+			_brake_tail_omni.visible = false
+			visual_root.add_child(_brake_tail_omni)
+
+	if _reverse_mat == null:
+		_reverse_mat = StandardMaterial3D.new()
+		_reverse_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		_reverse_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		_reverse_mat.albedo_color = Color(0.26, 0.27, 0.30, 0.18)
+	for r_side: int in [-1, 1]:
+		var r_name: String = "ReverseLightGlowL" if r_side < 0 else "ReverseLightGlowR"
+		var existing_r: MeshInstance3D = visual_root.get_node_or_null(r_name) as MeshInstance3D
+		if existing_r == null:
+			existing_r = MeshInstance3D.new()
+			existing_r.name = r_name
+			var r_box := BoxMesh.new()
+			r_box.size = Vector3(0.14, 0.034, 0.022)
+			existing_r.mesh = r_box
+			existing_r.material_override = _reverse_mat
+			visual_root.add_child(existing_r)
+		existing_r.position = Vector3(float(r_side) * 0.64, 0.61, 2.168)
+		if r_side < 0:
+			_reverse_glow_l = existing_r
+		else:
+			_reverse_glow_r = existing_r
+
+	if _headlight_halo_mat == null:
+		_headlight_halo_mat = StandardMaterial3D.new()
+		_headlight_halo_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		_headlight_halo_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		_headlight_halo_mat.albedo_color = Color(0.75, 0.78, 0.84, 0.22)
+	for h_side: int in [-1, 1]:
+		var halo_nm: String = "HeadlightHaloL" if h_side < 0 else "HeadlightHaloR"
+		var halo_mi: MeshInstance3D = visual_root.get_node_or_null(halo_nm) as MeshInstance3D
+		if halo_mi == null:
+			halo_mi = MeshInstance3D.new()
+			halo_mi.name = halo_nm
+			var h_bm := BoxMesh.new()
+			h_bm.size = Vector3(0.32, 0.088, 0.024)
+			halo_mi.mesh = h_bm
+			halo_mi.material_override = _headlight_halo_mat
+			visual_root.add_child(halo_mi)
+		halo_mi.position = Vector3(float(h_side) * 0.68, 0.60, -2.155)
+		halo_mi.rotation_degrees = Vector3(0.0, -8.0 * float(h_side), -5.0 * float(h_side))
+		if h_side < 0:
+			_headlight_halo_l = halo_mi
+		else:
+			_headlight_halo_r = halo_mi
+
+		var spot_nm: String = "HeadlightSpotL" if h_side < 0 else "HeadlightSpotR"
+		var spot_l: SpotLight3D = visual_root.get_node_or_null(spot_nm) as SpotLight3D
+		if spot_l == null:
+			spot_l = SpotLight3D.new()
+			spot_l.name = spot_nm
+			spot_l.position = Vector3(float(h_side) * 0.68, 0.60, -2.18)
+			spot_l.rotation_degrees = Vector3(-4.5, 0.0, 0.0)
+			spot_l.light_color = Color(1.0, 0.95, 0.86)
+			spot_l.light_energy = 0.0
+			spot_l.light_specular = 0.42
+			spot_l.spot_range = 19.5
+			spot_l.spot_angle = 31.0
+			spot_l.spot_attenuation = 1.25
+			spot_l.shadow_enabled = false
+			spot_l.visible = false
+			visual_root.add_child(spot_l)
+		if h_side < 0:
+			_headlight_spot_l = spot_l
+		else:
+			_headlight_spot_r = spot_l
 
 	_apply_trunk_visual_state(false)

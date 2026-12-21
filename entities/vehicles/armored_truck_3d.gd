@@ -33,7 +33,12 @@ const LAYER_LOOT_LIGHT: int = 1 << 5
 const LAYER_VEHICLE_BODY: int = 1 << 6
 
 const MASK_OBSTACLE_BRAKE: int = LAYER_PLAYER_BODY | LAYER_NPC_HITBOX | LAYER_VEHICLE_BODY | LAYER_CARRYABLE_HEAVY
-const TRUCK_FRONT_EXTENT_M: float = 2.85
+const TRUCK_FRONT_EXTENT_M: float = 2.92
+const TRUCK_ROOF_TOP_Y: float = 2.70
+const TEAM_VAN_CAB_LOCAL_Z: float = -3.75
+const TEAM_VAN_RAMP_LOCAL_Z: float = 5.30
+const TEAM_VAN_HALF_WIDTH_M: float = 1.72
+const TEAM_VAN_MIN_CLEARANCE_M: float = 4.15
 const REAR_VAULT_MIN_LOCAL_Z: float = 1.65
 const REAR_VAULT_MAX_LOCAL_Z: float = 5.45
 const REAR_VAULT_MAX_LOCAL_X: float = 2.45
@@ -113,6 +118,15 @@ var _front_wheel_nodes: Array[Node3D] = []
 var _rear_wheel_nodes: Array[Node3D] = []
 var _wheel_rest_basis: Dictionary = {}
 var _beacon_light: OmniLight3D = null
+var _convoy_beacon_mat: StandardMaterial3D = null
+var _cab_warm_light: OmniLight3D = null
+var _headlight_left_spot: SpotLight3D = null
+var _headlight_right_spot: SpotLight3D = null
+var _braking_dust_root: Node3D = null
+var _braking_dust_puffs: Array[MeshInstance3D] = []
+var _braking_dust_mat: StandardMaterial3D = null
+var _braking_dust_phase: float = 0.0
+var _braking_dust_alpha: float = 0.0
 var _door_tween: Tween = null
 
 var _susp_pitch: float = 0.0
@@ -133,6 +147,7 @@ var _tire_smoke_puffs: Array[MeshInstance3D] = []
 var _tire_smoke_phase: float = 0.0
 
 @onready var collision_shape: CollisionShape3D = get_node_or_null("CollisionShape3D") as CollisionShape3D
+@onready var roof_collision_shape: CollisionShape3D = get_node_or_null("RoofCollision") as CollisionShape3D
 @onready var visual_root: Node3D = get_node_or_null("VisualRoot") as Node3D
 @onready var loot_anchor: Node3D = get_node_or_null("LootAnchor") as Node3D
 
@@ -148,6 +163,7 @@ func _ready() -> void:
 	_ensure_nodes_and_visuals()
 	_spawn_vault_loot_if_needed()
 	_apply_vault_visual_state(false)
+	call_deferred("_apply_team_van_route_clearance")
 
 
 func _resolve_route_bounds() -> void:
@@ -195,6 +211,72 @@ func _resolve_route_bounds() -> void:
 	else:
 		heading_dir_z = 1.0
 		rotation.y = PI
+	_apply_team_van_route_clearance()
+
+
+func get_vehicle_roof_height_m() -> float:
+	return TRUCK_ROOF_TOP_Y
+
+
+func _compute_uturn_outer_sweep_z() -> float:
+	var half_dx: float = maxf(absf(_base_cruise_lane_x), 2.6)
+	var rad_z: float = maxf(half_dx, 2.2) + 1.13
+	return sqrt(rad_z * rad_z + TRUCK_FRONT_EXTENT_M * TRUCK_FRONT_EXTENT_M)
+
+
+func _apply_team_van_route_clearance() -> void:
+	if not is_inside_tree() or get_tree() == null:
+		return
+	var route_mid_z: float = (_eff_min_z + _eff_max_z) * 0.5
+	var required_margin_z: float = _compute_uturn_outer_sweep_z() + TEAM_VAN_MIN_CLEARANCE_M
+	for v_node: Node in get_tree().get_nodes_in_group("team_van"):
+		if not (v_node is Node3D) or not is_instance_valid(v_node):
+			continue
+		var van3d: Node3D = v_node as Node3D
+		if not van3d.is_inside_tree():
+			continue
+		if "is_in_hideout" in van3d and bool(van3d.get("is_in_hideout")):
+			continue
+		if absf(van3d.global_position.x) > 7.8:
+			continue
+		var pt_cab: Vector3 = van3d.to_global(Vector3(0.0, 0.0, TEAM_VAN_CAB_LOCAL_Z))
+		var pt_ramp: Vector3 = van3d.to_global(Vector3(0.0, 0.0, TEAM_VAN_RAMP_LOCAL_Z))
+		var van_min_z: float = minf(pt_cab.z, pt_ramp.z)
+		var van_max_z: float = maxf(pt_cab.z, pt_ramp.z)
+		if van_min_z >= route_mid_z:
+			var cand_max: float = van_min_z - required_margin_z
+			if cand_max < _eff_max_z and (cand_max - _eff_min_z) >= 8.0:
+				_eff_max_z = cand_max
+		elif van_max_z <= route_mid_z:
+			var cand_min: float = van_max_z + required_margin_z
+			if cand_min > _eff_min_z and (_eff_max_z - cand_min) >= 8.0:
+				_eff_min_z = cand_min
+
+
+func _is_approaching_team_van_turnaround() -> bool:
+	if not is_inside_tree() or get_tree() == null:
+		return false
+	var cur_pos: Vector3 = global_position
+	var required_margin_z: float = _compute_uturn_outer_sweep_z() + TEAM_VAN_MIN_CLEARANCE_M
+	for v_node: Node in get_tree().get_nodes_in_group("team_van"):
+		if not (v_node is Node3D) or not is_instance_valid(v_node):
+			continue
+		var van3d: Node3D = v_node as Node3D
+		if not van3d.is_inside_tree():
+			continue
+		if "is_in_hideout" in van3d and bool(van3d.get("is_in_hideout")):
+			continue
+		if absf(van3d.global_position.x) > 7.8:
+			continue
+		var pt_cab: Vector3 = van3d.to_global(Vector3(0.0, 0.0, TEAM_VAN_CAB_LOCAL_Z))
+		var pt_ramp: Vector3 = van3d.to_global(Vector3(0.0, 0.0, TEAM_VAN_RAMP_LOCAL_Z))
+		var van_min_z: float = minf(pt_cab.z, pt_ramp.z)
+		var van_max_z: float = maxf(pt_cab.z, pt_ramp.z)
+		if heading_dir_z > 0.0 and van_min_z > cur_pos.z - 1.0 and (van_min_z - cur_pos.z) <= required_margin_z:
+			return true
+		if heading_dir_z < 0.0 and van_max_z < cur_pos.z + 1.0 and (cur_pos.z - van_max_z) <= required_margin_z:
+			return true
+	return false
 
 
 func _process(delta: float) -> void:
@@ -202,14 +284,31 @@ func _process(delta: float) -> void:
 		_horn_cooldown = maxf(0.0, _horn_cooldown - delta)
 	if _torch_noise_cooldown > 0.0:
 		_torch_noise_cooldown = maxf(0.0, _torch_noise_cooldown - delta)
-	if _beacon_light != null:
-		if is_immobilized and not is_breached:
-			_beacon_phase = fmod(_beacon_phase + delta * 9.5, TAU)
-			_beacon_light.visible = true
-			_beacon_light.light_energy = 0.35 + 0.95 * maxf(0.0, sin(_beacon_phase))
-		else:
-			_beacon_light.visible = false
+	_animate_convoy_rooftop_beacon(delta)
 	_animate_tire_blowout_smoke(delta)
+
+
+func _animate_convoy_rooftop_beacon(delta: float) -> void:
+	if is_breached:
+		if _beacon_light != null:
+			_beacon_light.visible = false
+		if _convoy_beacon_mat != null:
+			_convoy_beacon_mat.emission_energy_multiplier = 0.05
+		return
+
+	# Clean Rhythmic Double-Blink Convoy Warning Beacon (1.15 Hz calm patrol vs 2.8 Hz immobilized distress)
+	var freq_hz: float = 2.80 if is_immobilized else 1.15
+	_beacon_phase = fmod(_beacon_phase + delta * freq_hz, 1.0)
+	var pulse_on: bool = (_beacon_phase >= 0.02 and _beacon_phase < 0.14) or (_beacon_phase >= 0.22 and _beacon_phase < 0.36)
+	var pulse_strength: float = (1.55 if is_immobilized else 0.95) if pulse_on else (0.18 if is_immobilized else 0.0)
+
+	if _beacon_light != null:
+		_beacon_light.visible = pulse_strength > 0.05
+		_beacon_light.light_energy = pulse_strength
+		_beacon_light.omni_range = 8.5 if is_immobilized else 6.2
+	if _convoy_beacon_mat != null:
+		_convoy_beacon_mat.albedo_color = Color(1.0, 0.70, 0.16, 1.0) if pulse_on else Color(0.42, 0.26, 0.08, 1.0)
+		_convoy_beacon_mat.emission_energy_multiplier = 2.25 if pulse_on else 0.14
 
 
 func _physics_process(delta: float) -> void:
@@ -297,6 +396,16 @@ func step_truck(delta: float) -> void:
 				_overtake_hold_timer = 3.4
 				_obstacle_blocked_timer = 0.0
 				blocked_now = false
+		elif state in [State.PATROL, State.UTURN] and _obstacle_blocked_timer >= 2.2:
+			_obstacle_blocked_timer = 0.0
+			is_braking_for_obstacle = false
+			if state == State.UTURN:
+				_uturn_progress_rad = PI
+				_step_uturn(dt)
+			else:
+				_begin_uturn()
+				_step_uturn(dt)
+			return
 
 	if blocked_now:
 		is_braking_for_obstacle = true
@@ -322,7 +431,8 @@ func step_truck(delta: float) -> void:
 		return
 
 	# Straight / overtaking lane patrol
-	if (heading_dir_z < 0.0 and cur_pos.z <= _eff_min_z) or (heading_dir_z > 0.0 and cur_pos.z >= _eff_max_z):
+	_apply_team_van_route_clearance()
+	if (heading_dir_z < 0.0 and (cur_pos.z <= _eff_min_z or _is_approaching_team_van_turnaround())) or (heading_dir_z > 0.0 and (cur_pos.z >= _eff_max_z or _is_approaching_team_van_turnaround())):
 		_begin_uturn()
 		_step_uturn(dt)
 		return
@@ -355,12 +465,15 @@ func _is_adjacent_lane_clear(candidate_x: float) -> bool:
 			if not n3d.is_inside_tree():
 				continue
 			var c_pos: Vector3 = n3d.global_position
-			if absf(c_pos.y - my_pos.y) > 2.4:
+			if absf(c_pos.y - my_pos.y) > 2.8:
 				continue
-			if absf(c_pos.x - candidate_x) > 1.85:
+			var lat_lim: float = 2.85 if grp == "team_van" else 1.85
+			if absf(c_pos.x - candidate_x) > lat_lim:
 				continue
 			var dz_fwd: float = (c_pos.z - my_pos.z) * fwd_z
-			if dz_fwd >= -4.2 and dz_fwd <= (TRUCK_FRONT_EXTENT_M + obstacle_max_dist + 2.0):
+			var back_pad: float = -6.2 if grp == "team_van" else -4.2
+			var fwd_pad: float = TRUCK_FRONT_EXTENT_M + obstacle_max_dist + (5.4 if grp == "team_van" else 2.0)
+			if dz_fwd >= back_pad and dz_fwd <= fwd_pad:
 				return false
 	return true
 
@@ -380,10 +493,12 @@ func _has_obstacle_ahead_at_x(probe_x: float) -> bool:
 			if not n3d.is_inside_tree():
 				continue
 			var c_pos: Vector3 = n3d.global_position
-			if absf(c_pos.y - my_pos.y) > 2.4 or absf(c_pos.x - probe_x) > 1.85:
+			var lat_probe_lim: float = 2.85 if grp == "team_van" else 1.85
+			if absf(c_pos.y - my_pos.y) > 2.8 or absf(c_pos.x - probe_x) > lat_probe_lim:
 				continue
 			var dz_fwd: float = (c_pos.z - my_pos.z) * fwd_z
-			if dz_fwd >= min_d and dz_fwd <= max_d:
+			var eff_max_d: float = max_d + (3.2 if grp == "team_van" else 0.0)
+			if dz_fwd >= min_d and dz_fwd <= eff_max_d:
 				return true
 	return false
 
@@ -549,6 +664,35 @@ func _update_truck_suspension_visuals(dt: float) -> void:
 		)
 	if _tire_smoke_root != null:
 		_tire_smoke_root.visible = is_immobilized
+	if _headlight_left_spot != null:
+		_headlight_left_spot.light_energy = 0.75 if is_immobilized else 1.52
+	if _headlight_right_spot != null:
+		_headlight_right_spot.light_energy = 0.75 if is_immobilized else 1.52
+	if _cab_warm_light != null:
+		_cab_warm_light.light_energy = 0.32 if is_breached else 0.46
+	_update_truck_braking_dust(dt)
+
+
+func _update_truck_braking_dust(dt: float) -> void:
+	if _braking_dust_root == null or _braking_dust_mat == null:
+		return
+	var scrubbing_now: bool = is_braking_for_obstacle and current_speed > 0.45 and not is_immobilized
+	var target_alpha: float = 0.34 if scrubbing_now else 0.0
+	_braking_dust_alpha = move_toward(_braking_dust_alpha, target_alpha, dt * (1.8 if scrubbing_now else 1.2))
+	if _braking_dust_alpha <= 0.015:
+		_braking_dust_root.visible = false
+		return
+	_braking_dust_root.visible = true
+	_braking_dust_mat.albedo_color = Color(0.56, 0.60, 0.66, _braking_dust_alpha)
+	_braking_dust_phase = fmod(_braking_dust_phase + dt * 2.5, 1.0)
+	for idx: int in range(_braking_dust_puffs.size()):
+		var puff: MeshInstance3D = _braking_dust_puffs[idx]
+		if puff == null or not is_instance_valid(puff):
+			continue
+		var side_s: float = -1.0 if (idx % 2 == 0) else 1.0
+		var t: float = fmod(_braking_dust_phase + float(idx) * 0.25, 1.0)
+		puff.position = Vector3(side_s * (1.02 + t * 0.20), 0.14 + t * 0.30, 1.62 + t * 0.60)
+		puff.scale = Vector3.ONE * lerpf(0.60, 1.55, t)
 
 
 func _animate_tire_blowout_smoke(dt: float) -> void:
@@ -608,18 +752,34 @@ func has_obstacle_ahead() -> bool:
 					if "is_hidden_in_spot" in n3d and bool(n3d.get("is_hidden_in_spot")):
 						continue
 				var c_pos: Vector3 = n3d.global_position
-				if absf(c_pos.y - my_pos.y) > 2.4:
+				if absf(c_pos.y - my_pos.y) > 2.8:
 					continue
+				if grp == "team_van" and state in [State.PATROL, State.UTURN]:
+					var pt_cab_v: Vector3 = n3d.to_global(Vector3(0.0, 0.0, TEAM_VAN_CAB_LOCAL_Z))
+					var pt_ramp_v: Vector3 = n3d.to_global(Vector3(0.0, 0.0, TEAM_VAN_RAMP_LOCAL_Z))
+					var nearest_van_face_d: float = minf(absf(pt_cab_v.z - my_pos.z), absf(pt_ramp_v.z - my_pos.z)) - TRUCK_FRONT_EXTENT_M
+					if nearest_van_face_d >= 3.45:
+						continue
 				var delta_v := Vector3(c_pos.x - my_pos.x, 0.0, c_pos.z - my_pos.z)
 				var along_fwd: float = delta_v.dot(fwd)
 				var lateral: float = absf(delta_v.dot(right))
-				var half_w: float = 1.95 if grp in ["stealable_car", "team_van", "police_interceptor", "armored_truck"] else 1.48
-				if along_fwd >= min_from_origin and along_fwd <= max_from_origin and lateral <= half_w:
+				var half_w: float = (TEAM_VAN_HALF_WIDTH_M + 1.13) if grp == "team_van" else (1.95 if grp in ["stealable_car", "police_interceptor", "armored_truck"] else 1.48)
+				var grp_max_fwd: float = max_from_origin + (1.5 if grp == "team_van" else 0.0)
+				if along_fwd >= min_from_origin and along_fwd <= grp_max_fwd and lateral <= half_w:
 					return true
 
 	# 2. 3-lane physics raycast starting strictly inside self at +0.35m (self RID excluded -> 0 near-bumper blindspot)
 	if is_inside_tree() and get_world_3d() != null:
 		var excl: Array[RID] = [get_rid()]
+		if state in [State.PATROL, State.UTURN] and get_tree() != null:
+			for v_n: Node in get_tree().get_nodes_in_group("team_van"):
+				if v_n is CollisionObject3D and is_instance_valid(v_n) and (v_n as Node3D).is_inside_tree():
+					var v3d: Node3D = v_n as Node3D
+					var pt_c: Vector3 = v3d.to_global(Vector3(0.0, 0.0, TEAM_VAN_CAB_LOCAL_Z))
+					var pt_r: Vector3 = v3d.to_global(Vector3(0.0, 0.0, TEAM_VAN_RAMP_LOCAL_Z))
+					var gap_to_van: float = minf(absf(pt_c.z - my_pos.z), absf(pt_r.z - my_pos.z)) - TRUCK_FRONT_EXTENT_M
+					if gap_to_van >= 3.45:
+						excl.append((v_n as CollisionObject3D).get_rid())
 		for escort: Node3D in _deployed_escorts:
 			if escort is CollisionObject3D and is_instance_valid(escort):
 				excl.append((escort as CollisionObject3D).get_rid())
@@ -1257,13 +1417,34 @@ func _spawn_blowtorch_spark_fx() -> void:
 
 func _ensure_nodes_and_visuals() -> void:
 	if collision_shape == null:
+		collision_shape = get_node_or_null("CollisionShape3D") as CollisionShape3D
+	if collision_shape == null:
 		collision_shape = CollisionShape3D.new()
 		collision_shape.name = "CollisionShape3D"
 		var box := BoxShape3D.new()
-		box.size = Vector3(2.24, 2.34, 5.36)
+		box.size = Vector3(2.26, 1.40, 5.66)
 		collision_shape.shape = box
-		collision_shape.position = Vector3(0.0, 1.24, 0.0)
+		collision_shape.position = Vector3(0.0, 0.70, -0.06)
 		add_child(collision_shape)
+	else:
+		if collision_shape.shape is BoxShape3D:
+			(collision_shape.shape as BoxShape3D).size = Vector3(2.26, 1.40, 5.66)
+		collision_shape.position = Vector3(0.0, 0.70, -0.06)
+
+	if roof_collision_shape == null:
+		roof_collision_shape = get_node_or_null("RoofCollision") as CollisionShape3D
+	if roof_collision_shape == null:
+		roof_collision_shape = CollisionShape3D.new()
+		roof_collision_shape.name = "RoofCollision"
+		var roof_box := BoxShape3D.new()
+		roof_box.size = Vector3(2.24, 1.30, 4.24)
+		roof_collision_shape.shape = roof_box
+		roof_collision_shape.position = Vector3(0.0, 2.05, 0.52)
+		add_child(roof_collision_shape)
+	else:
+		if roof_collision_shape.shape is BoxShape3D:
+			(roof_collision_shape.shape as BoxShape3D).size = Vector3(2.24, 1.30, 4.24)
+		roof_collision_shape.position = Vector3(0.0, 2.05, 0.52)
 
 	if visual_root == null:
 		visual_root = Node3D.new()
@@ -1313,11 +1494,98 @@ func _ensure_nodes_and_visuals() -> void:
 			var bmi := MeshInstance3D.new()
 			bmi.name = b_nm
 			var bbx := BoxMesh.new()
-			bbx.size = Vector3(0.32, 0.14, 0.04)
+			bbx.size = Vector3(0.16, 0.22, 0.03)
 			bmi.mesh = bbx
-			bmi.position = Vector3(float(side_b) * 0.86, 0.96, 2.69)
+			bmi.position = Vector3(float(side_b) * 1.04, 1.01, 2.645)
 			bmi.material_override = _brake_mat
 			visual_root.add_child(bmi)
+
+	# Aligned Forward Twin Headlight Beams (matching armored_truck.glb (±0.80, 1.06, -2.65) headlamps!)
+	_headlight_left_spot = visual_root.get_node_or_null("TruckHeadlightLeftSpot") as SpotLight3D
+	if _headlight_left_spot == null:
+		_headlight_left_spot = SpotLight3D.new()
+		_headlight_left_spot.name = "TruckHeadlightLeftSpot"
+		_headlight_left_spot.position = Vector3(-0.80, 1.06, -2.68)
+		_headlight_left_spot.rotation.x = deg_to_rad(-8.0)
+		_headlight_left_spot.light_color = Color(0.98, 0.94, 0.84, 1.0)
+		_headlight_left_spot.light_energy = 1.52
+		_headlight_left_spot.light_specular = 0.36
+		_headlight_left_spot.spot_range = 15.0
+		_headlight_left_spot.spot_angle = 32.0
+		_headlight_left_spot.spot_attenuation = 1.25
+		_headlight_left_spot.shadow_enabled = false
+		visual_root.add_child(_headlight_left_spot)
+
+	_headlight_right_spot = visual_root.get_node_or_null("TruckHeadlightRightSpot") as SpotLight3D
+	if _headlight_right_spot == null:
+		_headlight_right_spot = SpotLight3D.new()
+		_headlight_right_spot.name = "TruckHeadlightRightSpot"
+		_headlight_right_spot.position = Vector3(0.80, 1.06, -2.68)
+		_headlight_right_spot.rotation.x = deg_to_rad(-8.0)
+		_headlight_right_spot.light_color = Color(0.98, 0.94, 0.84, 1.0)
+		_headlight_right_spot.light_energy = 1.52
+		_headlight_right_spot.light_specular = 0.36
+		_headlight_right_spot.spot_range = 15.0
+		_headlight_right_spot.spot_angle = 32.0
+		_headlight_right_spot.spot_attenuation = 1.25
+		_headlight_right_spot.shadow_enabled = false
+		visual_root.add_child(_headlight_right_spot)
+
+	# Warm Amber Armored Crew-Cab Interior Glow (strictly inside y=0.66..2.46m cab -> 0 roof clipping!)
+	_cab_warm_light = visual_root.get_node_or_null("CabInteriorWarmOmni") as OmniLight3D
+	if _cab_warm_light == null:
+		_cab_warm_light = OmniLight3D.new()
+		_cab_warm_light.name = "CabInteriorWarmOmni"
+		_cab_warm_light.position = Vector3(0.0, 1.74, -1.00)
+		_cab_warm_light.light_color = Color(1.0, 0.72, 0.34, 1.0)
+		_cab_warm_light.light_energy = 0.46
+		_cab_warm_light.light_specular = 0.14
+		_cab_warm_light.omni_range = 1.85
+		_cab_warm_light.omni_attenuation = 1.45
+		_cab_warm_light.shadow_enabled = false
+		visual_root.add_child(_cab_warm_light)
+
+	if visual_root.get_node_or_null("CabDashClusterMesh") == null:
+		var dash_mi := MeshInstance3D.new()
+		dash_mi.name = "CabDashClusterMesh"
+		var dash_box := BoxMesh.new()
+		dash_box.size = Vector3(0.38, 0.11, 0.024)
+		dash_mi.mesh = dash_box
+		dash_mi.position = Vector3(0.0, 1.56, -1.36)
+		dash_mi.rotation.x = deg_to_rad(-24.0)
+		var dash_mat := StandardMaterial3D.new()
+		dash_mat.albedo_color = Color(0.22, 0.15, 0.08, 1.0)
+		dash_mat.roughness = 0.85
+		dash_mat.emission_enabled = true
+		dash_mat.emission = Color(0.95, 0.62, 0.20, 1.0)
+		dash_mat.emission_energy_multiplier = 0.68
+		dash_mi.material_override = dash_mat
+		visual_root.add_child(dash_mi)
+
+	# Smooth Rear-Axle Braking Tire-Scrub Dust Puffs
+	_braking_dust_root = visual_root.get_node_or_null("TruckBrakingDustRoot") as Node3D
+	if _braking_dust_root == null:
+		_braking_dust_root = Node3D.new()
+		_braking_dust_root.name = "TruckBrakingDustRoot"
+		_braking_dust_root.visible = false
+		visual_root.add_child(_braking_dust_root)
+		_braking_dust_puffs.clear()
+		_braking_dust_mat = StandardMaterial3D.new()
+		_braking_dust_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		_braking_dust_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		_braking_dust_mat.albedo_color = Color(0.56, 0.60, 0.66, 0.0)
+		var dust_sph := SphereMesh.new()
+		dust_sph.radius = 0.16
+		dust_sph.height = 0.28
+		dust_sph.radial_segments = 8
+		dust_sph.rings = 4
+		for bd_i: int in range(4):
+			var bd_mi := MeshInstance3D.new()
+			bd_mi.name = "TruckBrakeDustPuff_%d" % bd_i
+			bd_mi.mesh = dust_sph
+			bd_mi.material_override = _braking_dust_mat
+			_braking_dust_root.add_child(bd_mi)
+			_braking_dust_puffs.append(bd_mi)
 
 	_tire_smoke_root = visual_root.get_node_or_null("TireBlowoutSmokeRoot") as Node3D
 	if _tire_smoke_root == null:
@@ -1344,16 +1612,34 @@ func _ensure_nodes_and_visuals() -> void:
 			_tire_smoke_puffs.append(puff_mi)
 		_animate_tire_blowout_smoke(0.01)
 
-	_beacon_light = get_node_or_null("ConvoyBeaconLight") as OmniLight3D
+	if _convoy_beacon_mat == null:
+		_convoy_beacon_mat = StandardMaterial3D.new()
+		_convoy_beacon_mat.albedo_color = Color(0.42, 0.26, 0.08, 1.0)
+		_convoy_beacon_mat.roughness = 0.26
+		_convoy_beacon_mat.emission_enabled = true
+		_convoy_beacon_mat.emission = Color(1.0, 0.66, 0.14, 1.0)
+		_convoy_beacon_mat.emission_energy_multiplier = 0.14
+	var glb_beacon: MeshInstance3D = visual_root.find_child("RoofBeacon", true, false) as MeshInstance3D
+	if glb_beacon != null and glb_beacon.mesh != null:
+		for sb_idx: int in range(glb_beacon.mesh.get_surface_count()):
+			var sb_mat: BaseMaterial3D = glb_beacon.mesh.surface_get_material(sb_idx) as BaseMaterial3D
+			if sb_mat != null and (sb_mat.emission_enabled or sb_mat.albedo_color.r > 0.65):
+				glb_beacon.set_surface_override_material(sb_idx, _convoy_beacon_mat)
+
+	_beacon_light = visual_root.get_node_or_null("ConvoyBeaconLight") as OmniLight3D
+	if _beacon_light == null:
+		_beacon_light = get_node_or_null("ConvoyBeaconLight") as OmniLight3D
 	if _beacon_light == null:
 		_beacon_light = OmniLight3D.new()
 		_beacon_light.name = "ConvoyBeaconLight"
-		_beacon_light.position = Vector3(0.0, 2.72, -0.85)
-		_beacon_light.light_color = Color(1.0, 0.64, 0.14)
+		_beacon_light.position = Vector3(0.0, 2.74, -0.96)
+		_beacon_light.light_color = Color(1.0, 0.66, 0.16, 1.0)
 		_beacon_light.light_energy = 0.0
-		_beacon_light.omni_range = 7.5
+		_beacon_light.light_specular = 0.26
+		_beacon_light.omni_range = 6.5
+		_beacon_light.shadow_enabled = false
 		_beacon_light.visible = false
-		add_child(_beacon_light)
+		visual_root.add_child(_beacon_light)
 
 
 func _build_procedural_fallback() -> void:

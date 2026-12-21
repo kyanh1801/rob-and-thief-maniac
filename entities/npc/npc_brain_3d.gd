@@ -57,6 +57,7 @@ signal clutter_noise_investigated(npc: NPCBrain3D, clutter_pos: Vector3, source_
 signal missing_vip_loot_noticed(npc: NPCBrain3D, item_id: String, pedestal_pos: Vector3)
 signal hourly_routine_started(npc: NPCBrain3D, hour: int, target_pos: Vector3)
 signal hourly_routine_completed(npc: NPCBrain3D, hour: int)
+signal vehicle_impact_received(npc: NPCBrain3D, impulse: Vector3, damage: float, by_peer_id: int)
 
 @export var role: NPCRole = NPCRole.CIVILIAN
 @export var npc_display_name_vi: String = "Dân Thường"
@@ -155,6 +156,7 @@ var _ragdoll_wall_bounced: bool = false
 var _dropped_weapon_spawned: bool = false
 var _dropped_weapon_prop: RigidBody3D = null
 var _dropped_flashlight_prop: RigidBody3D = null
+var _vehicle_impact_cooldown: float = 0.0
 var attack_cooldown_timer: float = 0.0
 var vision_scan_timer: float = 0.0
 var ping_highlight_timer: float = 0.0
@@ -221,18 +223,20 @@ var _last_nav_target: Vector3 = Vector3.INF
 var _stuck_check_timer: float = 0.0
 var _stuck_anchor_pos: Vector3 = Vector3.ZERO
 var _wall_rub_frames: int = 0
+var _waypoints_sanitized_in_physics: bool = false
 var _net_sync_timer: float = 0.0
 
 
 func _init() -> void:
 	collision_layer = 0
-	collision_mask = LAYER_WORLD_WALL | LAYER_DOOR_BREAKABLE
+	collision_mask = LAYER_WORLD_WALL | LAYER_DOOR_BREAKABLE | LAYER_VEHICLE_BODY
 	_rng.randomize()
 
 
 func _ready() -> void:
 	_spawn_origin = _safe_world_pos()
 	_stuck_anchor_pos = _spawn_origin
+	collision_mask = LAYER_WORLD_WALL | LAYER_DOOR_BREAKABLE | LAYER_VEHICLE_BODY
 	add_to_group("npc")
 	add_to_group("npcs")
 	add_to_group("pingable")
@@ -886,6 +890,7 @@ func _build_or_load_npc_weapon(glb_path: String, fallback_kind: String) -> Node3
 
 
 func _build_default_waypoints() -> void:
+	_waypoints_sanitized_in_physics = false
 	_resolved_waypoints.clear()
 	for np: NodePath in patrol_waypoint_nodes:
 		if not np.is_empty() and is_inside_tree():
@@ -902,6 +907,89 @@ func _build_default_waypoints() -> void:
 			o + Vector3(-2.2, 0.0, 2.2),
 			o + Vector3(-2.2, 0.0, -1.8),
 		]
+
+
+func sanitize_patrol_waypoints() -> int:
+	if not is_inside_tree() or get_world_3d() == null:
+		return 0
+	var space: PhysicsDirectSpaceState3D = get_world_3d().direct_space_state
+	if space == null:
+		return 0
+	var excl: Array[RID] = [get_rid()]
+	var probe_sphere := SphereShape3D.new()
+	probe_sphere.radius = 0.28
+	var relocated_count: int = 0
+
+	# Keep awake standing NPCs clear if a newly placed decorative table/chair/rack overlaps spawn
+	if state != State.SLEEPING and not is_incapacitated() and not is_being_carried:
+		if _is_point_obstructed_by_world_prop(space, global_position, probe_sphere, excl):
+			var clear_spawn: Vector3 = _find_nearest_unobstructed_waypoint(space, global_position, _spawn_origin, probe_sphere, excl)
+			if clear_spawn.distance_squared_to(global_position) > 0.001:
+				global_position = clear_spawn
+				_spawn_origin = clear_spawn
+
+	for idx: int in range(_resolved_waypoints.size()):
+		var wp: Vector3 = _resolved_waypoints[idx]
+		if _is_point_obstructed_by_world_prop(space, wp, probe_sphere, excl):
+			var clear_wp: Vector3 = _find_nearest_unobstructed_waypoint(space, wp, _spawn_origin, probe_sphere, excl)
+			if clear_wp.distance_squared_to(wp) > 0.001:
+				_resolved_waypoints[idx] = clear_wp
+				relocated_count += 1
+	return relocated_count
+
+
+func _is_point_obstructed_by_world_prop(
+	space: PhysicsDirectSpaceState3D,
+	pt: Vector3,
+	probe_sphere: SphereShape3D,
+	excl: Array[RID]
+) -> bool:
+	var sq := PhysicsShapeQueryParameters3D.new()
+	sq.shape = probe_sphere
+	sq.transform = Transform3D(Basis.IDENTITY, pt + Vector3(0.0, 0.64, 0.0))
+	sq.collision_mask = LAYER_WORLD_WALL | LAYER_VEHICLE_BODY
+	sq.collide_with_bodies = true
+	sq.collide_with_areas = false
+	sq.exclude = excl
+	return not space.intersect_shape(sq, 1).is_empty()
+
+
+func _find_nearest_unobstructed_waypoint(
+	space: PhysicsDirectSpaceState3D,
+	blocked_pt: Vector3,
+	room_anchor: Vector3,
+	probe_sphere: SphereShape3D,
+	excl: Array[RID]
+) -> Vector3:
+	var radii: Array[float] = [0.65, 1.15, 1.65]
+	var dirs: Array[Vector3] = [
+		Vector3(1.0, 0.0, 0.0),
+		Vector3(-1.0, 0.0, 0.0),
+		Vector3(0.0, 0.0, 1.0),
+		Vector3(0.0, 0.0, -1.0),
+		Vector3(0.707, 0.0, 0.707),
+		Vector3(-0.707, 0.0, 0.707),
+		Vector3(0.707, 0.0, -0.707),
+		Vector3(-0.707, 0.0, -0.707),
+	]
+	var ref_pt: Vector3 = room_anchor if room_anchor.distance_to(blocked_pt) <= 8.5 else blocked_pt
+	for r: float in radii:
+		for d: Vector3 in dirs:
+			var cand: Vector3 = blocked_pt + d * r
+			if _is_point_obstructed_by_world_prop(space, cand, probe_sphere, excl):
+				continue
+			# Verify candidate stays on the same room side (does not jump through an exterior wall!)
+			var ray_q := PhysicsRayQueryParameters3D.create(
+				ref_pt + Vector3(0.0, 1.35, 0.0),
+				cand + Vector3(0.0, 1.35, 0.0),
+				LAYER_WORLD_WALL
+			)
+			ray_q.collide_with_bodies = true
+			ray_q.collide_with_areas = false
+			ray_q.exclude = excl
+			if space.intersect_ray(ray_q).is_empty():
+				return cand
+	return blocked_pt
 
 
 ## NoiseBus & Wall Sound Occlusion (0.45x through LAYER_WORLD_WALL)
@@ -1192,6 +1280,8 @@ func _physics_process(delta: float) -> void:
 
 	if attack_cooldown_timer > 0.0:
 		attack_cooldown_timer = maxf(0.0, attack_cooldown_timer - delta)
+	if _vehicle_impact_cooldown > 0.0:
+		_vehicle_impact_cooldown = maxf(0.0, _vehicle_impact_cooldown - delta)
 	if _melee_swing_timer > 0.0:
 		_melee_swing_timer = maxf(0.0, _melee_swing_timer - delta)
 	if _recoil_kick_timer > 0.0:
@@ -1212,7 +1302,6 @@ func _physics_process(delta: float) -> void:
 		sync_hitboxes_to_visuals()
 		return
 
-	# Remote Co-op clients mirror Host's authoritative NPC state, animations & billboard updates
 	if not is_network_authority():
 		var cur_pos: Vector3 = _safe_world_pos()
 		if delta > 0.0001:
@@ -1229,6 +1318,10 @@ func _physics_process(delta: float) -> void:
 		_update_suspicion_billboard()
 		sync_hitboxes_to_visuals()
 		return
+
+	if not _waypoints_sanitized_in_physics:
+		_waypoints_sanitized_in_physics = true
+		sanitize_patrol_waypoints()
 
 	match state:
 		State.SLEEPING:
@@ -1312,11 +1405,39 @@ func _apply_gravity_and_friction(delta: float) -> void:
 				_clamp_ragdoll_head_clear_of_walls()
 
 
+func _reroute_target_around_team_van(target_pos: Vector3) -> Vector3:
+	if not is_inside_tree() or get_tree() == null:
+		return target_pos
+	for v_node: Node in get_tree().get_nodes_in_group("team_van"):
+		if not (v_node is Node3D) or not is_instance_valid(v_node):
+			continue
+		var van3d: Node3D = v_node as Node3D
+		if not van3d.is_inside_tree():
+			continue
+		var tgt_local: Vector3 = van3d.to_local(target_pos)
+		if absf(tgt_local.x) > 1.95 or tgt_local.z < -3.95 or tgt_local.z > 3.85:
+			continue
+		var self_local: Vector3 = van3d.to_local(global_position)
+		# Already inside the van deck or aligned behind the open rear ramp -> walk straight in!
+		var already_inside: bool = absf(self_local.x) <= 1.56 and self_local.z >= -1.65 and self_local.z <= 3.75 and self_local.y >= 0.30
+		var aligned_at_ramp: bool = absf(self_local.x) <= 1.32 and self_local.z >= 3.60
+		if already_inside or aligned_at_ramp:
+			return target_pos
+		# Outside steel side/cab walls -> flank wide (>= 0.75m clear of x=+-1.70 hull) to the open +Z rear ramp toe!
+		if self_local.z < 4.95:
+			var side_s: float = -1.0 if self_local.x < 0.0 else 1.0
+			return van3d.to_global(Vector3(side_s * 2.48, 0.0, 5.65))
+		return van3d.to_global(Vector3(0.0, 0.0, 5.65))
+	return target_pos
+
+
 func _move_toward_point(target_pos: Vector3, move_spd: float, delta: float) -> float:
-	var flat_delta: Vector3 = Vector3(target_pos.x - global_position.x, 0.0, target_pos.z - global_position.z)
+	var raw_direct_dist: float = Vector2(target_pos.x - global_position.x, target_pos.z - global_position.z).length()
+	var eff_target: Vector3 = _reroute_target_around_team_van(target_pos)
+	var flat_delta: Vector3 = Vector3(eff_target.x - global_position.x, 0.0, eff_target.z - global_position.z)
 	var direct_dist: float = flat_delta.length()
 
-	if move_spd <= 0.01 or direct_dist <= 0.16:
+	if move_spd <= 0.01 or raw_direct_dist <= 0.16 or direct_dist <= 0.16:
 		velocity.x = 0.0
 		velocity.z = 0.0
 		_wall_rub_frames = 0
@@ -1325,9 +1446,9 @@ func _move_toward_point(target_pos: Vector3, move_spd: float, delta: float) -> f
 		elif velocity.y < 0.0:
 			velocity.y = 0.0
 		move_and_slide()
-		return direct_dist
+		return raw_direct_dist
 
-	var desired_dir: Vector3 = _compute_nav_and_steered_dir(target_pos, flat_delta / direct_dist, delta)
+	var desired_dir: Vector3 = _compute_nav_and_steered_dir(eff_target, flat_delta / direct_dist, delta)
 	var stagger_damp: float = 0.42 if _hit_stagger_timer > 0.0 else 1.0
 	velocity.x = desired_dir.x * move_spd * stagger_damp + _hit_stagger_vel.x
 	velocity.z = desired_dir.z * move_spd * stagger_damp + _hit_stagger_vel.z
@@ -1392,10 +1513,17 @@ func _compute_nav_and_steered_dir(target_pos: Vector3, fallback_dir: Vector3, de
 		return steer_dir
 
 	var ray_origin: Vector3 = global_position + Vector3(0.0, 0.85, 0.0)
+	var low_ray_origin: Vector3 = global_position + Vector3(0.0, 0.42, 0.0)
 	var mask: int = MASK_VISION_AND_COVER
 	var excl: Array[RID] = [get_rid()]
 
 	var fwd_hit: Dictionary = _cast_steer_ray(space, ray_origin, steer_dir, 1.25, mask, excl)
+	if fwd_hit.is_empty():
+		var low_hit: Dictionary = _cast_steer_ray(space, low_ray_origin, steer_dir, 1.05, mask, excl)
+		if not low_hit.is_empty():
+			var low_nrm: Vector3 = low_hit.get("normal", Vector3.UP) as Vector3
+			if absf(low_nrm.y) < 0.65:
+				fwd_hit = low_hit
 	if fwd_hit.is_empty():
 		return steer_dir
 
@@ -1410,6 +1538,11 @@ func _compute_nav_and_steered_dir(target_pos: Vector3, fallback_dir: Vector3, de
 		var clearance: float = probe_len
 		if not hit.is_empty():
 			clearance = ray_origin.distance_to(hit["position"] as Vector3)
+		var low_cand_hit: Dictionary = _cast_steer_ray(space, low_ray_origin, cand_dir, 1.20, mask, excl)
+		if not low_cand_hit.is_empty():
+			var lc_nrm: Vector3 = low_cand_hit.get("normal", Vector3.UP) as Vector3
+			if absf(lc_nrm.y) < 0.65:
+				clearance = minf(clearance, low_ray_origin.distance_to(low_cand_hit["position"] as Vector3))
 		# Reward wide clearance plus alignment with desired path
 		var score: float = clearance + 0.25 * maxf(0.0, cand_dir.dot(steer_dir))
 		if clearance > 0.72 and score > best_clearance:
@@ -1450,6 +1583,10 @@ func _cast_steer_ray(
 func _handle_stuck_against_obstacle() -> void:
 	_wall_rub_frames = 0
 	var escape_pt: Vector3 = _pick_unobstructed_escape_point()
+	if not _waypoints_sanitized_in_physics:
+		_waypoints_sanitized_in_physics = true
+		sanitize_patrol_waypoints()
+
 	match state:
 		State.IDLE_PATROL, State.ALERT_PATROL:
 			if not _resolved_waypoints.is_empty():
@@ -2420,6 +2557,170 @@ func take_weapon_hit(hit_info: Dictionary = {}) -> Dictionary:
 	return {"handled": false}
 
 
+func apply_vehicle_impact(
+	impulse: Vector3 = Vector3.ZERO,
+	damage: float = 85.0,
+	by_peer_id: int = 1,
+	vehicle_node: Node = null
+) -> Dictionary:
+	if is_being_carried:
+		return {"handled": false, "being_carried": true}
+	if _vehicle_impact_cooldown > 0.0:
+		return {
+			"handled": true,
+			"cooldown": true,
+			"state": state,
+			"knocked_out": is_knocked_out(),
+			"eliminated": is_eliminated(),
+		}
+
+	_grant_brief_hitting_vehicle_exception(vehicle_node)
+
+	if should_forward_client_action_to_host():
+		_vehicle_impact_cooldown = 0.45
+		if _can_send_rpc():
+			_rpc_request_vehicle_impact.rpc_id(1, impulse, damage, by_peer_id)
+		return {
+			"handled": true,
+			"forwarded_to_host": true,
+			"by_peer_id": by_peer_id,
+		}
+
+	return _apply_vehicle_impact_authoritative(impulse, damage, by_peer_id)
+
+
+func on_vehicle_impact(
+	impulse: Vector3 = Vector3.ZERO,
+	damage: float = 85.0,
+	by_peer_id: int = 1,
+	vehicle_node: Node = null
+) -> Dictionary:
+	return apply_vehicle_impact(impulse, damage, by_peer_id, vehicle_node)
+
+
+func take_vehicle_hit(
+	impulse: Vector3 = Vector3.ZERO,
+	damage: float = 85.0,
+	by_peer_id: int = 1,
+	vehicle_node: Node = null
+) -> Dictionary:
+	return apply_vehicle_impact(impulse, damage, by_peer_id, vehicle_node)
+
+
+func hit_by_vehicle(
+	impulse: Vector3 = Vector3.ZERO,
+	damage: float = 85.0,
+	by_peer_id: int = 1,
+	vehicle_node: Node = null
+) -> Dictionary:
+	return apply_vehicle_impact(impulse, damage, by_peer_id, vehicle_node)
+
+
+func _apply_vehicle_impact_authoritative(
+	impulse: Vector3,
+	damage: float,
+	by_peer_id: int
+) -> Dictionary:
+	_ensure_structure()
+	_vehicle_impact_cooldown = 0.45
+	var pos: Vector3 = _safe_world_pos()
+	var horiz := Vector3(impulse.x, 0.0, impulse.z)
+	if horiz.length_squared() < 0.04:
+		var fb: Basis = global_transform.basis if is_inside_tree() else transform.basis
+		var fallback_dir := Vector3(fb.z.x, 0.0, fb.z.z)
+		horiz = (fallback_dir.normalized() if fallback_dir.length_squared() > 0.001 else Vector3.BACK) * 5.0
+	var up_y: float = maxf(impulse.y, clampf(horiz.length() * 0.35, 1.35, 2.50))
+	var launch_impulse := Vector3(horiz.x, up_y, horiz.z)
+	var eff_dmg: float = maxf(damage, 0.0)
+	var was_conscious: bool = not is_incapacitated()
+
+	_play_vehicle_impact_sfx(pos)
+	trigger_hit_flinch(pos + Vector3(0.0, 0.95, 0.0), false, false)
+
+	if is_eliminated():
+		apply_ragdoll_impulse(launch_impulse * 0.65)
+	elif is_incapacitated_non_lethal():
+		if eff_dmg >= 135.0 and horiz.length() >= 10.5:
+			eliminate_npc(launch_impulse, by_peer_id, "vehicle_bumper")
+		else:
+			if state == State.KNOCKED_OUT:
+				ko_recovery_timer = maxf(ko_recovery_timer, ko_duration_seconds)
+			apply_ragdoll_impulse(launch_impulse * 0.75)
+	else:
+		_abort_hourly_household_routine()
+		if has_riot_helmet:
+			var swat_stun: float = maxf(eff_dmg * 1.45, 125.0)
+			apply_non_lethal_stun_damage(swat_stun, launch_impulse, by_peer_id, "vehicle_bumper", true)
+		elif eff_dmg >= 185.0:
+			eliminate_npc(launch_impulse, by_peer_id, "vehicle_bumper")
+		elif eff_dmg >= 28.0 or horiz.length() >= 2.6:
+			knockout_npc(launch_impulse, ko_duration_seconds, by_peer_id, "vehicle_bumper")
+		else:
+			apply_non_lethal_stun_damage(maxf(eff_dmg, 45.0), launch_impulse, by_peer_id, "vehicle_bumper", true)
+
+	_emit_vehicle_impact_noise(pos, 18.0, by_peer_id)
+
+	var stars_after: int = _get_wanted_stars()
+	if was_conscious:
+		_record_game_session_stat("times_spotted", 1.0)
+		if is_eliminated() or is_station_officer:
+			stars_after = _set_wanted_stars_to_swat()
+			_broadcast_police_dispatch(pos, stars_after, true)
+		else:
+			if stars_after < 2:
+				stars_after = _raise_wanted_stars_non_lethal()
+			_broadcast_police_dispatch(pos, stars_after, false)
+	elif is_eliminated():
+		stars_after = _set_wanted_stars_to_swat()
+		_broadcast_police_dispatch(pos, stars_after, true)
+
+	sync_hitboxes_to_visuals()
+	vehicle_impact_received.emit(self, launch_impulse, eff_dmg, by_peer_id)
+	return {
+		"handled": true,
+		"weapon_id": "vehicle_bumper",
+		"by_peer_id": by_peer_id,
+		"state": state,
+		"hp": hp,
+		"ko_hp": ko_hp,
+		"knocked_out": is_knocked_out(),
+		"eliminated": is_eliminated(),
+		"wanted_stars": stars_after,
+	}
+
+
+func _grant_brief_hitting_vehicle_exception(vehicle_node: Node) -> void:
+	if vehicle_node == null or not (vehicle_node is PhysicsBody3D) or not is_instance_valid(vehicle_node):
+		return
+	var v_body: PhysicsBody3D = vehicle_node as PhysicsBody3D
+	add_collision_exception_with(v_body)
+	if is_inside_tree() and get_tree() != null:
+		var weak_self: WeakRef = weakref(self)
+		var weak_v: WeakRef = weakref(v_body)
+		get_tree().create_timer(0.45).timeout.connect(func() -> void:
+			var s_obj: Object = weak_self.get_ref()
+			var v_obj: Object = weak_v.get_ref()
+			if s_obj is PhysicsBody3D and is_instance_valid(s_obj) and v_obj is PhysicsBody3D and is_instance_valid(v_obj):
+				(s_obj as PhysicsBody3D).remove_collision_exception_with(v_obj as PhysicsBody3D)
+		)
+
+
+func _play_vehicle_impact_sfx(pos: Vector3) -> void:
+	if is_inside_tree():
+		var sfx: Node = get_tree().root.get_node_or_null("SfxManager")
+		if sfx != null and "sfx_streams" in sfx and (sfx.get("sfx_streams") as Dictionary).has("vehicle_npc_impact"):
+			_play_sfx_3d("vehicle_npc_impact", pos, 0.5)
+	_play_sfx_3d("ragdoll_body_thud", pos, -0.5)
+
+
+func _emit_vehicle_impact_noise(pos: Vector3, radius: float, source_peer_id: int) -> void:
+	if not is_inside_tree():
+		return
+	var nb: Node = get_tree().root.get_node_or_null("NoiseBus")
+	if nb != null and nb.has_method("emit_noise"):
+		nb.call("emit_noise", pos, radius, "vehicle_impact", source_peer_id)
+
+
 func on_cheap_melee_deflected(impulse: Vector3, attacker_peer_id: int) -> void:
 	_check_station_attack_escalation(false)
 	_play_sfx_3d("armor_deflect", _safe_world_pos(), -3.0)
@@ -3094,7 +3395,7 @@ func _clamp_ragdoll_head_clear_of_walls() -> void:
 
 	var probe_dist: float = 1.72
 	var origin: Vector3 = global_position + Vector3(0.0, 0.35, 0.0)
-	var wall_mask: int = LAYER_WORLD_WALL | LAYER_DOOR_BREAKABLE
+	var wall_mask: int = LAYER_WORLD_WALL | LAYER_DOOR_BREAKABLE | LAYER_VEHICLE_BODY
 	var excl: Array[RID] = [get_rid()]
 
 	var q: PhysicsRayQueryParameters3D = PhysicsRayQueryParameters3D.create(
@@ -3294,18 +3595,22 @@ func _update_procedural_limb_poses(delta: float, horiz_spd: float) -> void:
 	if _right_leg_node != null:
 		_right_leg_node.rotation.x = -leg_wave
 
+	# Wall/Vehicle-hull arm tuck: prevent outstretched flashlight/weapon arms from ever poking through 14cm TeamVan3D steel walls!
+	var arm_tuck: float = _compute_front_wall_arm_tuck_ratio()
+
 	# 3. LeftArm pose (Guard/Police flashlight cone vs SWAT rifle support vs natural swing)
 	if _left_arm_node != null:
 		if role in [NPCRole.GUARD, NPCRole.POLICE] and flashlight_socket != null:
-			_left_arm_node.rotation.x = deg_to_rad(68.0) - leg_wave * 0.14
+			var target_la_x: float = deg_to_rad(68.0) - leg_wave * 0.14
+			_left_arm_node.rotation.x = lerpf(target_la_x, deg_to_rad(10.0), arm_tuck)
 			_left_arm_node.rotation.y = 0.0
 			_left_arm_node.rotation.z = 0.0
 		elif role == NPCRole.SWAT and state == State.COMBAT_CHASE:
-			_left_arm_node.rotation.x = deg_to_rad(74.0)
-			_left_arm_node.rotation.y = deg_to_rad(-22.0)
+			_left_arm_node.rotation.x = lerpf(deg_to_rad(74.0), deg_to_rad(14.0), arm_tuck)
+			_left_arm_node.rotation.y = deg_to_rad(-22.0) * (1.0 - arm_tuck)
 			_left_arm_node.rotation.z = 0.0
 		else:
-			_left_arm_node.rotation.x = -leg_wave * 0.75
+			_left_arm_node.rotation.x = -leg_wave * 0.75 * (1.0 - arm_tuck * 0.7)
 			_left_arm_node.rotation.y = 0.0
 			_left_arm_node.rotation.z = 0.0
 
@@ -3318,27 +3623,54 @@ func _update_procedural_limb_poses(delta: float, horiz_spd: float) -> void:
 		if _melee_swing_timer > 0.0:
 			var sw_p: float = 1.0 - clampf(_melee_swing_timer / 0.28, 0.0, 1.0)
 			var swing_deg: float = lerpf(118.0, 28.0, sw_p)
-			_right_arm_node.rotation.x = deg_to_rad(swing_deg)
+			_right_arm_node.rotation.x = lerpf(deg_to_rad(swing_deg), deg_to_rad(18.0), arm_tuck)
 			_right_arm_node.rotation.z = deg_to_rad(-14.0 * (1.0 - sw_p))
 		elif state == State.CALLING_POLICE_5S:
 			_right_arm_node.rotation.x = deg_to_rad(118.0)
 			_right_arm_node.rotation.z = deg_to_rad(-18.0)
 		elif role == NPCRole.SWAT:
 			if state == State.COMBAT_CHASE:
-				_right_arm_node.rotation.x = deg_to_rad(82.0) + recoil_pitch
+				_right_arm_node.rotation.x = lerpf(deg_to_rad(82.0) + recoil_pitch, deg_to_rad(16.0), arm_tuck)
 			else:
-				_right_arm_node.rotation.x = deg_to_rad(38.0) + leg_wave * 0.20
+				_right_arm_node.rotation.x = lerpf(deg_to_rad(38.0) + leg_wave * 0.20, deg_to_rad(12.0), arm_tuck)
 		elif role == NPCRole.POLICE:
 			var using_baton: bool = _should_police_hold_baton()
 			if state == State.COMBAT_CHASE and not using_baton:
-				_right_arm_node.rotation.x = deg_to_rad(82.0) + recoil_pitch
+				_right_arm_node.rotation.x = lerpf(deg_to_rad(82.0) + recoil_pitch, deg_to_rad(14.0), arm_tuck)
 			else:
-				_right_arm_node.rotation.x = deg_to_rad(32.0) + leg_wave * 0.35
+				_right_arm_node.rotation.x = lerpf(deg_to_rad(32.0) + leg_wave * 0.35, deg_to_rad(12.0), arm_tuck)
 		elif role == NPCRole.GUARD:
 			var base_guard_deg: float = 38.0 if state == State.COMBAT_CHASE else 24.0
-			_right_arm_node.rotation.x = deg_to_rad(base_guard_deg) + leg_wave * 0.42
+			_right_arm_node.rotation.x = lerpf(deg_to_rad(base_guard_deg) + leg_wave * 0.42, deg_to_rad(12.0), arm_tuck)
 		else:
-			_right_arm_node.rotation.x = leg_wave * 0.75
+			_right_arm_node.rotation.x = leg_wave * 0.75 * (1.0 - arm_tuck * 0.7)
+
+
+func _compute_front_wall_arm_tuck_ratio() -> float:
+	if visual_root == null or not is_inside_tree() or get_world_3d() == null:
+		return 0.0
+	var space: PhysicsDirectSpaceState3D = get_world_3d().direct_space_state
+	if space == null:
+		return 0.0
+	var b: Basis = visual_root.global_transform.basis
+	var fwd := Vector3(-b.z.x, 0.0, -b.z.z)
+	if fwd.length_squared() < 0.0004:
+		return 0.0
+	fwd = fwd.normalized()
+	var chest_pt: Vector3 = global_position + Vector3(0.0, 1.16, 0.0)
+	var q := PhysicsRayQueryParameters3D.create(
+		chest_pt,
+		chest_pt + fwd * 0.66,
+		LAYER_WORLD_WALL | LAYER_DOOR_BREAKABLE | LAYER_VEHICLE_BODY
+	)
+	q.collide_with_areas = false
+	q.collide_with_bodies = true
+	q.exclude = [get_rid()]
+	var hit: Dictionary = space.intersect_ray(q)
+	if hit.is_empty():
+		return 0.0
+	var hit_d: float = chest_pt.distance_to(hit["position"] as Vector3)
+	return clampf((0.66 - hit_d) / 0.38, 0.0, 1.0)
 
 
 func _should_police_hold_baton() -> bool:
@@ -3521,6 +3853,7 @@ func _rpc_spawn_cosmetic_projectile(kind_int: int, muzzle_pos: Vector3, aim_dir:
 
 
 func _update_physics_layers_for_state() -> void:
+	collision_mask = LAYER_WORLD_WALL | LAYER_DOOR_BREAKABLE | LAYER_VEHICLE_BODY
 	if is_being_carried:
 		collision_layer = 0
 		# Temporarily unmask Area3D hitboxes while held so player's InteractionRay hits HidingSpot3D / Van!
@@ -3650,6 +3983,21 @@ func _rpc_apply_client_weapon_hit(
 func _rpc_request_ziptie_on_host() -> void:
 	if is_network_authority() and state == State.KNOCKED_OUT:
 		apply_ziptie(-1)
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _rpc_request_vehicle_impact(
+	impulse: Vector3,
+	damage: float,
+	requester_peer_id: int
+) -> void:
+	if not is_network_authority():
+		return
+	var sender: int = multiplayer.get_remote_sender_id() if multiplayer != null else requester_peer_id
+	var pid: int = sender if sender > 0 else requester_peer_id
+	var clamped_imp: Vector3 = impulse.limit_length(18.0)
+	var clamped_dmg: float = clampf(damage, 10.0, 260.0)
+	_apply_vehicle_impact_authoritative(clamped_imp, clamped_dmg, pid)
 
 
 func _sync_major_state_to_peers(weapon_id: String) -> void:

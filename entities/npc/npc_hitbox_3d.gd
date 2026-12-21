@@ -83,6 +83,11 @@ func take_weapon_hit(hit_info: Dictionary = {}) -> Dictionary:
 		return _forward_hit_to_custom_owner(alt_owner, hit_info)
 
 	var weapon_id: String = _extract_weapon_id(hit_info)
+	if weapon_id in ["vehicle", "vehicle_bumper", "vehicle_impact", "stealable_car", "car_ram"]:
+		var v_peer: int = _extract_attacker_peer_id(hit_info)
+		var v_imp: Vector3 = _extract_impulse(hit_info, brain)
+		var v_dmg: float = _read_damage_prop(hit_info, null, 85.0)
+		return brain.apply_vehicle_impact(v_imp, v_dmg, v_peer if v_peer > 0 else 1)
 	var effective_is_head: bool = (
 		is_head
 		or bool(hit_info.get("is_head", false))
@@ -268,8 +273,57 @@ func apply_ping_highlight(duration: float = 5.0) -> void:
 		alt_owner.call("apply_ping_highlight", duration)
 
 
+func apply_vehicle_impact(
+	impulse: Vector3 = Vector3.ZERO,
+	damage: float = 85.0,
+	by_peer_id: int = 1,
+	vehicle_node: Node = null
+) -> Dictionary:
+	var brain: NPCBrain3D = _resolve_brain()
+	if brain != null:
+		return brain.apply_vehicle_impact(impulse, damage, by_peer_id, vehicle_node)
+	var alt_owner: Node3D = _resolve_custom_owner()
+	if alt_owner != null and alt_owner.has_method("apply_vehicle_impact"):
+		var res: Variant = alt_owner.call("apply_vehicle_impact", impulse, damage, by_peer_id, vehicle_node)
+		return res as Dictionary if res is Dictionary else {"handled": true}
+	return {"handled": false, "reason": "no_npc_brain"}
+
+
+func on_vehicle_impact(
+	impulse: Vector3 = Vector3.ZERO,
+	damage: float = 85.0,
+	by_peer_id: int = 1,
+	vehicle_node: Node = null
+) -> Dictionary:
+	return apply_vehicle_impact(impulse, damage, by_peer_id, vehicle_node)
+
+
+func take_vehicle_hit(
+	impulse: Vector3 = Vector3.ZERO,
+	damage: float = 85.0,
+	by_peer_id: int = 1,
+	vehicle_node: Node = null
+) -> Dictionary:
+	return apply_vehicle_impact(impulse, damage, by_peer_id, vehicle_node)
+
+
+func hit_by_vehicle(
+	impulse: Vector3 = Vector3.ZERO,
+	damage: float = 85.0,
+	by_peer_id: int = 1,
+	vehicle_node: Node = null
+) -> Dictionary:
+	return apply_vehicle_impact(impulse, damage, by_peer_id, vehicle_node)
+
+
 func _forward_hit_to_custom_owner(alt_owner: Node3D, hit_info: Dictionary) -> Dictionary:
 	var weapon_id: String = _extract_weapon_id(hit_info)
+	if weapon_id in ["vehicle", "vehicle_bumper", "vehicle_impact", "stealable_car", "car_ram"] and alt_owner.has_method("apply_vehicle_impact"):
+		var v_peer: int = _extract_attacker_peer_id(hit_info)
+		var v_imp: Vector3 = _extract_impulse_for_node(hit_info, alt_owner)
+		var v_dmg: float = _read_damage_prop(hit_info, null, 85.0)
+		var v_res: Variant = alt_owner.call("apply_vehicle_impact", v_imp, v_dmg, v_peer if v_peer > 0 else 1)
+		return v_res as Dictionary if v_res is Dictionary else {"handled": true}
 	var effective_is_head: bool = (
 		is_head
 		or bool(hit_info.get("is_head", false))

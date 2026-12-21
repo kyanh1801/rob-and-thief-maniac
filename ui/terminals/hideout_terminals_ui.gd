@@ -107,18 +107,23 @@ var is_open: bool = false
 var active_tab_index: int = 0
 var spawn_to_van_tray: bool = false
 var delivery_spawn_node: Node3D = null
+var active_command_van: Node3D = null
+var _default_delivery_spawn_node: Node3D = null
+var _suppress_tray_toggle_sfx: bool = false
 var _tray_spawn_seq: int = 0
 var _btn_shop_intel: Button = null
 
 @onready var root_control: Control = $RootControl
 @onready var window_card: PanelContainer = $RootControl/CenterContainer/WindowCard
+@onready var terminal_title_label: Label = get_node_or_null("RootControl/CenterContainer/WindowCard/MainVBox/HeaderRow/TerminalTitle") as Label
 @onready var wallet_header_label: Label = $RootControl/CenterContainer/WindowCard/MainVBox/HeaderRow/WalletHeaderLabel
 @onready var btn_close: Button = $RootControl/CenterContainer/WindowCard/MainVBox/HeaderRow/BtnClose
 
 @onready var btn_tab_shop: Button = $RootControl/CenterContainer/WindowCard/MainVBox/TabButtonsRow/BtnTabShop
 @onready var btn_tab_skills: Button = $RootControl/CenterContainer/WindowCard/MainVBox/TabButtonsRow/BtnTabSkills
 @onready var btn_tab_maps: Button = $RootControl/CenterContainer/WindowCard/MainVBox/TabButtonsRow/BtnTabMaps
-@onready var btn_tab_contracts: Button = $RootControl/CenterContainer/WindowCard/MainVBox/TabButtonsRow/BtnTabContracts
+@onready var btn_tab_contracts: Button = get_node_or_null("RootControl/CenterContainer/WindowCard/MainVBox/TabButtonsRow/BtnTabContracts") as Button
+@onready var btn_tab_van_upgrades: Button = get_node_or_null("RootControl/CenterContainer/WindowCard/MainVBox/TabButtonsRow/BtnTabVanUpgrades") as Button
 
 @onready var shop_view: VBoxContainer = $RootControl/CenterContainer/WindowCard/MainVBox/ContentStack/ShopView
 @onready var chk_deliver_tray: Button = $RootControl/CenterContainer/WindowCard/MainVBox/ContentStack/ShopView/ShopTopBar/ChkDeliverTray
@@ -131,14 +136,18 @@ var _btn_shop_intel: Button = null
 @onready var clue_summary_label: Label = $RootControl/CenterContainer/WindowCard/MainVBox/ContentStack/MapsView/ClueBanner/ClueSummaryLabel
 @onready var maps_list: VBoxContainer = $RootControl/CenterContainer/WindowCard/MainVBox/ContentStack/MapsView/MapsScroll/MapsList
 
-@onready var contracts_view: VBoxContainer = $RootControl/CenterContainer/WindowCard/MainVBox/ContentStack/ContractsView
-@onready var contracts_list: Container = $RootControl/CenterContainer/WindowCard/MainVBox/ContentStack/ContractsView/ContractsScroll/ContractsList
+@onready var contracts_view: VBoxContainer = get_node_or_null("RootControl/CenterContainer/WindowCard/MainVBox/ContentStack/ContractsView") as VBoxContainer
+@onready var contracts_list: Container = get_node_or_null("RootControl/CenterContainer/WindowCard/MainVBox/ContentStack/ContractsView/ContractsScroll/ContractsList") as Container
+
+@onready var van_upgrades_view: VBoxContainer = get_node_or_null("RootControl/CenterContainer/WindowCard/MainVBox/ContentStack/VanUpgradesView") as VBoxContainer
+@onready var van_upgrades_list: VBoxContainer = get_node_or_null("RootControl/CenterContainer/WindowCard/MainVBox/ContentStack/VanUpgradesView/VanUpgradesScroll/VanUpgradesList") as VBoxContainer
 
 @onready var feedback_label: Label = $RootControl/CenterContainer/WindowCard/MainVBox/FeedbackLabel
 
 
 func _ready() -> void:
 	add_to_group("hideout_terminals_ui")
+	_ensure_van_upgrades_tab_nodes()
 	_apply_base_styles()
 	btn_close.pressed.connect(close_terminal)
 	btn_tab_shop.pressed.connect(func() -> void:
@@ -158,12 +167,67 @@ func _ready() -> void:
 			AutoloadBridge.play_ui_click(get_tree())
 			switch_tab(3)
 		)
+	if btn_tab_van_upgrades != null:
+		btn_tab_van_upgrades.pressed.connect(func() -> void:
+			AutoloadBridge.play_ui_click(get_tree())
+			switch_tab(4)
+		)
 	chk_deliver_tray.toggled.connect(_on_deliver_tray_toggled)
 	_ensure_shop_insider_intel_button()
+	_connect_live_session_signals()
 	_refresh_deliver_tray_button()
 	root_control.visible = false
 	is_open = false
 	refresh_all_tabs()
+
+
+func _connect_live_session_signals() -> void:
+	var gs: Node = AutoloadBridge.get_autoload(get_tree(), "GameSession")
+	if gs != null and gs.has_signal("van_upgraded"):
+		var cb: Callable = Callable(self, "_on_external_van_upgraded")
+		if not gs.is_connected("van_upgraded", cb):
+			gs.connect("van_upgraded", cb)
+
+
+func _on_external_van_upgraded(_uid: String, _lv: int, _pid: int) -> void:
+	if is_open:
+		refresh_all_tabs()
+
+
+func _ensure_van_upgrades_tab_nodes() -> void:
+	if btn_tab_van_upgrades == null and btn_tab_shop != null and btn_tab_shop.get_parent() != null:
+		btn_tab_van_upgrades = Button.new()
+		btn_tab_van_upgrades.name = "BtnTabVanUpgrades"
+		btn_tab_van_upgrades.custom_minimum_size = Vector2(0.0, 40.0)
+		btn_tab_van_upgrades.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		btn_tab_van_upgrades.text = "5. NÂNG CẤP XE TẢI"
+		btn_tab_shop.get_parent().add_child(btn_tab_van_upgrades)
+
+	if van_upgrades_view == null and shop_view != null and shop_view.get_parent() != null:
+		van_upgrades_view = VBoxContainer.new()
+		van_upgrades_view.name = "VanUpgradesView"
+		van_upgrades_view.visible = false
+		van_upgrades_view.set_anchors_preset(Control.PRESET_FULL_RECT)
+		van_upgrades_view.add_theme_constant_override("separation", 8)
+
+		var note_lbl: Label = Label.new()
+		note_lbl.name = "VanUpgradesNote"
+		note_lbl.text = "Nâng cấp Xe Tải Chỉ Huy áp dụng cho toàn bộ đội hình ở cả Căn Cứ lẫn ngay tại trận Phi Vụ Đêm (đồng bộ Co-op trực tiếp):"
+		note_lbl.add_theme_font_size_override("font_size", 13)
+		note_lbl.add_theme_color_override("font_color", UIThemeBuilder.ACCENT_GREEN)
+		van_upgrades_view.add_child(note_lbl)
+
+		var sc: ScrollContainer = ScrollContainer.new()
+		sc.name = "VanUpgradesScroll"
+		sc.size_flags_vertical = Control.SIZE_EXPAND_FILL
+		van_upgrades_view.add_child(sc)
+
+		van_upgrades_list = VBoxContainer.new()
+		van_upgrades_list.name = "VanUpgradesList"
+		van_upgrades_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		van_upgrades_list.add_theme_constant_override("separation", 10)
+		sc.add_child(van_upgrades_list)
+		shop_view.get_parent().add_child(van_upgrades_view)
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -178,18 +242,37 @@ func _unhandled_input(event: InputEvent) -> void:
 
 func _on_deliver_tray_toggled(pressed: bool) -> void:
 	spawn_to_van_tray = pressed
-	AutoloadBridge.play_ui_click(get_tree())
+	if not _suppress_tray_toggle_sfx:
+		AutoloadBridge.play_ui_click(get_tree())
+	_refresh_deliver_tray_button()
+
+
+func _set_tray_toggle_silent(enabled: bool) -> void:
+	spawn_to_van_tray = enabled
+	if chk_deliver_tray != null:
+		_suppress_tray_toggle_sfx = true
+		chk_deliver_tray.button_pressed = enabled
+		_suppress_tray_toggle_sfx = false
 	_refresh_deliver_tray_button()
 
 
 func _refresh_deliver_tray_button() -> void:
 	if chk_deliver_tray == null:
 		return
+	var in_van_mode: bool = (active_command_van != null and is_instance_valid(active_command_van))
 	if spawn_to_van_tray:
-		chk_deliver_tray.text = "☑ ĐANG BẬT: Xuất ra Bàn Nhận Đồ (chất lên Xe Tải)"
+		chk_deliver_tray.text = (
+			"[DANG BAT] Xuất thẳng lên Khay Tiếp Tế Trong Xe Tải"
+			if in_van_mode
+			else "[DANG BAT] Xuất ra Bàn Nhận Đồ (chất lên Xe Tải)"
+		)
 		UIThemeBuilder.style_button(chk_deliver_tray, UIThemeBuilder.ACCENT_GREEN, Color(0.10, 0.28, 0.16, 0.96), 13)
 	else:
-		chk_deliver_tray.text = "☐ Xuất ra Bàn Nhận Đồ (để chất sẵn lên Xe Tải)"
+		chk_deliver_tray.text = (
+			"[ ] Xuất lên Khay Tiếp Tế Trong Xe (Tắt = vào Túi Hotbar)"
+			if in_van_mode
+			else "[ ] Xuất ra Bàn Nhận Đồ (để chất sẵn lên Xe Tải)"
+		)
 		UIThemeBuilder.style_button(chk_deliver_tray, UIThemeBuilder.ACCENT_GOLD, Color(0.16, 0.19, 0.26, 0.95), 13)
 
 
@@ -199,6 +282,50 @@ func _apply_base_styles() -> void:
 
 
 func open_terminal(tab_idx: int = 0) -> void:
+	if _default_delivery_spawn_node == null and delivery_spawn_node != null and active_command_van == null:
+		_default_delivery_spawn_node = delivery_spawn_node
+	active_command_van = null
+	if _default_delivery_spawn_node != null and is_instance_valid(_default_delivery_spawn_node):
+		delivery_spawn_node = _default_delivery_spawn_node
+	if terminal_title_label != null:
+		terminal_title_label.text = "HỆ THỐNG ĐIỀU HÀNH CĂN CỨ"
+	_refresh_deliver_tray_button()
+	_open_modal_common(tab_idx)
+
+
+func open_for_van(van_node: Node3D, tab_idx: int = 0) -> void:
+	var tray: Node3D = null
+	if van_node != null and van_node.has_method("get_supply_tray_node"):
+		tray = van_node.call("get_supply_tray_node") as Node3D
+	open_van_command_terminal(van_node, tab_idx, tray)
+
+
+func open_van_ops_terminal(tab_idx: int = 0, van_node: Node3D = null, tray_node: Node3D = null) -> void:
+	open_van_command_terminal(van_node, tab_idx, tray_node)
+
+
+func open_van_command_terminal(van_node: Node3D, tab_idx: int = 0, tray_node: Node3D = null) -> void:
+	if _default_delivery_spawn_node == null and delivery_spawn_node != null and active_command_van == null:
+		_default_delivery_spawn_node = delivery_spawn_node
+	active_command_van = van_node
+	if tray_node != null and is_instance_valid(tray_node):
+		delivery_spawn_node = tray_node
+	elif van_node != null and is_instance_valid(van_node) and van_node.has_method("get_supply_tray_node"):
+		delivery_spawn_node = van_node.call("get_supply_tray_node") as Node3D
+
+	var gs: Node = AutoloadBridge.get_autoload(get_tree(), "GameSession")
+	var in_heist_night: bool = (gs != null and "is_in_heist_night" in gs and bool(gs.get("is_in_heist_night")))
+	if terminal_title_label != null:
+		if in_heist_night or (van_node != null and "is_in_hideout" in van_node and not bool(van_node.get("is_in_hideout"))):
+			terminal_title_label.text = "BÀN CHỈ HUY XE TẢI DÃ CHIẾN — TIẾP TẾ & NÂNG CẤP TẠI TRẬN"
+		else:
+			terminal_title_label.text = "BÀN CHỈ HUY XE TẢI ĐỘI — KHOANG TIẾP TẾ & NÂNG CẤP XE"
+
+	_set_tray_toggle_silent(true)
+	_open_modal_common(tab_idx)
+
+
+func _open_modal_common(tab_idx: int) -> void:
 	is_open = true
 	root_control.visible = true
 	AutoloadBridge.play_ui_click(get_tree())
@@ -219,37 +346,46 @@ func close_terminal() -> void:
 
 
 func switch_tab(tab_idx: int) -> void:
-	active_tab_index = clampi(tab_idx, 0, 3)
+	active_tab_index = clampi(tab_idx, 0, 4)
 	shop_view.visible = (active_tab_index == 0)
 	skills_view.visible = (active_tab_index == 1)
 	maps_view.visible = (active_tab_index == 2)
 	if contracts_view != null:
 		contracts_view.visible = (active_tab_index == 3)
+	if van_upgrades_view != null:
+		van_upgrades_view.visible = (active_tab_index == 4)
 
 	UIThemeBuilder.style_button(
 		btn_tab_shop,
 		UIThemeBuilder.ACCENT_GOLD if active_tab_index == 0 else UIThemeBuilder.BORDER_MUTED,
 		Color(0.22, 0.18, 0.08, 0.96) if active_tab_index == 0 else UIThemeBuilder.BG_CARD,
-		14
+		13
 	)
 	UIThemeBuilder.style_button(
 		btn_tab_skills,
 		UIThemeBuilder.ACCENT_CYAN if active_tab_index == 1 else UIThemeBuilder.BORDER_MUTED,
 		Color(0.08, 0.20, 0.28, 0.96) if active_tab_index == 1 else UIThemeBuilder.BG_CARD,
-		14
+		13
 	)
 	UIThemeBuilder.style_button(
 		btn_tab_maps,
 		UIThemeBuilder.ACCENT_GREEN if active_tab_index == 2 else UIThemeBuilder.BORDER_MUTED,
 		Color(0.09, 0.24, 0.16, 0.96) if active_tab_index == 2 else UIThemeBuilder.BG_CARD,
-		14
+		13
 	)
 	if btn_tab_contracts != null:
 		UIThemeBuilder.style_button(
 			btn_tab_contracts,
 			UIThemeBuilder.ACCENT_PURPLE if active_tab_index == 3 else UIThemeBuilder.BORDER_MUTED,
 			Color(0.19, 0.10, 0.26, 0.96) if active_tab_index == 3 else UIThemeBuilder.BG_CARD,
-			14
+			13
+		)
+	if btn_tab_van_upgrades != null:
+		UIThemeBuilder.style_button(
+			btn_tab_van_upgrades,
+			UIThemeBuilder.ACCENT_GREEN if active_tab_index == 4 else UIThemeBuilder.BORDER_MUTED,
+			Color(0.08, 0.24, 0.20, 0.96) if active_tab_index == 4 else UIThemeBuilder.BG_CARD,
+			13
 		)
 	refresh_all_tabs()
 
@@ -263,6 +399,7 @@ func refresh_all_tabs() -> void:
 	_populate_skills_tab(peer_id, wallet)
 	_populate_maps_tab(peer_id, wallet)
 	_populate_contracts_tab(peer_id, wallet)
+	_populate_van_upgrades_tab(peer_id, wallet)
 
 
 func _set_feedback(msg: String, is_err: bool = false) -> void:
@@ -425,6 +562,17 @@ func _populate_shop_tab(peer_id: int, wallet: int) -> void:
 		shop_grid.add_child(card)
 
 
+func purchase_shop_item_from_ui(item_id: String) -> bool:
+	var entry: Dictionary = _resolve_shop_entry_from_registry(item_id, "Trang bị")
+	var price: int = int(entry.get("price", 100))
+	var peer_id: int = AutoloadBridge.get_local_peer_id(get_tree())
+	var before_wallet: int = AutoloadBridge.get_wallet_cash(get_tree(), peer_id)
+	if before_wallet < price:
+		return false
+	_on_buy_shop_item(item_id, String(entry.get("name", item_id)), price)
+	return AutoloadBridge.get_wallet_cash(get_tree(), peer_id) < before_wallet
+
+
 func _on_buy_shop_item(item_id: String, item_name: String, price: int) -> void:
 	AutoloadBridge.play_ui_click(get_tree())
 	var peer_id: int = AutoloadBridge.get_local_peer_id(get_tree())
@@ -489,9 +637,14 @@ func _on_buy_shop_item(item_id: String, item_name: String, price: int) -> void:
 					pps.call("add_ammo", peer_id, atype, msize)
 
 	_request_synced_tray_spawn(item_id, peer_id)
+	var tray_dest_vi: String = (
+		"Khay Tiếp Tế bên trong Xe Tải Chỉ Huy"
+		if (active_command_van != null and is_instance_valid(active_command_van))
+		else "Bàn Nhận Đồ cạnh máy tính"
+	)
 	_set_feedback(
-		"✓ Đã mua %s (-$%d): Đã xuất hàng ra Bàn Nhận Đồ cạnh máy tính (hàng hợp pháp, chất sẵn lên Xe Tải được)!"
-		% [item_name, price],
+		"Đã mua %s (-$%d): Đã xuất hàng ra %s (hàng hợp pháp, bảo toàn khi rút lui)!"
+		% [item_name, price, tray_dest_vi],
 		false
 	)
 	refresh_all_tabs()
@@ -547,6 +700,15 @@ func _deliver_purchased_item(pps: Node, peer_id: int, item_id: String) -> String
 
 
 func _request_synced_tray_spawn(item_id: String, buyer_peer_id: int) -> bool:
+	var target_van: Node = null
+	if active_command_van != null and is_instance_valid(active_command_van):
+		target_van = active_command_van
+	elif is_inside_tree() and get_tree() != null and not get_tree().get_nodes_in_group("heist_map").is_empty():
+		target_van = get_tree().get_first_node_in_group("team_van")
+
+	if target_van != null and target_van.has_method("request_supply_tray_delivery"):
+		return bool(target_van.call("request_supply_tray_delivery", item_id, buyer_peer_id))
+
 	var nm: Node = AutoloadBridge.get_autoload(get_tree(), "NetworkManager")
 	var is_online: bool = (
 		nm != null
@@ -851,16 +1013,24 @@ func _populate_maps_tab(peer_id: int, wallet: int) -> void:
 			action_row.add_child(lock_lbl)
 
 		if unlocked:
+			var in_heist_now: bool = (gs != null and "is_in_heist_night" in gs and bool(gs.get("is_in_heist_night")))
 			var status_ok: Label = Label.new()
 			status_ok.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-			status_ok.text = "✓ Đã mở khóa — Sẵn sàng xuất phát (21:00 -> 07:00)"
+			status_ok.text = (
+				"Đang thực hiện ca phi vụ đêm — Dùng Bảng Rút Lui ở cửa sau Xe Tải để về Căn cứ"
+				if in_heist_now
+				else "Đã mở khóa — Sẵn sàng xuất phát (21:00 -> 07:00)"
+			)
 			status_ok.add_theme_font_size_override("font_size", 13)
-			status_ok.add_theme_color_override("font_color", UIThemeBuilder.ACCENT_GREEN)
+			status_ok.add_theme_color_override("font_color", UIThemeBuilder.ACCENT_CYAN if in_heist_now else UIThemeBuilder.ACCENT_GREEN)
 			action_row.add_child(status_ok)
 
 			var btn_launch: Button = Button.new()
 			btn_launch.custom_minimum_size = Vector2(260.0, 40.0)
-			if is_host:
+			if in_heist_now:
+				btn_launch.text = "ĐANG TRONG CA PHI VỤ ĐÊM"
+				btn_launch.disabled = true
+			elif is_host:
 				btn_launch.text = "BẮT ĐẦU PHI VỤ ĐÊM (21:00)"
 				btn_launch.disabled = false
 			else:
@@ -1220,5 +1390,264 @@ func accept_bounty_contract_from_ui(contract_id: String) -> bool:
 		return true
 
 	_set_feedback(err_reason, true)
+	refresh_all_tabs()
+	return false
+
+
+func _get_van_upgrades_catalog(gs: Node) -> Array[Dictionary]:
+	if gs != null and gs.has_method("get_van_upgrade_catalog"):
+		var raw_v: Variant = gs.call("get_van_upgrade_catalog")
+		if raw_v is Array and not (raw_v as Array).is_empty():
+			var out: Array[Dictionary] = []
+			for entry_v: Variant in (raw_v as Array):
+				if entry_v is Dictionary:
+					out.append(entry_v as Dictionary)
+			if not out.is_empty():
+				return out
+	return [
+		{
+			"id": "armored_cargo_shelves",
+			"display_name_vi": "Giá Đỡ Đệm Chống Sốc & Gia Cố Khoang Hàng",
+			"max_level": 2,
+			"costs": [160, 280],
+			"description_vi": "Cấp 1: Phục hồi +15% độ mới cho đồ dễ vỡ chất lên Xe Tải + thưởng +8% hàng rút an toàn | Cấp 2: Phục hồi +30% độ mới, thưởng +15% & Hộc Khóa Bọc Thép giữ lại 1 món giá trị nhất khi cả đội bị bắt!",
+		},
+		{
+			"id": "field_scanner_radar",
+			"display_name_vi": "Radar Quét Tần Số Cảnh Sát & Nội Gián Dã Chiến",
+			"max_level": 2,
+			"costs": [175, 310],
+			"description_vi": "Cấp 1: Anten mái xe rút ngắn thời gian cắt đuôi Sao Truy Nã nhanh hơn +20% & hiện Telemetry Truy Nã trong xe | Cấp 2: Cắt đuôi nhanh hơn +35% & tự động kích hoạt Mật Báo Nội Gián miễn phí mỗi đêm!",
+		},
+		{
+			"id": "quick_extract_booster",
+			"display_name_vi": "Động Cơ Tăng Áp & Tời Bốc Hàng Nhanh",
+			"max_level": 2,
+			"costs": [150, 270],
+			"description_vi": "Cấp 1: Mở rộng bán kính hút đồ cốp xe hơi sang Xe Tải (6.5m -> 10.5m) + thưởng +$45 Rút Lui Nhanh | Cấp 2: Bán kính tời hút cốp xe 14.5m, bật Đèn Pha Hậu Sân Bốc Hàng & thưởng +$95 Rút Lui Nhanh!",
+		},
+	]
+
+
+func _populate_van_upgrades_tab(_peer_id: int, wallet: int) -> void:
+	if van_upgrades_list == null:
+		return
+	for child: Node in van_upgrades_list.get_children():
+		child.queue_free()
+
+	var gs: Node = AutoloadBridge.get_autoload(get_tree(), "GameSession")
+	var catalog: Array[Dictionary] = _get_van_upgrades_catalog(gs)
+
+	for u_def: Dictionary in catalog:
+		var uid: String = String(u_def.get("id", ""))
+		var uname: String = String(u_def.get("display_name_vi", uid))
+		var udesc: String = String(u_def.get("description_vi", ""))
+		var max_lv: int = maxi(1, int(u_def.get("max_level", 2)))
+		var cur_lv: int = 0
+		if gs != null and gs.has_method("get_van_upgrade_level"):
+			cur_lv = clampi(int(gs.call("get_van_upgrade_level", uid)), 0, max_lv)
+
+		var next_cost: int = -1
+		if gs != null and gs.has_method("get_van_upgrade_cost"):
+			next_cost = int(gs.call("get_van_upgrade_cost", uid))
+		elif cur_lv < max_lv and u_def.get("costs") is Array:
+			var c_arr: Array = u_def.get("costs") as Array
+			if cur_lv < c_arr.size():
+				next_cost = int(c_arr[cur_lv])
+
+		var row_card: PanelContainer = PanelContainer.new()
+		row_card.name = "VanUpgradeCard_%s" % uid
+		var border_c: Color = UIThemeBuilder.ACCENT_GREEN if cur_lv >= max_lv else (UIThemeBuilder.ACCENT_CYAN if cur_lv > 0 else UIThemeBuilder.BORDER_MUTED)
+		UIThemeBuilder.style_panel(row_card, UIThemeBuilder.BG_CARD, border_c, 2 if cur_lv > 0 else 1, 8, 12)
+
+		var hbox: HBoxContainer = HBoxContainer.new()
+		hbox.add_theme_constant_override("separation", 14)
+
+		var info_v: VBoxContainer = VBoxContainer.new()
+		info_v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		info_v.add_theme_constant_override("separation", 5)
+
+		var title_lbl: Label = Label.new()
+		title_lbl.text = "%s   [Cấp %d / %d]" % [uname, cur_lv, max_lv]
+		title_lbl.add_theme_font_size_override("font_size", 16)
+		title_lbl.add_theme_color_override(
+			"font_color",
+			UIThemeBuilder.ACCENT_GREEN if cur_lv >= max_lv else UIThemeBuilder.ACCENT_GOLD
+		)
+		info_v.add_child(title_lbl)
+
+		var desc_lbl: Label = Label.new()
+		desc_lbl.text = udesc
+		desc_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		desc_lbl.add_theme_font_size_override("font_size", 12)
+		desc_lbl.add_theme_color_override("font_color", UIThemeBuilder.TEXT_SECONDARY)
+		info_v.add_child(desc_lbl)
+		hbox.add_child(info_v)
+
+		var up_btn: Button = Button.new()
+		up_btn.name = "BtnVanUpgrade_%s" % uid
+		up_btn.custom_minimum_size = Vector2(220.0, 46.0)
+		if cur_lv >= max_lv:
+			up_btn.text = "[ĐÃ ĐẠT CẤP TỐI ĐA]"
+			up_btn.disabled = true
+			UIThemeBuilder.style_button(up_btn, UIThemeBuilder.ACCENT_GREEN, UIThemeBuilder.BG_DARK, 13)
+		else:
+			up_btn.text = "Nâng lên Cấp %d ($%d)" % [cur_lv + 1, maxi(next_cost, 0)]
+			up_btn.disabled = (next_cost <= 0 or wallet < next_cost)
+			UIThemeBuilder.style_button(up_btn, UIThemeBuilder.ACCENT_GREEN, Color(0.08, 0.24, 0.18, 0.96), 14)
+			var cap_uid: String = uid
+			var cap_uname: String = uname
+			up_btn.pressed.connect(func() -> void: purchase_van_upgrade_from_ui(cap_uid, cap_uname))
+
+		hbox.add_child(up_btn)
+		row_card.add_child(hbox)
+		van_upgrades_list.add_child(row_card)
+
+	_append_van_telemetry_status_card(gs)
+
+
+func _append_van_telemetry_status_card(gs: Node) -> void:
+	if van_upgrades_list == null:
+		return
+
+	var target_van: Node = null
+	if active_command_van != null and is_instance_valid(active_command_van):
+		target_van = active_command_van
+	elif is_inside_tree() and get_tree() != null:
+		target_van = get_tree().get_first_node_in_group("team_van")
+
+	var stolen_cnt: int = 0
+	var stolen_val: int = 0
+	var gear_cnt: int = 0
+	if target_van != null and target_van.has_method("get_cargo_tally_summary"):
+		var csum: Dictionary = target_van.call("get_cargo_tally_summary") as Dictionary
+		stolen_cnt = int(csum.get("stolen_count", 0))
+		stolen_val = int(csum.get("stolen_value", 0))
+		gear_cnt = int(csum.get("gear_count", 0))
+
+	var shelves_lv: int = 0
+	var radar_lv: int = 0
+	var extract_lv: int = 0
+	var cond_restore: int = 0
+	var sec_bonus_pct: int = 0
+	var evasion_pct: int = 0
+	var winch_radius: float = 6.5
+	var extract_cash: int = 0
+	if gs != null:
+		if gs.has_method("get_van_upgrade_level"):
+			shelves_lv = int(gs.call("get_van_upgrade_level", "armored_cargo_shelves"))
+			radar_lv = int(gs.call("get_van_upgrade_level", "field_scanner_radar"))
+			extract_lv = int(gs.call("get_van_upgrade_level", "quick_extract_booster"))
+		if gs.has_method("get_van_cargo_condition_restore_pct"):
+			cond_restore = roundi(float(gs.call("get_van_cargo_condition_restore_pct")))
+		if gs.has_method("get_van_cargo_secured_bonus_pct"):
+			sec_bonus_pct = roundi(float(gs.call("get_van_cargo_secured_bonus_pct")) * 100.0)
+		if gs.has_method("get_van_wanted_evasion_speed_multiplier"):
+			evasion_pct = roundi((float(gs.call("get_van_wanted_evasion_speed_multiplier")) - 1.0) * 100.0)
+		if gs.has_method("get_van_trunk_unload_radius"):
+			winch_radius = float(gs.call("get_van_trunk_unload_radius"))
+		if gs.has_method("get_van_quick_extract_bonus_cash"):
+			extract_cash = int(gs.call("get_van_quick_extract_bonus_cash"))
+
+	var status_card: PanelContainer = PanelContainer.new()
+	status_card.name = "VanTelemetryStatusCard"
+	UIThemeBuilder.style_panel(status_card, Color(0.05, 0.11, 0.14, 0.96), UIThemeBuilder.ACCENT_CYAN, 2, 8, 12)
+
+	var v_outer: VBoxContainer = VBoxContainer.new()
+	v_outer.add_theme_constant_override("separation", 8)
+
+	var hdr_row: HBoxContainer = HBoxContainer.new()
+	var hdr_lbl: Label = Label.new()
+	hdr_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	hdr_lbl.text = "TRẠNG THÁI XE TẢI CHỈ HUY & KHOANG TIẾP TẾ DÃ CHIẾN"
+	hdr_lbl.add_theme_font_size_override("font_size", 15)
+	hdr_lbl.add_theme_color_override("font_color", UIThemeBuilder.ACCENT_CYAN)
+	hdr_row.add_child(hdr_lbl)
+
+	var total_lv: int = shelves_lv + radar_lv + extract_lv
+	var badge_lbl: Label = Label.new()
+	badge_lbl.text = "[TỔNG CẤP ĐỘ NÂNG CẤP XE: %d / 6]" % total_lv
+	badge_lbl.add_theme_font_size_override("font_size", 13)
+	badge_lbl.add_theme_color_override("font_color", UIThemeBuilder.ACCENT_GREEN if total_lv > 0 else UIThemeBuilder.ACCENT_GOLD)
+	hdr_row.add_child(badge_lbl)
+	v_outer.add_child(hdr_row)
+
+	var cols_grid: GridContainer = GridContainer.new()
+	cols_grid.columns = 3
+	cols_grid.add_theme_constant_override("h_separation", 12)
+	cols_grid.add_theme_constant_override("v_separation", 6)
+
+	var lockbox_txt: String = "ĐÃ KÍCH HOẠT (Bảo vệ 1 món đắt nhất)" if shelves_lv >= 2 else "Chưa lắp (Yêu cầu Kệ Hàng Cấp 2)"
+	var auto_intel_txt: String = "TỰ ĐỘNG MẬT BÁO MỖI ĐÊM" if radar_lv >= 2 else ("Đang quét Telemetry Truy Nã" if radar_lv == 1 else "Chế độ cơ bản")
+	var tray_mode_txt: String = "ĐANG BẬT — Xuất thẳng lên Khay Tiếp Tế trong xe" if spawn_to_van_tray else "Xuất trực tiếp vào Túi Hotbar / Đai Phụ Trợ"
+
+	var col_specs: Array[Dictionary] = [
+		{
+			"title": "1. KHOANG HÀNG TRÊN XE",
+			"color": UIThemeBuilder.ACCENT_GOLD,
+			"body": "Chiến lợi phẩm: %d món ($%d)\nTrang bị tiếp tế: %d món hợp pháp\nKhay Tiếp Tế: %s" % [stolen_cnt, stolen_val, gear_cnt, tray_mode_txt],
+		},
+		{
+			"title": "2. GIÁP KỆ & RADAR MÁI",
+			"color": UIThemeBuilder.ACCENT_GREEN,
+			"body": "Đệm phục hồi đồ dễ vỡ: +%d%% (+%d%% thưởng rút)\nHộc khóa chống Wipe: %s\nCắt đuôi Truy Nã: +%d%% (%s)" % [cond_restore, sec_bonus_pct, lockbox_txt, evasion_pct, auto_intel_txt],
+		},
+		{
+			"title": "3. TỜI HÚT CỐP & RÚT QUÂN",
+			"color": UIThemeBuilder.ACCENT_CYAN,
+			"body": "Bán kính hút cốp xe hơi: %.1fm\nThưởng rút quân an toàn: +$%d\nĐèn pha sân bốc hàng: %s" % [winch_radius, extract_cash, "ĐANG SÁNG (Cấp 2)" if extract_lv >= 2 else "Mở ở Cấp 2"],
+		},
+	]
+
+	for cspec: Dictionary in col_specs:
+		var sub_panel: PanelContainer = PanelContainer.new()
+		sub_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		UIThemeBuilder.style_panel(sub_panel, Color(0.08, 0.14, 0.19, 0.94), UIThemeBuilder.BORDER_MUTED, 1, 6, 8)
+		var sv: VBoxContainer = VBoxContainer.new()
+		sv.add_theme_constant_override("separation", 4)
+		var st: Label = Label.new()
+		st.text = String(cspec["title"])
+		st.add_theme_font_size_override("font_size", 13)
+		st.add_theme_color_override("font_color", cspec["color"] as Color)
+		sv.add_child(st)
+		var sb: Label = Label.new()
+		sb.text = String(cspec["body"])
+		sb.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		sb.add_theme_font_size_override("font_size", 11)
+		sb.add_theme_color_override("font_color", UIThemeBuilder.TEXT_SECONDARY)
+		sv.add_child(sb)
+		sub_panel.add_child(sv)
+		cols_grid.add_child(sub_panel)
+
+	v_outer.add_child(cols_grid)
+	status_card.add_child(v_outer)
+	van_upgrades_list.add_child(status_card)
+
+
+func purchase_van_upgrade_from_ui(upgrade_id: String, upgrade_name_vi: String = "") -> bool:
+	AutoloadBridge.play_ui_click(get_tree())
+	var gs: Node = AutoloadBridge.get_autoload(get_tree(), "GameSession")
+	var peer_id: int = AutoloadBridge.get_local_peer_id(get_tree())
+	if gs == null or not gs.has_method("purchase_van_upgrade"):
+		return false
+
+	var res_v: Variant = gs.call("purchase_van_upgrade", peer_id, upgrade_id)
+	var ok: bool = false
+	var new_lv: int = 0
+	if res_v is Dictionary:
+		var rd: Dictionary = res_v as Dictionary
+		ok = bool(rd.get("ok", rd.get("success", false)))
+		new_lv = int(rd.get("new_level", rd.get("level", 0)))
+
+	if ok:
+		for van_n: Node in get_tree().get_nodes_in_group("team_van"):
+			if van_n != null and is_instance_valid(van_n) and van_n.has_method("apply_van_upgrade"):
+				van_n.call("apply_van_upgrade", upgrade_id, new_lv)
+		var label_str: String = upgrade_name_vi if not upgrade_name_vi.is_empty() else upgrade_id
+		_set_feedback("Đã nâng cấp Xe Tải Chỉ Huy: %s -> Cấp %d!" % [label_str, new_lv], false)
+		refresh_all_tabs()
+		return true
+
+	_set_feedback("Chưa thể nâng cấp %s (kiểm tra số dư Ví Riêng hoặc cấp tối đa)!" % (upgrade_name_vi if not upgrade_name_vi.is_empty() else upgrade_id), true)
 	refresh_all_tabs()
 	return false

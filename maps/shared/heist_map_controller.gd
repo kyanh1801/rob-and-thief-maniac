@@ -16,10 +16,10 @@ const AlarmNoteScript: GDScript = preload("res://maps/shared/alarm_code_note_3d.
 @export_enum("suburb_01", "mansion_district", "secret_vault") var map_preset: String = "suburb_01"
 
 const SPAWN_OFFSETS_FROM_VAN: Array[Vector3] = [
-	Vector3(3.4, 0.25, -0.8),
-	Vector3(3.4, 0.25, 1.4),
-	Vector3(5.0, 0.25, -0.8),
-	Vector3(5.0, 0.25, 1.4),
+	Vector3(-1.15, 0.25, 5.85),
+	Vector3(1.15, 0.25, 5.85),
+	Vector3(3.15, 0.25, 3.85),
+	Vector3(-3.15, 0.25, 3.85),
 ]
 
 @onready var team_van: TeamVan3D = get_node_or_null("TeamVan3D") as TeamVan3D
@@ -41,6 +41,7 @@ func _ready() -> void:
 		team_van.is_in_hideout = false
 		if not team_van.early_retreat_pressed.is_connected(_on_early_retreat_pressed):
 			team_van.early_retreat_pressed.connect(_on_early_retreat_pressed)
+	_ensure_mobile_van_terminals_ui()
 
 	var gs: Node = AutoloadBridge.get_autoload(get_tree(), "GameSession")
 	if gs != null and gs.has_signal("night_ended"):
@@ -147,6 +148,40 @@ func _spawn_players_near_van() -> void:
 	MapSessionSpawner.spawn_players_if_live_session(self, pts)
 
 
+func _ensure_mobile_van_terminals_ui() -> void:
+	var term_ui: Node = get_node_or_null("HideoutTerminalsUI")
+	if term_ui == null and is_inside_tree() and get_tree() != null:
+		term_ui = get_tree().get_first_node_in_group("hideout_terminals_ui")
+	if term_ui == null:
+		var tui_path: String = "res://ui/terminals/hideout_terminals_ui.tscn"
+		if ResourceLoader.exists(tui_path):
+			var tui_ps: PackedScene = load(tui_path) as PackedScene
+			if tui_ps != null:
+				term_ui = tui_ps.instantiate()
+				if term_ui != null:
+					term_ui.name = "HideoutTerminalsUI"
+					add_child(term_ui)
+
+	if term_ui != null and team_van != null:
+		var drop_marker: Node3D = null
+		if team_van.has_method("get_supply_drop_marker"):
+			drop_marker = team_van.call("get_supply_drop_marker") as Node3D
+		if drop_marker == null:
+			for cand_name: String in ["SupplyDropTray", "SupplyTray", "SupplyDropSpawn", "VanSupplySpawn", "VanSupplyDeliverySpawn"]:
+				var found_m: Node = team_van.find_child(cand_name, true, false)
+				if found_m is Node3D:
+					drop_marker = found_m as Node3D
+					break
+		if drop_marker == null:
+			var fallback_m: Marker3D = Marker3D.new()
+			fallback_m.name = "VanSupplyDeliverySpawn"
+			fallback_m.position = Vector3(-0.62, 1.38, -0.15)
+			team_van.add_child(fallback_m)
+			drop_marker = fallback_m
+		if "delivery_spawn_node" in term_ui:
+			term_ui.set("delivery_spawn_node", drop_marker)
+
+
 func _restore_pre_heist_van_cargo() -> void:
 	if team_van == null:
 		return
@@ -251,8 +286,9 @@ func _build_environment_and_architecture() -> void:
 		"secret_vault":
 			_build_secret_vault_geometry(arch)
 
-	# Spawn NightCelestialDome AFTER DistrictArchitecture so DistrictWindGrass remains MultiMesh[0] for headless QA!
+	# Spawn NightCelestialDome & DistantNightSkyline AFTER DistrictArchitecture so DistrictWindGrass remains MultiMesh[0] for headless QA!
 	MapArchBuilder.add_night_sky_moon_and_stars(self)
+	MapArchBuilder.add_distant_night_horizon_ring(self)
 
 
 func _build_street_spine(arch: Node3D, z_terrain_min: float, road_north_cutoff_z: float, z_max: float) -> void:
@@ -272,23 +308,39 @@ func _build_street_spine(arch: Node3D, z_terrain_min: float, road_north_cutoff_z
 
 	var terrain_span: float = z_max - z_terrain_min
 	var terrain_mid: float = (z_terrain_min + z_max) * 0.5
-	MapArchBuilder.add_static_box(
-		arch, "GroundTerrain", Vector3(0.0, -0.3, terrain_mid), Vector3(112.0, 0.6, terrain_span + 28.0), grass_mat, true, false
+	MapArchBuilder.tag_footstep_surface(
+		MapArchBuilder.add_static_box(
+			arch, "GroundTerrain", Vector3(0.0, -0.3, terrain_mid), Vector3(112.0, 0.6, terrain_span + 28.0), grass_mat, true, false
+		),
+		"grass"
 	)
 
 	var road_span: float = z_max - road_north_cutoff_z
 	var road_mid: float = (road_north_cutoff_z + z_max) * 0.5
-	MapArchBuilder.add_static_box(arch, "MainAsphaltRoad", Vector3(0.0, 0.01, road_mid), Vector3(11.0, 0.02, road_span), road_mat, false)
-	MapArchBuilder.add_static_box(arch, "SidewalkWest", Vector3(-6.6, 0.025, road_mid), Vector3(2.2, 0.05, road_span), walk_mat, false)
-	MapArchBuilder.add_static_box(arch, "SidewalkEast", Vector3(6.6, 0.025, road_mid), Vector3(2.2, 0.05, road_span), walk_mat, false)
+	# Wave Q3 #336 #4 Fix: Collidable thin surface-tagged road (`asphalt`) & sidewalk (`concrete`, top_y = 0.072m > 0.065m above grass!)
+	MapArchBuilder.tag_footstep_surface(
+		MapArchBuilder.add_static_box(arch, "MainAsphaltRoad", Vector3(0.0, -0.02, road_mid), Vector3(11.0, 0.064, road_span), road_mat, true, false),
+		"asphalt"
+	)
+	MapArchBuilder.tag_footstep_surface(
+		MapArchBuilder.add_static_box(arch, "SidewalkWest", Vector3(-6.6, 0.036, road_mid), Vector3(2.2, 0.072, road_span), walk_mat, true, false),
+		"concrete"
+	)
+	MapArchBuilder.tag_footstep_surface(
+		MapArchBuilder.add_static_box(arch, "SidewalkEast", Vector3(6.6, 0.036, road_mid), Vector3(2.2, 0.072, road_span), walk_mat, true, false),
+		"concrete"
+	)
 	MapArchBuilder.add_static_box(arch, "CurbWest", Vector3(-5.55, 0.05, road_mid), Vector3(0.18, 0.10, road_span), curb_mat, false)
 	MapArchBuilder.add_static_box(arch, "CurbEast", Vector3(5.55, 0.05, road_mid), Vector3(0.18, 0.10, road_span), curb_mat, false)
 
-	MapArchBuilder.add_static_box(arch, "StationForecourt", Vector3(0.0, 0.015, road_north_cutoff_z - 1.5), Vector3(15.6, 0.03, 3.2), plaza_mat, false)
+	MapArchBuilder.tag_footstep_surface(
+		MapArchBuilder.add_static_box(arch, "StationForecourt", Vector3(0.0, 0.035, road_north_cutoff_z - 1.5), Vector3(15.6, 0.070, 3.2), plaza_mat, true, false),
+		"concrete"
+	)
 
 	var xw_north_z: float = road_north_cutoff_z + 4.2
-	var xw_south_z: float = z_max - 9.5
-	# Wave G1: Painted Zebra Pedestrian Crosswalks & Curbside Cast-Iron Storm Drains!
+	var xw_south_z: float = z_max - 17.5
+	# Wave G1/Q1: Painted Zebra Pedestrian Crosswalks & Curbside Cast-Iron Storm Drains (4.8m clear ahead of 7.4m Mobile Command Van!)
 	_build_street_crosswalk_and_drains(arch, xw_north_z, xw_south_z, xwalk_mat, grate_iron_mat, drain_void_mat)
 
 	var dash_z: float = road_north_cutoff_z + 3.0
@@ -312,20 +364,39 @@ func _build_street_spine(arch: Node3D, z_terrain_min: float, road_north_cutoff_z
 	# Chop Shop exclusion rect & flush asphalt apron turnout at x = -10.4 (0 overlap with SidewalkWest/CurbWest/StreetLamp!)
 	_footprint_exclusions.append(Rect2(-13.9, z_max - 14.5, 8.6, 11.6))
 	var chop_apron_mat: StandardMaterial3D = MapArchBuilder.make_textured_mat("asphalt_road.png", Color(0.28, 0.30, 0.35), 0.34, 0.88, 0.04)
-	MapArchBuilder.add_static_box(arch, "ChopShopDriveApron", Vector3(-9.95, 0.006, z_max - 9.0), Vector3(4.6, 0.012, 7.0), chop_apron_mat, false)
+	MapArchBuilder.tag_footstep_surface(
+		MapArchBuilder.add_static_box(arch, "ChopShopDriveApron", Vector3(-9.95, -0.02, z_max - 9.0), Vector3(4.6, 0.06, 7.0), chop_apron_mat, true, false),
+		"asphalt"
+	)
 	# South Avenue Horizon Extension beyond TeamVan3D (`z = z_max .. z_max + 20m`) so backward street view never drops off abruptly
-	MapArchBuilder.add_static_box(arch, "SouthHorizonRoad", Vector3(0.0, 0.009, z_max + 10.0), Vector3(11.0, 0.018, 20.0), chop_apron_mat, false)
-	MapArchBuilder.add_static_box(arch, "SouthHorizonSidewalkW", Vector3(-6.6, 0.024, z_max + 10.0), Vector3(2.2, 0.048, 20.0), walk_mat, false)
-	MapArchBuilder.add_static_box(arch, "SouthHorizonSidewalkE", Vector3(6.6, 0.024, z_max + 10.0), Vector3(2.2, 0.048, 20.0), walk_mat, false)
+	MapArchBuilder.tag_footstep_surface(
+		MapArchBuilder.add_static_box(arch, "SouthHorizonRoad", Vector3(0.0, -0.02, z_max + 10.0), Vector3(11.0, 0.06, 20.0), chop_apron_mat, true, false),
+		"asphalt"
+	)
+	MapArchBuilder.tag_footstep_surface(
+		MapArchBuilder.add_static_box(arch, "SouthHorizonSidewalkW", Vector3(-6.6, 0.035, z_max + 10.0), Vector3(2.2, 0.070, 20.0), walk_mat, true, false),
+		"concrete"
+	)
+	MapArchBuilder.tag_footstep_surface(
+		MapArchBuilder.add_static_box(arch, "SouthHorizonSidewalkE", Vector3(6.6, 0.035, z_max + 10.0), Vector3(2.2, 0.070, 20.0), walk_mat, true, false),
+		"concrete"
+	)
 	MapArchBuilder.add_static_box(arch, "SouthRoadblockBarricade", Vector3(0.0, 0.48, z_max + 3.2), Vector3(9.4, 0.96, 0.42), curb_mat, true)
 
-	# Wave G2: Curbside Interactive Jolt Physics Clutter (strictly |x| >= 6.35m clear of vehicle driving lanes & ChopShop!)
+	# Wave G2/Q1: Curbside Interactive Jolt Physics Clutter & Cast-Iron Fire Hydrants (strictly |x| >= 6.35m clear of vehicle lanes, Van doors & ChopShop!)
 	MapArchBuilder.spawn_physics_clutter_prop(arch, "StreetConeNorthW", "traffic_cone", Vector3(-6.35, 0.05, road_north_cutoff_z + 1.8), 0.0)
 	MapArchBuilder.spawn_physics_clutter_prop(arch, "StreetConeNorthE", "traffic_cone", Vector3(6.35, 0.05, road_north_cutoff_z + 1.8), 0.0)
-	MapArchBuilder.spawn_physics_clutter_prop(arch, "StreetConeSouthE1", "traffic_cone", Vector3(6.35, 0.05, z_max - 6.5), 12.0)
-	MapArchBuilder.spawn_physics_clutter_prop(arch, "StreetConeSouthE2", "traffic_cone", Vector3(6.35, 0.05, z_max - 11.8), -8.0)
+	MapArchBuilder.spawn_physics_clutter_prop(arch, "StreetConeSouthE1", "traffic_cone", Vector3(6.35, 0.05, z_max - 15.5), 12.0)
+	MapArchBuilder.spawn_physics_clutter_prop(arch, "StreetConeSouthE2", "traffic_cone", Vector3(6.35, 0.05, z_max - 20.5), -8.0)
 	MapArchBuilder.spawn_physics_clutter_prop(arch, "StreetClutterBinW", "trash_bin", Vector3(-7.15, 0.05, 17.5), 15.0)
 	MapArchBuilder.spawn_physics_clutter_prop(arch, "StreetClutterBinE", "trash_bin", Vector3(7.15, 0.05, -4.5), -20.0)
+	MapArchBuilder.add_scenic_prop(arch, "StreetHydrantW", Vector3(-7.15, 0.05, -18.5), 90.0, "res://assets/models/props/street_hydrant.glb", Vector3(0.36, 0.78, 0.36), Color(0.78, 0.16, 0.14), true, true)
+	MapArchBuilder.add_scenic_prop(arch, "StreetHydrantE", Vector3(7.15, 0.05, 22.5), -90.0, "res://assets/models/props/street_hydrant.glb", Vector3(0.36, 0.78, 0.36), Color(0.78, 0.16, 0.14), true, true)
+	# Wave Q2: Corner Street Sign Posts + Reflective Curb Bollards (`street_sign_post.glb`, rot_y = 180 deg so -Z front faces +Z oncoming players!)
+	MapArchBuilder.add_scenic_prop(arch, "StreetSignNorthW", Vector3(-7.28, 0.05, xw_north_z - 1.6), 180.0, "res://assets/models/props/street_sign_post.glb", Vector3(0.26, 2.46, 0.26), Color(0.14, 0.44, 0.28), true, true)
+	MapArchBuilder.add_scenic_prop(arch, "StreetSignNorthE", Vector3(7.28, 0.05, xw_north_z + 1.6), 180.0, "res://assets/models/props/street_sign_post.glb", Vector3(0.26, 2.46, 0.26), Color(0.14, 0.44, 0.28), true, true)
+	MapArchBuilder.add_scenic_prop(arch, "StreetSignSouthW", Vector3(-7.28, 0.05, xw_south_z - 1.8), 180.0, "res://assets/models/props/street_sign_post.glb", Vector3(0.26, 2.46, 0.26), Color(0.14, 0.44, 0.28), true, true)
+	MapArchBuilder.add_scenic_prop(arch, "StreetSignSouthE", Vector3(7.28, 0.05, xw_south_z + 1.8), 180.0, "res://assets/models/props/street_sign_post.glb", Vector3(0.26, 2.46, 0.26), Color(0.14, 0.44, 0.28), true, true)
 
 	var tree_z: float = z_max - 4.0
 	var t_idx: int = 0
@@ -352,38 +423,56 @@ func _build_police_facade_accents(arch: Node3D, station_center_z: float) -> void
 	p_root.position = Vector3(0.0, 0.0, front_z)
 	arch.add_child(p_root)
 
+	var halo_frame_mat: StandardMaterial3D = MapArchBuilder.make_flat_mat(
+		Color(0.22, 0.66, 1.0), 0.36, 0.35, Color(0.18, 0.60, 1.0), 1.35
+	)
+	var mount_mat: StandardMaterial3D = MapArchBuilder.make_flat_mat(Color(0.14, 0.17, 0.22), 0.5, 0.7)
+	MapArchBuilder.add_static_box(p_root, "PoliceSignHaloBack", Vector3(0.0, 3.55, 0.18), Vector3(5.38, 0.74, 0.05), halo_frame_mat, false)
 	MapArchBuilder.add_architectural_wall_plaque(
 		p_root,
 		"PoliceNeonHeader",
-		Vector3(0.0, 3.55, 0.22),
+		Vector3(0.0, 3.55, 0.24),
 		0.0,
-		Vector2(3.6, 0.58),
-		"POLICE",
-		Color(0.52, 0.86, 1.0),
-		0.0068
+		Vector2(5.16, 0.64),
+		"POLICE DEPT",
+		Color(0.62, 0.90, 1.0),
+		0.0066
 	)
+	var sign_wash: OmniLight3D = OmniLight3D.new()
+	sign_wash.name = "PoliceFacadeSignWash"
+	sign_wash.position = Vector3(0.0, 3.45, 0.85)
+	sign_wash.light_color = Color(0.42, 0.78, 1.0)
+	sign_wash.light_energy = 0.85
+	sign_wash.light_specular = 0.18
+	sign_wash.omni_range = 6.8
+	p_root.add_child(sign_wash)
 
 	var red_mat: StandardMaterial3D = MapArchBuilder.make_flat_mat(Color(1.0, 0.16, 0.18), 0.2, 0.1, Color(1.0, 0.12, 0.14), 2.8)
 	var blue_mat: StandardMaterial3D = MapArchBuilder.make_flat_mat(Color(0.16, 0.48, 1.0), 0.2, 0.1, Color(0.14, 0.44, 1.0), 2.8)
-	var mount_mat: StandardMaterial3D = MapArchBuilder.make_flat_mat(Color(0.14, 0.17, 0.22), 0.5, 0.7)
 
-	MapArchBuilder.add_static_box(p_root, "BeaconBaseRed", Vector3(-2.5, 3.45, 0.18), Vector3(0.32, 0.22, 0.16), mount_mat, false)
-	MapArchBuilder.add_static_box(p_root, "BeaconLensRed", Vector3(-2.5, 3.45, 0.28), Vector3(0.22, 0.16, 0.12), red_mat, false)
+	MapArchBuilder.add_static_box(p_root, "BeaconBaseRed", Vector3(-3.35, 3.52, 0.18), Vector3(0.32, 0.22, 0.16), mount_mat, false)
+	MapArchBuilder.add_static_box(p_root, "BeaconLensRed", Vector3(-3.35, 3.52, 0.28), Vector3(0.22, 0.16, 0.12), red_mat, false)
 	var r_light: OmniLight3D = OmniLight3D.new()
-	r_light.position = Vector3(-2.5, 3.35, 0.55)
+	r_light.position = Vector3(-3.35, 3.38, 0.55)
 	r_light.light_color = Color(1.0, 0.18, 0.20)
 	r_light.light_energy = 1.15
 	r_light.omni_range = 7.5
 	p_root.add_child(r_light)
 
-	MapArchBuilder.add_static_box(p_root, "BeaconBaseBlue", Vector3(2.5, 3.45, 0.18), Vector3(0.32, 0.22, 0.16), mount_mat, false)
-	MapArchBuilder.add_static_box(p_root, "BeaconLensBlue", Vector3(2.5, 3.45, 0.28), Vector3(0.22, 0.16, 0.12), blue_mat, false)
+	MapArchBuilder.add_static_box(p_root, "BeaconBaseBlue", Vector3(3.35, 3.52, 0.18), Vector3(0.32, 0.22, 0.16), mount_mat, false)
+	MapArchBuilder.add_static_box(p_root, "BeaconLensBlue", Vector3(3.35, 3.52, 0.28), Vector3(0.22, 0.16, 0.12), blue_mat, false)
 	var b_light: OmniLight3D = OmniLight3D.new()
-	b_light.position = Vector3(2.5, 3.35, 0.55)
+	b_light.position = Vector3(3.35, 3.38, 0.55)
 	b_light.light_color = Color(0.20, 0.52, 1.0)
 	b_light.light_energy = 1.15
 	b_light.omni_range = 7.5
 	p_root.add_child(b_light)
+
+	var bol_blue_mat: StandardMaterial3D = MapArchBuilder.make_flat_mat(Color(0.20, 0.54, 0.96), 0.42, 0.28)
+	for bx_p: float in [-4.2, 4.2]:
+		MapArchBuilder.add_safety_bollard(
+			p_root, "PrecinctBollard_%s" % ("W" if bx_p < 0.0 else "E"), Vector3(bx_p, 0.0, 1.15), bol_blue_mat, mount_mat
+		)
 
 	MapArchBuilder.add_scenic_prop(p_root, "PrecinctPineW", Vector3(-9.2, 0.0, -1.5), 12.0, "res://assets/models/props/pine_tree.glb", Vector3(0.5, 2.2, 0.5), Color(0.16, 0.42, 0.22), true, true)
 	MapArchBuilder.add_scenic_prop(p_root, "PrecinctPineE", Vector3(9.2, 0.0, -1.5), -18.0, "res://assets/models/props/pine_tree.glb", Vector3(0.5, 2.2, 0.5), Color(0.16, 0.42, 0.22), true, true)
@@ -416,9 +505,18 @@ func _build_suburban_house_shell(
 	var rug_mat: StandardMaterial3D = MapArchBuilder.make_textured_mat("fabric_rug.png", Color(0.56, 0.28, 0.24), 0.75, 0.92, 0.0)
 	var stone_mat: StandardMaterial3D = MapArchBuilder.make_textured_mat("concrete_floor.png", Color(0.52, 0.54, 0.58), 0.55, 0.86, 0.04)
 
-	MapArchBuilder.add_static_box(h_root, "HouseFloor", Vector3(0.0, 0.02, 0.0), Vector3(10.0, 0.04, 9.0), floor_mat, false)
-	MapArchBuilder.add_static_box(h_root, "LivingRug", Vector3(front_sign * 1.8, 0.032, 1.8), Vector3(2.8, 0.015, 2.2), rug_mat, false)
-	MapArchBuilder.add_static_box(h_root, "HouseRoof", Vector3(0.0, 3.68, 0.0), Vector3(10.4, 0.24, 9.4), roof_mat, true, false)
+	var ceiling_plaster_mat: StandardMaterial3D = MapArchBuilder.make_flat_mat(Color(0.86, 0.83, 0.77), 0.92, 0.0)
+	var joist_wood_mat: StandardMaterial3D = MapArchBuilder.make_textured_mat("wood_planks.png", Color(0.50, 0.36, 0.24), 0.65, 0.82, 0.03)
+
+	MapArchBuilder.tag_footstep_surface(
+		MapArchBuilder.add_static_box(h_root, "HouseFloor", Vector3(0.0, 0.018, 0.0), Vector3(10.0, 0.044, 9.0), floor_mat, true, false),
+		"wood"
+	)
+	MapArchBuilder.add_static_box(h_root, "LivingRug", Vector3(front_sign * 1.8, 0.043, 1.8), Vector3(2.8, 0.012, 2.2), rug_mat, false)
+	MapArchBuilder.add_static_box(h_root, "HousePlasterCeiling", Vector3(0.0, 3.55, 0.0), Vector3(9.9, 0.04, 8.9), ceiling_plaster_mat, false)
+	for jz: float in [-2.2, 2.2]:
+		MapArchBuilder.add_static_box(h_root, "HouseCeilingJoist_%s" % ("N" if jz < 0.0 else "S"), Vector3(0.0, 3.49, jz), Vector3(9.7, 0.10, 0.18), joist_wood_mat, false)
+	MapArchBuilder.add_static_box(h_root, "HouseRoof", Vector3(0.0, 3.76, 0.0), Vector3(10.4, 0.36, 9.4), roof_mat, true, false)
 
 	MapArchBuilder.add_pitched_gable_roof(
 		h_root, "Suburban", 3.80, 11.0, 1.85, 9.9, roof_mat, trim_mat, brick_mat, Vector2(back_dir * 2.8, -2.2)
@@ -447,7 +545,11 @@ func _build_suburban_house_shell(
 	MapArchBuilder.add_static_box(h_root, "InteriorBaseboardBack", Vector3(back_dir * 4.82, 0.09, 0.0), Vector3(0.05, 0.18, 8.6), trim_mat, false)
 	MapArchBuilder.add_static_box(h_root, "EaveSoffitTrimN", Vector3(0.0, 3.60, -4.68), Vector3(10.4, 0.12, 0.12), trim_mat, false)
 	MapArchBuilder.add_static_box(h_root, "EaveSoffitTrimS", Vector3(0.0, 3.60, 4.68), Vector3(10.4, 0.12, 0.12), trim_mat, false)
-	MapArchBuilder.add_static_box(h_root, "PorchStep", Vector3(front_sign * 5.75, 0.025, 0.0), Vector3(1.4, 0.05, 2.4), stone_mat, false)
+	MapArchBuilder.tag_footstep_surface(
+		MapArchBuilder.add_static_box(h_root, "PorchStep", Vector3(front_sign * 5.75, 0.035, 0.0), Vector3(1.4, 0.070, 2.4), stone_mat, true, false),
+		"concrete"
+	)
+	MapArchBuilder.add_static_box(h_root, "PorchWelcomeMat", Vector3(front_sign * 5.45, 0.073, 0.0), Vector3(0.56, 0.012, 0.92), rug_mat, false)
 	MapArchBuilder.add_static_box(h_root, "PorchCanopy", Vector3(front_sign * 5.65, 2.62, 0.0), Vector3(1.2, 0.12, 2.3), trim_mat, false)
 	for pz_col: float in [-1.04, 1.04]:
 		var col_tag: String = "N" if pz_col < 0.0 else "S"
@@ -457,14 +559,38 @@ func _build_suburban_house_shell(
 		for bal_t: float in [-0.28, 0.0, 0.28]:
 			MapArchBuilder.add_static_box(h_root, "PorchBaluster_%s_%d" % [col_tag, b_i], Vector3(front_sign * (5.68 + bal_t), 0.36, pz_col), Vector3(0.04, 0.62, 0.04), trim_mat, false)
 			b_i += 1
-	var lantern_mat: StandardMaterial3D = MapArchBuilder.make_flat_mat(Color(1.0, 0.86, 0.56), 0.25, 0.1, Color(1.0, 0.80, 0.42), 2.2)
-	MapArchBuilder.add_static_box(h_root, "PorchLanternBulb", Vector3(front_sign * 5.22, 2.35, 1.05), Vector3(0.14, 0.22, 0.14), lantern_mat, false)
-	var porch_light: OmniLight3D = OmniLight3D.new()
-	porch_light.position = Vector3(front_sign * 5.75, 2.28, 1.05)
-	porch_light.light_color = Color(1.0, 0.84, 0.56)
-	porch_light.light_energy = 0.62
-	porch_light.omni_range = 4.6
-	h_root.add_child(porch_light)
+	var sconce_iron_mat: StandardMaterial3D = MapArchBuilder.make_flat_mat(Color(0.16, 0.18, 0.22), 0.44, 0.76)
+	for sc_z: float in [-1.42, 1.42]:
+		MapArchBuilder.add_porch_wall_sconce_z(
+			h_root,
+			"PorchWallSconce_%s" % ("N" if sc_z < 0.0 else "S"),
+			Vector3(front_sign * 5.16, 2.18, sc_z),
+			front_sign,
+			sconce_iron_mat,
+			Color(1.0, 0.84, 0.54)
+		)
+	# Street-facing warm backlit curtained facade windows (clear of HouseBreakerBox at z = -2.4!) + South curtained window warm bounce
+	MapArchBuilder.add_backlit_facade_window_z(
+		h_root, "FrontBacklitWin_N", Vector3(front_sign * 5.15, 1.58, -3.55), front_sign, 1.12, 1.24, trim_mat, Color(1.0, 0.78, 0.44)
+	)
+	MapArchBuilder.add_backlit_facade_window_z(
+		h_root, "FrontBacklitWin_S", Vector3(front_sign * 5.15, 1.58, 2.95), front_sign, 1.28, 1.24, trim_mat, Color(1.0, 0.80, 0.46)
+	)
+	var south_win_glow: OmniLight3D = OmniLight3D.new()
+	south_win_glow.name = "SouthWindowWarmBounce"
+	south_win_glow.position = Vector3(0.0, 1.35, 3.92)
+	south_win_glow.light_color = Color(1.0, 0.78, 0.44)
+	south_win_glow.light_energy = 0.44
+	south_win_glow.light_specular = 0.10
+	south_win_glow.omni_range = 4.0
+	h_root.add_child(south_win_glow)
+
+	# Front Stone Stepping Walkway & Painted Picket Front-Yard Fence (`|x| = 8.15`, 1.05m clear of GuardDog at `|x| = 9.2`, 3.1m wide open gate!)
+	MapArchBuilder.add_stone_walkway_slabs_x(
+		h_root, "FrontStoneWalkway", front_sign * 6.45, front_sign * 8.25, 0.0, 1.44, stone_mat, trim_mat
+	)
+	MapArchBuilder.add_picket_fence_segment_z(h_root, "FrontPicketFenceN", front_sign * 7.85, -4.45, -1.55, trim_mat)
+	MapArchBuilder.add_picket_fence_segment_z(h_root, "FrontPicketFenceS", front_sign * 7.85, 1.55, 4.45, trim_mat)
 
 	MapArchBuilder.add_static_box(h_root, "InteriorHalfWall", Vector3(back_dir * 4.05, 0.62, 0.25), Vector3(1.65, 1.24, 0.20), wall_mat, true)
 	MapArchBuilder.add_static_box(h_root, "HalfWallCap", Vector3(back_dir * 4.05, 1.26, 0.25), Vector3(1.72, 0.06, 0.26), trim_mat, false)
@@ -472,15 +598,37 @@ func _build_suburban_house_shell(
 	MapArchBuilder.add_furniture_prop(
 		h_root, "SingleBed", Vector3(back_dir * 3.2, 0.0, -2.6), 0.0, "res://assets/models/props/bed_single.glb", Vector3(1.15, 0.65, 2.05), Color(0.36, 0.44, 0.62)
 	)
+	# Wave Q2 Lived-In Bedroom Nightstand + Shaded Lamp (`bedside_lamp.glb`, rot_y = 180 deg so -Z front faces +Z South into bedroom!)
+	MapArchBuilder.add_furniture_prop(
+		h_root, "SuburbanBedsideLamp", Vector3(back_dir * 1.95, 0.0, -3.95), 180.0, "res://assets/models/props/bedside_lamp.glb", Vector3(0.52, 0.62, 0.44), Color(0.46, 0.30, 0.18)
+	)
+	var bedside_glow: OmniLight3D = OmniLight3D.new()
+	bedside_glow.name = "SuburbanBedsideGlow"
+	bedside_glow.position = Vector3(back_dir * 1.95, 0.96, -3.82)
+	bedside_glow.light_color = Color(1.0, 0.78, 0.42)
+	bedside_glow.light_energy = 0.42
+	bedside_glow.light_specular = 0.10
+	bedside_glow.omni_range = 3.6
+	h_root.add_child(bedside_glow)
+
 	MapArchBuilder.add_furniture_prop(
 		h_root, "StudyDesk", Vector3(0.2, 0.0, -3.4), 0.0, "res://assets/models/props/wood_desk.glb", Vector3(1.42, 0.75, 0.74), Color(0.42, 0.28, 0.16)
 	)
 	MapArchBuilder.add_furniture_prop(
 		h_root, "ApplianceCounter", Vector3(back_dir * 2.4, 0.0, 2.2), 0.0, "res://assets/models/props/wood_desk.glb", Vector3(1.42, 0.75, 0.74), Color(0.38, 0.26, 0.16)
 	)
+	MapArchBuilder.add_furniture_prop(
+		h_root, "SuburbanDiningSet", Vector3(front_sign * 0.35, 0.0, 1.15), 90.0, "res://assets/models/props/dining_table_set.glb", Vector3(1.58, 0.78, 1.04), Color(0.44, 0.29, 0.18)
+	)
+	MapArchBuilder.add_furniture_prop(
+		h_root, "SuburbanBookshelf", Vector3(back_dir * 4.58, 0.0, 1.45), -front_sign * 90.0, "res://assets/models/props/bookshelf_tall.glb", Vector3(1.16, 2.02, 0.42), Color(0.40, 0.26, 0.16)
+	)
+	MapArchBuilder.add_scenic_prop(
+		h_root, "SuburbanPottedPlant", Vector3(front_sign * 4.35, 0.0, 2.35), 0.0, "res://assets/models/props/potted_plant.glb", Vector3(0.46, 0.95, 0.46), Color(0.22, 0.50, 0.26), true
+	)
 
 	MapArchBuilder.add_furniture_prop(
-		h_root, "KitchenFridge", Vector3(back_dir * 4.15, 0.0, 3.55), -front_sign * 90.0, "res://assets/models/props/kitchen_fridge.glb", Vector3(0.84, 1.82, 0.80), Color(0.80, 0.84, 0.88)
+		h_root, "KitchenFridge", Vector3(back_dir * 4.15, 0.0, 3.55), -front_sign * 90.0, "res://assets/models/props/kitchen_fridge.glb", Vector3(0.86, 1.88, 0.78), Color(0.80, 0.84, 0.88)
 	)
 	MapArchBuilder.add_furniture_prop(
 		h_root, "LivingSofa", Vector3(front_sign * 2.35, 0.0, 3.35), 0.0, "res://assets/models/props/sofa_couch.glb", Vector3(1.75, 0.84, 0.82), Color(0.34, 0.46, 0.56)
@@ -619,10 +767,21 @@ func _build_rich_villa_shell(
 	var drive_mat: StandardMaterial3D = MapArchBuilder.make_textured_mat("asphalt_road.png", Color(0.28, 0.30, 0.35), 0.34, 0.86, 0.05)
 	var iron_mat: StandardMaterial3D = MapArchBuilder.make_flat_mat(Color(0.14, 0.16, 0.20), 0.42, 0.78)
 
-	MapArchBuilder.add_static_box(v_root, "VillaFloor", Vector3(0.0, 0.02, 0.0), Vector3(13.0, 0.04, 11.0), floor_mat, false)
-	MapArchBuilder.add_static_box(v_root, "FoyerGrandRug", Vector3(front_sign * 3.1, 0.032, 0.0), Vector3(3.6, 0.015, 4.2), rug_mat, false)
-	MapArchBuilder.add_static_box(v_root, "VillaRoof", Vector3(0.0, 4.48, 0.0), Vector3(13.5, 0.26, 11.5), roof_slate_mat, true, false)
-	MapArchBuilder.add_static_box(v_root, "GoldCornice", Vector3(0.0, 4.34, 0.0), Vector3(13.8, 0.14, 11.8), gold_trim, false)
+	var villa_ceiling_mat: StandardMaterial3D = MapArchBuilder.make_flat_mat(Color(0.89, 0.85, 0.78), 0.92, 0.0)
+	var beam_walnut_mat: StandardMaterial3D = MapArchBuilder.make_textured_mat("wood_planks.png", Color(0.36, 0.23, 0.15), 0.62, 0.72, 0.06)
+
+	MapArchBuilder.tag_footstep_surface(
+		MapArchBuilder.add_static_box(v_root, "VillaFloor", Vector3(0.0, 0.018, 0.0), Vector3(13.0, 0.044, 11.0), floor_mat, true, false),
+		"wood"
+	)
+	MapArchBuilder.add_static_box(v_root, "FoyerGrandRug", Vector3(front_sign * 3.1, 0.043, 0.0), Vector3(3.6, 0.012, 4.2), rug_mat, false)
+	MapArchBuilder.add_static_box(v_root, "VillaPlasterCeiling", Vector3(0.0, 4.33, 0.0), Vector3(12.9, 0.04, 10.9), villa_ceiling_mat, false)
+	MapArchBuilder.add_static_box(v_root, "VillaRoof", Vector3(0.0, 4.55, 0.0), Vector3(13.5, 0.38, 11.5), roof_slate_mat, true, false)
+	# Perimeter-only Gold Cornice eaves (0 full-ceiling gold mirror hotspot above chandeliers!)
+	MapArchBuilder.add_static_box(v_root, "GoldCornice_N", Vector3(0.0, 4.34, -5.62), Vector3(13.8, 0.14, 0.56), gold_trim, false)
+	MapArchBuilder.add_static_box(v_root, "GoldCornice_S", Vector3(0.0, 4.34, 5.62), Vector3(13.8, 0.14, 0.56), gold_trim, false)
+	MapArchBuilder.add_static_box(v_root, "GoldCornice_W", Vector3(-6.62, 4.34, 0.0), Vector3(0.56, 0.14, 10.68), gold_trim, false)
+	MapArchBuilder.add_static_box(v_root, "GoldCornice_E", Vector3(6.62, 4.34, 0.0), Vector3(0.56, 0.14, 10.68), gold_trim, false)
 
 	MapArchBuilder.add_pitched_gable_roof(
 		v_root, "VillaMain", 4.60, 14.0, 2.15, 12.0, roof_slate_mat, gold_trim, stone_brick_mat, Vector2(vault_side * 3.8, -3.0)
@@ -646,7 +805,10 @@ func _build_rich_villa_shell(
 		MapArchBuilder.add_static_box(v_root, "WallWestBack", Vector3(-6.5, 2.2, 0.0), Vector3(0.34, 4.4, 11.0), marble_mat, true)
 		MapArchBuilder.add_wall_with_doorway_z(v_root, "WallEastEntry", Vector3(6.5, 0.0, 0.0), 11.0, 4.4, 0.34, 0.0, 1.10, 2.20, marble_mat)
 		MapArchBuilder.add_door_frame_trim_z(v_root, "VillaEntryTrim", Vector3(6.5, 0.0, 0.0), 0.0, 1.10, 2.20, 0.34, gold_trim)
-		MapArchBuilder.add_static_box(v_root, "GarageDriveway", Vector3(6.5, 0.015, garage_z), Vector3(14.0, 0.03, 5.6), drive_mat, false)
+		MapArchBuilder.tag_footstep_surface(
+			MapArchBuilder.add_static_box(v_root, "GarageDriveway", Vector3(6.5, -0.02, garage_z), Vector3(14.0, 0.06, 5.6), drive_mat, true, false),
+			"asphalt"
+		)
 		MapArchBuilder.add_static_box(v_root, "GarageRoof", Vector3(3.2, 3.5, garage_z), Vector3(7.0, 0.26, 6.2), roof_slate_mat, true, false)
 		MapArchBuilder.add_static_box(v_root, "GarageBackW", Vector3(-0.2, 1.7, garage_z), Vector3(0.3, 3.4, 6.2), stone_brick_mat, true)
 		MapArchBuilder.add_static_box(v_root, "GarageNorthW", Vector3(3.2, 1.7, garage_z - 3.0), Vector3(7.0, 3.4, 0.3), stone_brick_mat, true)
@@ -655,13 +817,40 @@ func _build_rich_villa_shell(
 		MapArchBuilder.add_static_box(v_root, "WallEastBack", Vector3(6.5, 2.2, 0.0), Vector3(0.34, 4.4, 11.0), marble_mat, true)
 		MapArchBuilder.add_wall_with_doorway_z(v_root, "WallWestEntry", Vector3(-6.5, 0.0, 0.0), 11.0, 4.4, 0.34, 0.0, 1.10, 2.20, marble_mat)
 		MapArchBuilder.add_door_frame_trim_z(v_root, "VillaEntryTrim", Vector3(-6.5, 0.0, 0.0), 0.0, 1.10, 2.20, 0.34, gold_trim)
-		MapArchBuilder.add_static_box(v_root, "GarageDriveway", Vector3(-6.5, 0.015, garage_z), Vector3(14.0, 0.03, 5.6), drive_mat, false)
+		MapArchBuilder.tag_footstep_surface(
+			MapArchBuilder.add_static_box(v_root, "GarageDriveway", Vector3(-6.5, -0.02, garage_z), Vector3(14.0, 0.06, 5.6), drive_mat, true, false),
+			"asphalt"
+		)
 		MapArchBuilder.add_static_box(v_root, "GarageRoof", Vector3(-3.2, 3.5, garage_z), Vector3(7.0, 0.26, 6.2), roof_slate_mat, true, false)
 		MapArchBuilder.add_static_box(v_root, "GarageBackE", Vector3(0.2, 1.7, garage_z), Vector3(0.3, 3.4, 6.2), stone_brick_mat, true)
 		MapArchBuilder.add_static_box(v_root, "GarageNorthW", Vector3(-3.2, 1.7, garage_z - 3.0), Vector3(7.0, 3.4, 0.3), stone_brick_mat, true)
 		MapArchBuilder.add_static_box(v_root, "GarageCornerPillar", Vector3(-6.45, 1.7, garage_z + 2.85), Vector3(0.42, 3.4, 0.42), stone_brick_mat, true)
 
-	MapArchBuilder.add_static_box(v_root, "EntryPorchSlab", Vector3(front_sign * 7.25, 0.025, 0.0), Vector3(1.5, 0.05, 3.2), stone_brick_mat, false)
+	# Illuminated GT Car Garage Bay Fixture (`0` dark 0-lux garage!)
+	var gar_bulb_mat: StandardMaterial3D = MapArchBuilder.make_flat_mat(Color(1.0, 0.94, 0.80), 0.30, 0.05, Color(1.0, 0.90, 0.72), 1.45)
+	MapArchBuilder.add_static_box(v_root, "GarageLightHousing", Vector3(front_sign * 3.2, 3.34, garage_z), Vector3(0.32, 0.06, 1.45), iron_mat, false)
+	MapArchBuilder.add_static_box(v_root, "GarageLightDiffuser", Vector3(front_sign * 3.2, 3.30, garage_z), Vector3(0.22, 0.04, 1.32), gar_bulb_mat, false)
+	var gar_light: OmniLight3D = OmniLight3D.new()
+	gar_light.name = "GarageWorkLight"
+	gar_light.position = Vector3(front_sign * 3.2, 3.05, garage_z)
+	gar_light.light_color = Color(1.0, 0.92, 0.76)
+	gar_light.light_energy = 1.12
+	gar_light.light_specular = 0.32
+	gar_light.omni_range = 8.8
+	v_root.add_child(gar_light)
+
+	MapArchBuilder.tag_footstep_surface(
+		MapArchBuilder.add_static_box(v_root, "EntryPorchSlab", Vector3(front_sign * 7.25, 0.035, 0.0), Vector3(1.5, 0.070, 3.2), stone_brick_mat, true, false),
+		"concrete"
+	)
+	MapArchBuilder.add_static_box(v_root, "VillaWelcomeMat", Vector3(front_sign * 6.95, 0.073, 0.0), Vector3(0.64, 0.014, 1.15), rug_mat, false)
+	# Wave Q3 #334 #4 Fix: Place VillaFoyerPlantN beside front doorway (`z = +1.45`, 5.85m clear of VillaFridge -> 0.00 m^3 overlap!)
+	MapArchBuilder.add_scenic_prop(v_root, "VillaFoyerPlantN", Vector3(front_sign * 5.75, 0.0, 1.45), 0.0, "res://assets/models/props/potted_plant.glb", Vector3(0.45, 0.95, 0.45), Color(0.22, 0.50, 0.26), true)
+	MapArchBuilder.add_scenic_prop(v_root, "VillaFoyerPlantS", Vector3(front_sign * 5.75, 0.0, 4.65), 0.0, "res://assets/models/props/potted_plant.glb", Vector3(0.45, 0.95, 0.45), Color(0.22, 0.50, 0.26), true)
+	# Wave Q3 #334 #4 Fix: Place VillaStudyBookshelf at `vault_side * 0.88` (3.54m clear of VillaCloset at `vault_side * 5.0` -> 0.00 m^3 overlap!)
+	MapArchBuilder.add_scenic_prop(v_root, "VillaStudyBookshelf", Vector3(vault_side * 0.88, 0.0, -4.95), 180.0, "res://assets/models/props/bookshelf_tall.glb", Vector3(1.16, 2.02, 0.42), Color(0.36, 0.22, 0.14), true)
+	# Against South wall (`z = +4.85`), `rot_y = 0.0` points `-Z` front NORTH into the vault study!
+	MapArchBuilder.add_scenic_prop(v_root, "VillaSecurityServer", Vector3(vault_side * 0.95, 0.0, 4.85), 0.0, "res://assets/models/props/server_rack.glb", Vector3(0.76, 1.98, 0.78), Color(0.16, 0.20, 0.26), true)
 	MapArchBuilder.add_static_box(v_root, "EntryCanopy", Vector3(front_sign * 7.15, 2.85, 0.0), Vector3(1.3, 0.16, 3.0), marble_mat, false)
 	MapArchBuilder.add_static_box(v_root, "VillaBaseboardN", Vector3(0.0, 0.11, -5.30), Vector3(12.6, 0.22, 0.06), gold_trim, false)
 	MapArchBuilder.add_static_box(v_root, "VillaBaseboardBack", Vector3(vault_side * 6.30, 0.11, 0.0), Vector3(0.06, 0.22, 10.6), gold_trim, false)
@@ -674,13 +863,33 @@ func _build_rich_villa_shell(
 	MapArchBuilder.add_box_reflection_probe(
 		v_root, "VillaInteriorProbe", Vector3(0.0, 2.2, 0.0), Vector3(13.2, 4.6, 11.2), true, 0.65, Color(0.28, 0.24, 0.22)
 	)
-	for sz_sconce: float in [-1.45, 1.45]:
-		var sc_light: OmniLight3D = OmniLight3D.new()
-		sc_light.position = Vector3(front_sign * 7.22, 2.45, sz_sconce)
-		sc_light.light_color = Color(1.0, 0.86, 0.58)
-		sc_light.light_energy = 0.56
-		sc_light.omni_range = 4.5
-		v_root.add_child(sc_light)
+	for sz_sconce: float in [-1.58, 1.58]:
+		MapArchBuilder.add_porch_wall_sconce_z(
+			v_root,
+			"VillaPorchSconce_%s" % ("N" if sz_sconce < 0.0 else "S"),
+			Vector3(front_sign * 6.68, 2.34, sz_sconce),
+			front_sign,
+			iron_mat,
+			Color(1.0, 0.86, 0.56)
+		)
+	# Street-facing warm backlit curtained facade windows (clear of VillaBreakerBox at z = -4.25!) + upper foyer transom + South window glow
+	MapArchBuilder.add_backlit_facade_window_z(
+		v_root, "VillaFrontWin_N", Vector3(front_sign * 6.67, 1.86, -2.80), front_sign, 1.24, 1.48, gold_trim, Color(1.0, 0.82, 0.48)
+	)
+	MapArchBuilder.add_backlit_facade_window_z(
+		v_root, "VillaFrontWin_S", Vector3(front_sign * 6.67, 1.86, 3.20), front_sign, 1.44, 1.48, gold_trim, Color(1.0, 0.80, 0.46)
+	)
+	MapArchBuilder.add_backlit_facade_window_z(
+		v_root, "VillaTransomWin", Vector3(front_sign * 6.67, 3.62, 0.0), front_sign, 1.86, 0.58, gold_trim, Color(1.0, 0.86, 0.56), false
+	)
+	var v_south_glow: OmniLight3D = OmniLight3D.new()
+	v_south_glow.name = "VillaSouthWinWarmBounce"
+	v_south_glow.position = Vector3(villa_win_x, 1.42, 4.88)
+	v_south_glow.light_color = Color(1.0, 0.80, 0.46)
+	v_south_glow.light_energy = 0.46
+	v_south_glow.light_specular = 0.10
+	v_south_glow.omni_range = 4.2
+	v_root.add_child(v_south_glow)
 
 	MapArchBuilder.add_furniture_prop(
 		v_root, "ExecutiveVaultDesk", Vector3(vault_side * 4.2, 0.0, 0.0), 90.0, "res://assets/models/props/wood_desk.glb", Vector3(1.42, 0.75, 0.74), Color(0.36, 0.22, 0.14)
@@ -694,12 +903,28 @@ func _build_rich_villa_shell(
 	MapArchBuilder.add_furniture_prop(
 		v_root, "MasterBed", Vector3(-vault_side * 3.8, 0.0, -3.5), 0.0, "res://assets/models/props/bed_single.glb", Vector3(1.15, 0.65, 2.05), Color(0.52, 0.18, 0.24)
 	)
+	MapArchBuilder.add_furniture_prop(
+		v_root, "VillaBedsideLamp", Vector3(front_sign * 2.75, 0.0, -4.95), 180.0, "res://assets/models/props/bedside_lamp.glb", Vector3(0.52, 0.62, 0.44), Color(0.42, 0.26, 0.18)
+	)
+	var v_bed_glow: OmniLight3D = OmniLight3D.new()
+	v_bed_glow.name = "VillaBedsideGlow"
+	v_bed_glow.position = Vector3(front_sign * 2.75, 0.98, -4.82)
+	v_bed_glow.light_color = Color(1.0, 0.80, 0.44)
+	v_bed_glow.light_energy = 0.44
+	v_bed_glow.light_specular = 0.10
+	v_bed_glow.omni_range = 3.8
+	v_root.add_child(v_bed_glow)
+
+	MapArchBuilder.add_static_box(v_root, "VillaDiningRug", Vector3(front_sign * 1.35, 0.043, -2.35), Vector3(2.15, 0.012, 1.65), rug_mat, false)
+	MapArchBuilder.add_furniture_prop(
+		v_root, "VillaDiningSet", Vector3(front_sign * 1.35, 0.0, -2.35), 0.0, "res://assets/models/props/dining_table_set.glb", Vector3(1.58, 0.78, 1.04), Color(0.40, 0.25, 0.16)
+	)
 
 	MapArchBuilder.add_furniture_prop(
 		v_root, "LuxurySofa", Vector3(-vault_side * 4.75, 0.0, 2.6), front_sign * 90.0, "res://assets/models/props/sofa_couch.glb", Vector3(1.85, 0.85, 0.85), Color(0.52, 0.18, 0.22)
 	)
 	MapArchBuilder.add_furniture_prop(
-		v_root, "VillaFridge", Vector3(-vault_side * 5.5, 0.0, -4.4), front_sign * 90.0, "res://assets/models/props/kitchen_fridge.glb", Vector3(0.85, 1.85, 0.82), Color(0.24, 0.26, 0.30)
+		v_root, "VillaFridge", Vector3(-vault_side * 5.5, 0.0, -4.4), front_sign * 90.0, "res://assets/models/props/kitchen_fridge.glb", Vector3(0.86, 1.88, 0.78), Color(0.24, 0.26, 0.30)
 	)
 	MapArchBuilder.add_furniture_prop(
 		v_root, "VaultFloorLamp", Vector3(vault_side * 5.4, 0.0, 4.3), 0.0, "res://assets/models/props/floor_lamp.glb", Vector3(0.42, 1.65, 0.42), Color(1.0, 0.84, 0.46)
@@ -711,22 +936,42 @@ func _build_rich_villa_shell(
 	MapArchBuilder.spawn_physics_clutter_prop(v_root, "VillaBarBottle", "glass_bottle", Vector3(-vault_side * 2.78, 0.76, 3.55), 16.0)
 	MapArchBuilder.spawn_physics_clutter_prop(v_root, "VillaGarageBox", "cardboard_box", Vector3(front_sign * 7.80, 0.02, -5.25), 24.0)
 
-	MapArchBuilder.add_static_box(v_root, "VillaChandelierStem", Vector3(front_sign * 1.45, 4.10, 0.0), Vector3(0.06, 0.54, 0.06), gold_trim, false)
-	MapArchBuilder.add_static_box(v_root, "VillaChandelierRing", Vector3(front_sign * 1.45, 3.80, 0.0), Vector3(0.48, 0.10, 0.48), gold_trim, false)
+	# Ornate Hanging Crystal Chandeliers (`crystal_chandelier.glb`, 0.92m tall -> y = 3.43m flush under 4.35m ceiling!)
+	MapArchBuilder.add_scenic_prop(
+		v_root, "VillaFoyerChandelier", Vector3(front_sign * 1.45, 3.43, 0.0), 0.0,
+		"res://assets/models/props/crystal_chandelier.glb", Vector3(0.86, 0.92, 0.86), Color(0.96, 0.82, 0.36), false
+	)
 	var chandelier: OmniLight3D = OmniLight3D.new()
 	chandelier.name = "VillaInteriorChandelier"
-	chandelier.position = Vector3(front_sign * 1.45, 3.72, 0.0)
+	chandelier.position = Vector3(front_sign * 1.45, 3.42, 0.0)
 	chandelier.light_color = Color(1.0, 0.90, 0.68)
-	chandelier.light_energy = 1.28
+	chandelier.light_energy = 1.24
+	chandelier.light_specular = 0.22
 	chandelier.omni_range = 12.2
 	v_root.add_child(chandelier)
+
+	MapArchBuilder.add_scenic_prop(
+		v_root, "VillaVaultChandelier", Vector3(vault_side * 2.6, 3.43, 0.0), 0.0,
+		"res://assets/models/props/crystal_chandelier.glb", Vector3(0.86, 0.92, 0.86), Color(0.96, 0.82, 0.36), false
+	)
+	var vault_chand_light: OmniLight3D = OmniLight3D.new()
+	vault_chand_light.name = "VillaVaultChandelierLight"
+	vault_chand_light.position = Vector3(vault_side * 2.6, 3.42, 0.0)
+	vault_chand_light.light_color = Color(1.0, 0.88, 0.64)
+	vault_chand_light.light_energy = 0.88
+	vault_chand_light.light_specular = 0.18
+	vault_chand_light.omni_range = 8.8
+	v_root.add_child(vault_chand_light)
 
 	# Wave 5 + Wave C3 Deep Simulation Props: MountedSafe3D, Searchable Drawer & Cabinet, LightSwitch, BreakerBox, AlarmKeypad + Desk PIN Note, ACUnit, & Melee-Reachable Ceiling SmokeDetector3D (`y = 3.15m`)!
 	var villa_world_aabb: AABB = AABB(center + Vector3(-6.35, -0.2, -5.35), Vector3(12.7, 4.65, 10.7))
 
-	# Structural foyer ceiling beam + vertical steel conduit drop-stem (`y = 3.15..4.02m`) so SmokeDetector3D is flush-mounted & melee-reachable!
+	# Structural foyer walnut & gold-molded ceiling beam + drop-stem (`0` exterior stone-brick texture on interior ceiling!)
 	MapArchBuilder.add_static_box(
-		v_root, "VillaCeilingBeam", Vector3(front_sign * 2.8, 4.18, 0.0), Vector3(0.44, 0.36, 10.8), stone_brick_mat, false
+		v_root, "VillaCeilingBeam", Vector3(front_sign * 2.8, 4.18, 0.0), Vector3(0.38, 0.28, 10.8), beam_walnut_mat, false
+	)
+	MapArchBuilder.add_static_box(
+		v_root, "VillaCeilingBeamGoldTrim", Vector3(front_sign * 2.8, 4.03, 0.0), Vector3(0.42, 0.04, 10.8), gold_trim, false
 	)
 	MapArchBuilder.add_static_box(
 		v_root, "VillaDetectorConduitStem", Vector3(front_sign * 2.8, 3.59, 0.0), Vector3(0.07, 0.84, 0.07), iron_mat, false
@@ -846,6 +1091,7 @@ func _build_rich_villa_shell(
 		}
 	)
 	_align_laser_tripwire_and_link_breaker(v_laser, true, v_breaker)
+	MapArchBuilder.add_laser_hazard_floor_striping(v_root, "VillaVaultLaserHazard", Vector3(0.0, 0.0, 0.0), true, 2.28, 0.48)
 	_spawn_world_loot_item(v_root, "VillaLuxuryLaptop", "luxury_laptop", Vector3(vault_side * 2.35, 0.84, -4.45))
 	_spawn_villa_yard_guard_dog(
 		"GuardDog_%s" % villa_name,
@@ -856,11 +1102,31 @@ func _build_rich_villa_shell(
 		])
 	)
 
-	for fz: float in [2.6, 4.8]:
-		MapArchBuilder.add_static_box(v_root, "WroughtPost_%s" % str(fz), Vector3(front_sign * 8.6, 0.65, fz), Vector3(0.28, 1.3, 0.28), stone_brick_mat, false)
-	MapArchBuilder.add_static_box(v_root, "WroughtRail", Vector3(front_sign * 8.6, 0.95, 3.7), Vector3(0.08, 0.12, 2.2), iron_mat, false)
+	# Estate Wrought-Iron & Stone-Pillar Yard Fence (`|x| = 8.25`, 2.55m clear of GuardDog, 6.6m wide open driveway gate + 3.7m open foyer walkway!)
+	MapArchBuilder.add_stone_walkway_slabs_x(
+		v_root, "VillaMarbleWalkway", front_sign * 8.0, front_sign * 11.2, 0.0, 1.84, marble_mat, gold_trim
+	)
+	MapArchBuilder.add_wrought_iron_fence_segment_z(
+		v_root, "VillaIronFenceNorth", front_sign * 10.75, -5.65, -1.85, iron_mat, stone_brick_mat, gold_trim
+	)
+	MapArchBuilder.add_wrought_iron_fence_segment_z(
+		v_root, "VillaIronFenceSouth", front_sign * 10.75, 1.85, 5.65, iron_mat, stone_brick_mat, gold_trim
+	)
+	# Collidable Driveway Gate Pillars (`"nav_wall_obstacle"`) & 90-deg swung-open gate leaves (`6.34m` unobstructed car exit!)
+	for gz_gate: float in [-12.35, -5.65]:
+		var g_tag: String = "N" if gz_gate < -9.0 else "S"
+		MapArchBuilder.add_static_box(v_root, "DriveGatePillar_%s" % g_tag, Vector3(front_sign * 10.75, 0.72, gz_gate), Vector3(0.36, 1.44, 0.36), stone_brick_mat, true, true)
+		MapArchBuilder.add_static_box(v_root, "DriveGateCap_%s" % g_tag, Vector3(front_sign * 10.75, 1.48, gz_gate), Vector3(0.42, 0.09, 0.42), gold_trim, false)
+		MapArchBuilder.add_static_box(
+			v_root, "DriveOpenGateLeaf_%s" % g_tag,
+			Vector3(front_sign * 10.05, 0.68, gz_gate + (0.18 if gz_gate < -9.0 else -0.18)),
+			Vector3(1.24, 1.12, 0.06),
+			iron_mat,
+			false
+		)
+
 	MapArchBuilder.add_scenic_prop(
-		v_root, "VillaMailbox", Vector3(front_sign * 9.8, 0.0, 2.4), -front_sign * 90.0, "res://assets/models/props/street_mailbox.glb", Vector3(0.38, 1.15, 0.38), Color(0.18, 0.20, 0.26), true, true
+		v_root, "VillaMailbox", Vector3(front_sign * 10.95, 0.0, 2.25), -front_sign * 90.0, "res://assets/models/props/street_mailbox.glb", Vector3(0.38, 1.15, 0.38), Color(0.18, 0.20, 0.26), true, true
 	)
 	MapArchBuilder.add_scenic_prop(
 		v_root, "VillaGardenPine", Vector3(vault_side * 8.4, 0.0, 2.5), 15.0, "res://assets/models/props/pine_tree.glb", Vector3(0.5, 2.4, 0.5), Color(0.16, 0.42, 0.22), true, true, 1.15
@@ -969,25 +1235,40 @@ func _build_secret_vault_exterior_spine(arch: Node3D) -> void:
 	var z_max: float = 52.0
 	var terrain_span: float = z_max - z_terrain_min
 	var terrain_mid: float = (z_terrain_min + z_max) * 0.5
-	MapArchBuilder.add_static_box(
-		arch, "GroundTerrain", Vector3(0.0, -0.3, terrain_mid), Vector3(112.0, 0.6, terrain_span + 28.0), grass_mat, true, false
+	MapArchBuilder.tag_footstep_surface(
+		MapArchBuilder.add_static_box(
+			arch, "GroundTerrain", Vector3(0.0, -0.3, terrain_mid), Vector3(112.0, 0.6, terrain_span + 28.0), grass_mat, true, false
+		),
+		"grass"
 	)
 
 	# South Approach Boulevard (`z = +18.5 .. +52.0` — strictly outside SecretVaultComplex `z in [-8, +16]`!)
 	var s_min: float = 18.5
 	var s_span: float = z_max - s_min
 	var s_mid: float = (s_min + z_max) * 0.5
-	MapArchBuilder.add_static_box(arch, "MainAsphaltRoad", Vector3(0.0, 0.01, s_mid), Vector3(11.0, 0.02, s_span), road_mat, false)
-	MapArchBuilder.add_static_box(arch, "SidewalkWest", Vector3(-6.6, 0.025, s_mid), Vector3(2.2, 0.05, s_span), walk_mat, false)
-	MapArchBuilder.add_static_box(arch, "SidewalkEast", Vector3(6.6, 0.025, s_mid), Vector3(2.2, 0.05, s_span), walk_mat, false)
+	MapArchBuilder.tag_footstep_surface(
+		MapArchBuilder.add_static_box(arch, "MainAsphaltRoad", Vector3(0.0, -0.02, s_mid), Vector3(11.0, 0.064, s_span), road_mat, true, false),
+		"asphalt"
+	)
+	MapArchBuilder.tag_footstep_surface(
+		MapArchBuilder.add_static_box(arch, "SidewalkWest", Vector3(-6.6, 0.036, s_mid), Vector3(2.2, 0.072, s_span), walk_mat, true, false),
+		"concrete"
+	)
+	MapArchBuilder.tag_footstep_surface(
+		MapArchBuilder.add_static_box(arch, "SidewalkEast", Vector3(6.6, 0.036, s_mid), Vector3(2.2, 0.072, s_span), walk_mat, true, false),
+		"concrete"
+	)
 	MapArchBuilder.add_static_box(arch, "CurbWest", Vector3(-5.55, 0.05, s_mid), Vector3(0.18, 0.10, s_span), curb_mat, false)
 	MapArchBuilder.add_static_box(arch, "CurbEast", Vector3(5.55, 0.05, s_mid), Vector3(0.18, 0.10, s_span), curb_mat, false)
-	MapArchBuilder.add_static_box(arch, "VaultSouthForecourt", Vector3(0.0, 0.014, 21.6), Vector3(29.0, 0.028, 10.6), plaza_mat, false)
+	MapArchBuilder.tag_footstep_surface(
+		MapArchBuilder.add_static_box(arch, "VaultSouthForecourt", Vector3(0.0, 0.035, 21.6), Vector3(29.0, 0.070, 10.6), plaza_mat, true, false),
+		"concrete"
+	)
 
 	var dash_z: float = 21.0
 	var dash_idx: int = 0
 	while dash_z <= z_max - 4.0:
-		if absf(dash_z - 28.5) >= 2.7 and absf(dash_z - 41.5) >= 2.7:
+		if absf(dash_z - 28.5) >= 2.7 and absf(dash_z - 37.2) >= 2.7:
 			MapArchBuilder.add_static_box(
 				arch, "RoadDash_%d" % dash_idx, Vector3(0.0, 0.026, dash_z), Vector3(0.20, 0.01, 2.6), line_mat, false
 			)
@@ -998,20 +1279,37 @@ func _build_secret_vault_exterior_spine(arch: Node3D) -> void:
 	MapArchBuilder.add_street_lamp(arch, "StreetLamp_SouthE", Vector3(7.2, 0.0, 31.0))
 	MapArchBuilder.add_street_lamp(arch, "StreetLamp_PlazaW", Vector3(-14.6, 0.0, 20.5))
 	MapArchBuilder.add_street_lamp(arch, "StreetLamp_PlazaE", Vector3(14.6, 0.0, 20.5))
-	_build_street_crosswalk_and_drains(arch, 28.5, 41.5, xwalk_mat, grate_iron_mat, drain_void_mat)
+	_build_street_crosswalk_and_drains(arch, 28.5, 37.2, xwalk_mat, grate_iron_mat, drain_void_mat)
+	MapArchBuilder.add_scenic_prop(arch, "VaultStreetSignW", Vector3(-7.28, 0.05, 26.8), 180.0, "res://assets/models/props/street_sign_post.glb", Vector3(0.26, 2.46, 0.26), Color(0.14, 0.44, 0.28), true, true)
+	MapArchBuilder.add_scenic_prop(arch, "VaultStreetSignE", Vector3(7.28, 0.05, 39.2), 180.0, "res://assets/models/props/street_sign_post.glb", Vector3(0.26, 2.46, 0.26), Color(0.14, 0.44, 0.28), true, true)
 
 	# North Police Precinct Service Road (`z = -39.5 .. -10.5` — strictly outside SecretVaultComplex!)
 	var n_min: float = -39.5
 	var n_max: float = -10.5
 	var n_span: float = n_max - n_min
 	var n_mid: float = (n_min + n_max) * 0.5
-	MapArchBuilder.add_static_box(arch, "NorthPrecinctRoad", Vector3(0.0, 0.01, n_mid), Vector3(11.0, 0.02, n_span), road_mat, false)
-	MapArchBuilder.add_static_box(arch, "NorthSidewalkWest", Vector3(-6.6, 0.025, n_mid), Vector3(2.2, 0.05, n_span), walk_mat, false)
-	MapArchBuilder.add_static_box(arch, "NorthSidewalkEast", Vector3(6.6, 0.025, n_mid), Vector3(2.2, 0.05, n_span), walk_mat, false)
+	MapArchBuilder.tag_footstep_surface(
+		MapArchBuilder.add_static_box(arch, "NorthPrecinctRoad", Vector3(0.0, -0.02, n_mid), Vector3(11.0, 0.064, n_span), road_mat, true, false),
+		"asphalt"
+	)
+	MapArchBuilder.tag_footstep_surface(
+		MapArchBuilder.add_static_box(arch, "NorthSidewalkWest", Vector3(-6.6, 0.036, n_mid), Vector3(2.2, 0.072, n_span), walk_mat, true, false),
+		"concrete"
+	)
+	MapArchBuilder.tag_footstep_surface(
+		MapArchBuilder.add_static_box(arch, "NorthSidewalkEast", Vector3(6.6, 0.036, n_mid), Vector3(2.2, 0.072, n_span), walk_mat, true, false),
+		"concrete"
+	)
 	MapArchBuilder.add_static_box(arch, "NorthCurbWest", Vector3(-5.55, 0.05, n_mid), Vector3(0.18, 0.10, n_span), curb_mat, false)
 	MapArchBuilder.add_static_box(arch, "NorthCurbEast", Vector3(5.55, 0.05, n_mid), Vector3(0.18, 0.10, n_span), curb_mat, false)
-	MapArchBuilder.add_static_box(arch, "StationForecourt", Vector3(0.0, 0.015, n_min - 1.5), Vector3(15.6, 0.03, 3.2), plaza_mat, false)
-	MapArchBuilder.add_static_box(arch, "VaultNorthExitPad", Vector3(0.0, 0.014, -9.4), Vector3(9.6, 0.028, 2.2), plaza_mat, false)
+	MapArchBuilder.tag_footstep_surface(
+		MapArchBuilder.add_static_box(arch, "StationForecourt", Vector3(0.0, 0.035, n_min - 1.5), Vector3(15.6, 0.070, 3.2), plaza_mat, true, false),
+		"concrete"
+	)
+	MapArchBuilder.tag_footstep_surface(
+		MapArchBuilder.add_static_box(arch, "VaultNorthExitPad", Vector3(0.0, 0.035, -9.4), Vector3(9.6, 0.070, 2.2), plaza_mat, true, false),
+		"concrete"
+	)
 
 	var n_dash_z: float = n_min + 3.0
 	while n_dash_z <= n_max - 2.5:
@@ -1027,7 +1325,23 @@ func _build_secret_vault_exterior_spine(arch: Node3D) -> void:
 	_footprint_exclusions.append(Rect2(-13.9, z_max - 14.5, 8.6, 11.6))
 	_footprint_exclusions.append(Rect2(-15.5, 16.0, 31.0, 11.2))
 	var chop_apron_sv: StandardMaterial3D = MapArchBuilder.make_textured_mat("asphalt_road.png", Color(0.28, 0.30, 0.35), 0.34, 0.88, 0.04)
-	MapArchBuilder.add_static_box(arch, "ChopShopDriveApron", Vector3(-9.95, 0.006, 44.0), Vector3(4.6, 0.012, 7.0), chop_apron_sv, false)
+	MapArchBuilder.tag_footstep_surface(
+		MapArchBuilder.add_static_box(arch, "ChopShopDriveApron", Vector3(-9.95, -0.02, 45.0), Vector3(4.6, 0.06, 7.0), chop_apron_sv, true, false),
+		"asphalt"
+	)
+	MapArchBuilder.tag_footstep_surface(
+		MapArchBuilder.add_static_box(arch, "SouthHorizonRoad", Vector3(0.0, -0.02, 62.0), Vector3(11.0, 0.06, 20.0), chop_apron_sv, true, false),
+		"asphalt"
+	)
+	MapArchBuilder.tag_footstep_surface(
+		MapArchBuilder.add_static_box(arch, "SouthHorizonSidewalkW", Vector3(-6.6, 0.035, 62.0), Vector3(2.2, 0.070, 20.0), walk_mat, true, false),
+		"concrete"
+	)
+	MapArchBuilder.tag_footstep_surface(
+		MapArchBuilder.add_static_box(arch, "SouthHorizonSidewalkE", Vector3(6.6, 0.035, 62.0), Vector3(2.2, 0.070, 20.0), walk_mat, true, false),
+		"concrete"
+	)
+	MapArchBuilder.add_static_box(arch, "SouthRoadblockBarricade", Vector3(0.0, 0.48, 55.2), Vector3(9.4, 0.96, 0.42), curb_mat, true)
 
 	var tree_z: float = z_max - 4.0
 	var t_idx: int = 0
@@ -1064,7 +1378,10 @@ func _build_secret_vault_geometry(arch: Node3D) -> void:
 	vault.position = Vector3(0.0, 0.0, 4.0)
 	arch.add_child(vault)
 
-	MapArchBuilder.add_static_box(vault, "VaultFloor", Vector3(0.0, 0.02, 0.0), Vector3(31.8, 0.04, 23.8), floor_vault_mat, false)
+	MapArchBuilder.tag_footstep_surface(
+		MapArchBuilder.add_static_box(vault, "VaultFloor", Vector3(0.0, 0.036, 0.0), Vector3(31.8, 0.072, 23.8), floor_vault_mat, true, false),
+		"concrete"
+	)
 	MapArchBuilder.add_static_box(vault, "VaultRoof", Vector3(0.0, 5.2, 0.0), Vector3(32.4, 0.5, 24.4), steel_mat, true, false)
 	MapArchBuilder.add_static_box(vault, "VaultCornice", Vector3(0.0, 5.52, 0.0), Vector3(32.8, 0.18, 24.8), gold_mat, false)
 	MapArchBuilder.add_wall_with_doorway_x(vault, "VaultSouthFront", Vector3(0.0, 0.0, 12.0), 32.0, 5.0, 0.45, 0.0, 1.10, 2.20, steel_mat)
@@ -1073,8 +1390,10 @@ func _build_secret_vault_geometry(arch: Node3D) -> void:
 	MapArchBuilder.add_door_frame_trim_x(vault, "VaultNorthDoorTrim", Vector3(0.0, 0.0, -12.0), 0.0, 1.10, 2.20, 0.45, gold_mat)
 	MapArchBuilder.add_static_box(vault, "VaultWestWall", Vector3(-16.0, 2.5, 0.0), Vector3(0.45, 5.0, 24.0), steel_mat, true)
 	MapArchBuilder.add_static_box(vault, "VaultEastWall", Vector3(16.0, 2.5, 0.0), Vector3(0.45, 5.0, 24.0), steel_mat, true)
-	MapArchBuilder.add_static_box(vault, "VaultGoldPillarL", Vector3(-6.0, 2.5, 0.0), Vector3(1.2, 5.0, 1.2), gold_mat, true)
-	MapArchBuilder.add_static_box(vault, "VaultGoldPillarR", Vector3(6.0, 2.5, 0.0), Vector3(1.2, 5.0, 1.2), gold_mat, true)
+	# Wave Q3 #334 #5 Fix: Sculpted Collared & Fluted Neoclassical Bullion Columns (0 overlap with blast beams!)
+	_build_sculpted_vault_gold_pillar(vault, "VaultGoldPillarL", Vector3(-6.0, 0.0, 0.0), steel_mat, marble_bulkhead_mat)
+	_build_sculpted_vault_gold_pillar(vault, "VaultGoldPillarR", Vector3(6.0, 0.0, 0.0), steel_mat, marble_bulkhead_mat)
+	_upgrade_vault_lockers_to_steel_cabinets()
 
 	# Full-Width Interior Marble & Gold Security Chokepoint Archways Anchoring VaultLaserSouth & VaultLaserNorth!
 	MapArchBuilder.add_wall_with_doorway_x(vault, "VaultSecurityBulkheadSouth", Vector3(0.0, 0.0, 9.8), 31.6, 5.0, 0.38, 0.0, 2.80, 3.35, marble_bulkhead_mat)
@@ -1159,6 +1478,7 @@ func _build_secret_vault_geometry(arch: Node3D) -> void:
 		{"beam_length": 2.76, "span_length": 2.76, "dual_beam": true, "house_interior_aabb_world": vault_world_aabb}
 	)
 	_align_laser_tripwire_and_link_breaker(v_laser_s, false, vb_node)
+	MapArchBuilder.add_laser_hazard_floor_striping(vault, "VaultLaserHazardSouth", Vector3(0.0, 0.0, 9.8), false, 2.72, 0.62)
 	var v_laser_n: Node3D = _spawn_wave5_interactable(
 		vault,
 		"res://entities/interactables/laser_tripwire_3d.tscn",
@@ -1169,6 +1489,42 @@ func _build_secret_vault_geometry(arch: Node3D) -> void:
 		{"beam_length": 2.76, "span_length": 2.76, "dual_beam": true, "house_interior_aabb_world": vault_world_aabb}
 	)
 	_align_laser_tripwire_and_link_breaker(v_laser_n, false, vb_node)
+	MapArchBuilder.add_laser_hazard_floor_striping(vault, "VaultLaserHazardNorth", Vector3(0.0, 0.0, -10.2), false, 2.72, 0.62)
+
+	# Structural Steel Blast Ribs spaced cleanly at `z in [-7.6, -2.1, +2.1, +7.6]` (`0.00 m^3` overlap with `z = 0.0` VaultGoldPillarL/R, safes & lockers!)
+	var blast_rib_mat: StandardMaterial3D = MapArchBuilder.make_flat_mat(Color(0.18, 0.21, 0.27), 0.46, 0.76)
+	var rib_z_list: Array[float] = [-7.6, -2.1, 2.1, 7.6]
+	for rib_i: int in range(rib_z_list.size()):
+		var rz_b: float = rib_z_list[rib_i]
+		MapArchBuilder.add_static_box(vault, "VaultBlastBeamTop_%d" % rib_i, Vector3(0.0, 4.82, rz_b), Vector3(31.4, 0.30, 0.36), blast_rib_mat, false)
+		for side_b: float in [-1.0, 1.0]:
+			var b_tag: String = "W" if side_b < 0.0 else "E"
+			MapArchBuilder.add_static_box(vault, "VaultBlastCol_%s_%d" % [b_tag, rib_i], Vector3(side_b * 15.58, 2.48, rz_b), Vector3(0.36, 4.96, 0.40), blast_rib_mat, false)
+			MapArchBuilder.add_static_box(vault, "VaultBlastGusset_%s_%d" % [b_tag, rib_i], Vector3(side_b * 14.95, 4.46, rz_b), Vector3(0.95, 0.40, 0.28), gold_mat, false)
+
+	# Elevated Armored Security Control Overlook Mezzanine (`y = 2.95..4.65m` on West wall, 0 floor/camera obstruction!)
+	var booth_glass_mat: Material = MapArchBuilder.make_stylized_glass_material(
+		Color(0.12, 0.26, 0.38, 0.30), Color(0.46, 0.86, 1.0, 1.0)
+	)
+	var booth_screen_mat: StandardMaterial3D = MapArchBuilder.make_flat_mat(
+		Color(0.20, 0.76, 0.94), 0.45, 0.10, Color(0.16, 0.68, 0.90), 1.05
+	)
+	var booth: Node3D = Node3D.new()
+	booth.name = "VaultOverlookBooth"
+	booth.position = Vector3(-14.85, 3.05, 0.2)
+	vault.add_child(booth)
+	MapArchBuilder.add_static_box(booth, "BoothDeckSlab", Vector3(0.0, 0.0, 0.0), Vector3(1.85, 0.18, 4.4), blast_rib_mat, false)
+	MapArchBuilder.add_static_box(booth, "BoothKneeWall", Vector3(0.84, 0.38, 0.0), Vector3(0.16, 0.58, 4.4), marble_bulkhead_mat, false)
+	MapArchBuilder.add_static_box(booth, "BoothHeaderBeam", Vector3(0.84, 1.48, 0.0), Vector3(0.18, 0.20, 4.4), gold_mat, false)
+	var b_glass: MeshInstance3D = MapArchBuilder.add_static_box(booth, "BoothObservationGlass", Vector3(0.84, 1.02, 0.0), Vector3(0.04, 0.76, 4.16), booth_glass_mat, false) as MeshInstance3D
+	if b_glass != null:
+		b_glass.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	for side_bw: float in [-2.12, 2.12]:
+		MapArchBuilder.add_static_box(booth, "BoothEndWall_%s" % ("N" if side_bw < 0.0 else "S"), Vector3(0.0, 0.78, side_bw), Vector3(1.85, 1.42, 0.16), blast_rib_mat, false)
+		MapArchBuilder.add_static_box(booth, "BoothCorbel_%s" % ("N" if side_bw < 0.0 else "S"), Vector3(-0.35, -0.32, side_bw * 0.75), Vector3(1.15, 0.46, 0.22), blast_rib_mat, false)
+	MapArchBuilder.add_static_box(booth, "BoothConsoleDesk", Vector3(0.28, 0.52, 0.0), Vector3(0.56, 0.46, 3.2), blast_rib_mat, false)
+	for m_z: float in [-0.95, 0.0, 0.95]:
+		MapArchBuilder.add_static_box(booth, "BoothMonitor_%d" % int((m_z + 2.0) * 10.0), Vector3(0.36, 0.92, m_z), Vector3(0.06, 0.30, 0.62), booth_screen_mat, false)
 	_spawn_world_loot_item(vault, "VaultLuxuryLaptopWest", "luxury_laptop", Vector3(-2.8, 0.84, 3.0))
 	_spawn_world_loot_item(vault, "VaultLuxuryLaptopEast", "luxury_laptop", Vector3(2.8, 0.84, 3.0))
 
@@ -1238,7 +1594,31 @@ func _build_secret_vault_geometry(arch: Node3D) -> void:
 		Vector3(13.5, 0.0, 26.0),
 		PackedVector3Array([Vector3(13.5, 0.0, 31.5), Vector3(13.5, 0.0, 20.5)])
 	)
-	_spawn_street_police_interceptor("StreetPoliceInterceptor", Vector3(-2.6, 0.05, 26.5), 22.8, 37.5)
+	# Wave Q2 P0 #317 Fix + Data-Vault Server Rows & Floor Cable Trays:
+	# North bulkhead server banks (`z = -9.55`, rot_y = 180.0 deg -> `-Z` blinking blades face `+Z` SOUTH into the vault hall!)
+	var rack_x_offsets: Array[float] = [14.2, 13.3, 12.4]
+	for r_idx: int in range(rack_x_offsets.size()):
+		var rx_abs: float = rack_x_offsets[r_idx]
+		var suffix_n: String = "" if r_idx == 0 else ("_%d" % (r_idx + 1))
+		MapArchBuilder.add_scenic_prop(vault, "VaultServerRackNW%s" % suffix_n, Vector3(-rx_abs, 0.0, -9.55), 180.0, "res://assets/models/props/server_rack.glb", Vector3(0.76, 1.98, 0.78), Color(0.16, 0.20, 0.26), true)
+		MapArchBuilder.add_scenic_prop(vault, "VaultServerRackNE%s" % suffix_n, Vector3(rx_abs, 0.0, -9.55), 180.0, "res://assets/models/props/server_rack.glb", Vector3(0.76, 1.98, 0.78), Color(0.16, 0.20, 0.26), true)
+	# South bulkhead telemetry server racks (`z = +9.15`, rot_y = 0.0 deg -> `-Z` blinking blades face `-Z` NORTH into the vault hall!)
+	MapArchBuilder.add_scenic_prop(vault, "VaultServerRackSW", Vector3(-13.8, 0.0, 9.15), 0.0, "res://assets/models/props/server_rack.glb", Vector3(0.76, 1.98, 0.78), Color(0.16, 0.20, 0.26), true)
+	MapArchBuilder.add_scenic_prop(vault, "VaultServerRackSE", Vector3(13.8, 0.0, 9.15), 0.0, "res://assets/models/props/server_rack.glb", Vector3(0.76, 1.98, 0.78), Color(0.16, 0.20, 0.26), true)
+
+	# Flush Floor Cable Trays with Copper Busbars & Soft Cyan Fiber Strip (`collidable = false`, `y = 0.024m`)
+	var tray_dark_mat: StandardMaterial3D = MapArchBuilder.make_flat_mat(Color(0.12, 0.14, 0.18), 0.62, 0.68)
+	var tray_copper_mat: StandardMaterial3D = MapArchBuilder.make_flat_mat(Color(0.78, 0.46, 0.22), 0.36, 0.84)
+	var tray_fiber_mat: StandardMaterial3D = MapArchBuilder.make_flat_mat(Color(0.24, 0.82, 0.96), 0.40, 0.10, Color(0.18, 0.72, 0.92), 0.85)
+	for side_ct: float in [-1.0, 1.0]:
+		var ct_tag: String = "W" if side_ct < 0.0 else "E"
+		MapArchBuilder.add_static_box(vault, "VaultCableTrayN_%s" % ct_tag, Vector3(side_ct * 10.2, 0.024, -8.85), Vector3(8.8, 0.014, 0.34), tray_dark_mat, false)
+		MapArchBuilder.add_static_box(vault, "VaultCableCopperN_%s" % ct_tag, Vector3(side_ct * 10.2, 0.032, -8.91), Vector3(8.7, 0.008, 0.05), tray_copper_mat, false)
+		MapArchBuilder.add_static_box(vault, "VaultCableFiberN_%s" % ct_tag, Vector3(side_ct * 10.2, 0.032, -8.79), Vector3(8.7, 0.008, 0.04), tray_fiber_mat, false)
+		MapArchBuilder.add_static_box(vault, "VaultCableTrayS_%s" % ct_tag, Vector3(side_ct * 10.4, 0.024, 8.55), Vector3(8.0, 0.014, 0.30), tray_dark_mat, false)
+		MapArchBuilder.add_static_box(vault, "VaultCableCopperS_%s" % ct_tag, Vector3(side_ct * 10.4, 0.032, 8.55), Vector3(7.9, 0.008, 0.05), tray_copper_mat, false)
+
+	_spawn_street_police_interceptor("StreetPoliceInterceptor", Vector3(-2.6, 0.05, 26.5), 22.8, 35.0)
 
 
 func _build_district_navigation_region() -> void:
@@ -1341,7 +1721,96 @@ func _collect_nav_obstacle_rects() -> Array[Rect2]:
 	if pd != null:
 		_collect_static_wall_shapes_recursive(pd, rects, margin)
 
+	# Wave Q3 #336 #5 Fix: Exclude TeamVan3D hull footprint (`3.40m x 7.40m` + side margin) from DistrictNavRegion so AI never paths straight through van walls!
+	var van_n: Node3D = get_node_or_null("TeamVan3D") as Node3D
+	if van_n != null:
+		var vp: Vector3 = van_n.global_position
+		rects.append(Rect2(vp.x - 2.05, vp.z - 4.05, 4.10, 8.15))
+
 	return rects
+
+
+func _build_sculpted_vault_gold_pillar(
+	vault: Node3D,
+	pillar_name: String,
+	base_pos: Vector3,
+	flute_dark_mat: Material,
+	plinth_marble_mat: Material
+) -> Node3D:
+	var satin_gold_mat: StandardMaterial3D = MapArchBuilder.make_flat_mat(
+		Color(0.88, 0.70, 0.24), 0.32, 0.84, Color(0.22, 0.15, 0.02), 0.28
+	)
+	var body: StaticBody3D = StaticBody3D.new()
+	body.name = pillar_name
+	body.position = base_pos
+	body.collision_layer = MapArchBuilder.LAYER_WORLD_WALL
+	body.collision_mask = 0
+	body.add_to_group("nav_wall_obstacle")
+	body.set_meta("nav_box_size", Vector3(1.36, 4.95, 1.36))
+	vault.add_child(body)
+
+	var cs: CollisionShape3D = CollisionShape3D.new()
+	var box: BoxShape3D = BoxShape3D.new()
+	box.size = Vector3(1.26, 4.95, 1.26)
+	cs.shape = box
+	cs.position = Vector3(0.0, 2.475, 0.0)
+	body.add_child(cs)
+
+	# Stepped dark-marble plinth + gold base collar
+	MapArchBuilder.add_static_box(body, "PlinthBase", Vector3(0.0, 0.17, 0.0), Vector3(1.52, 0.22, 1.52), plinth_marble_mat, false)
+	MapArchBuilder.add_static_box(body, "PlinthStep", Vector3(0.0, 0.34, 0.0), Vector3(1.36, 0.14, 1.36), satin_gold_mat, false)
+	MapArchBuilder.add_static_box(body, "BaseCollar", Vector3(0.0, 0.46, 0.0), Vector3(1.22, 0.10, 1.22), plinth_marble_mat, false)
+
+	# Satin brass-gold architectural shaft + 8 dark-gunmetal fluted relief strips
+	MapArchBuilder.add_static_box(body, "PillarShaft", Vector3(0.0, 2.50, 0.0), Vector3(1.06, 4.02, 1.06), satin_gold_mat, false)
+	for fl_off: float in [-0.24, 0.24]:
+		MapArchBuilder.add_static_box(body, "FluteNS_%d" % int((fl_off + 1.0) * 100.0), Vector3(fl_off, 2.50, 0.0), Vector3(0.11, 3.74, 1.09), flute_dark_mat, false)
+		MapArchBuilder.add_static_box(body, "FluteEW_%d" % int((fl_off + 1.0) * 100.0), Vector3(0.0, 2.50, fl_off), Vector3(1.09, 3.74, 0.11), flute_dark_mat, false)
+
+	# Stepped capital necking & abacus crown flush under VaultRoof (`y = 4.95m`)
+	MapArchBuilder.add_static_box(body, "CapitalNeck", Vector3(0.0, 4.54, 0.0), Vector3(1.22, 0.10, 1.22), plinth_marble_mat, false)
+	MapArchBuilder.add_static_box(body, "CapitalEchinus", Vector3(0.0, 4.68, 0.0), Vector3(1.38, 0.16, 1.38), satin_gold_mat, false)
+	MapArchBuilder.add_static_box(body, "CapitalAbacus", Vector3(0.0, 4.86, 0.0), Vector3(1.54, 0.18, 1.54), plinth_marble_mat, false)
+	return body
+
+
+func _upgrade_vault_lockers_to_steel_cabinets() -> void:
+	var cab_steel: StandardMaterial3D = MapArchBuilder.make_flat_mat(Color(0.16, 0.20, 0.26), 0.44, 0.74)
+	var door_slate: StandardMaterial3D = MapArchBuilder.make_flat_mat(Color(0.22, 0.27, 0.35), 0.38, 0.78)
+	var chrome_mat: StandardMaterial3D = MapArchBuilder.make_flat_mat(Color(0.78, 0.82, 0.88), 0.26, 0.88)
+	var led_cyan: StandardMaterial3D = MapArchBuilder.make_flat_mat(Color(0.24, 0.86, 0.98), 0.35, 0.1, Color(0.18, 0.76, 0.94), 1.05)
+
+	for lk_name: String in ["VaultLockerWest", "VaultLockerEast"]:
+		var lk: Node3D = get_node_or_null(lk_name) as Node3D
+		if lk == null:
+			continue
+		var vroot: Node3D = lk.get_node_or_null("VisualRoot") as Node3D
+		if vroot == null:
+			vroot = Node3D.new()
+			vroot.name = "VisualRoot"
+			lk.add_child(vroot)
+		for ch: Node in vroot.get_children():
+			if ch is Node3D:
+				(ch as Node3D).visible = false
+			ch.queue_free()
+
+		var steel_cab: Node3D = Node3D.new()
+		steel_cab.name = "VaultSteelSecurityLocker"
+		vroot.add_child(steel_cab)
+		MapArchBuilder.add_static_box(steel_cab, "Plinth", Vector3(0.0, 0.05, 0.0), Vector3(1.30, 0.10, 0.78), cab_steel, false)
+		MapArchBuilder.add_static_box(steel_cab, "CabinetShell", Vector3(0.0, 1.06, -0.02), Vector3(1.28, 1.94, 0.74), cab_steel, false)
+		MapArchBuilder.add_static_box(steel_cab, "TopHeader", Vector3(0.0, 2.05, 0.0), Vector3(1.34, 0.07, 0.80), chrome_mat, false)
+		for sx: float in [-0.31, 0.31]:
+			var s_tag: String = "L" if sx < 0.0 else "R"
+			MapArchBuilder.add_static_box(steel_cab, "SteelDoor_%s" % s_tag, Vector3(sx, 1.06, 0.36), Vector3(0.56, 1.84, 0.04), door_slate, false)
+			MapArchBuilder.add_static_box(steel_cab, "LatchHandle_%s" % s_tag, Vector3(sx * 0.24, 1.04, 0.395), Vector3(0.035, 0.22, 0.035), chrome_mat, false)
+			MapArchBuilder.add_static_box(steel_cab, "StatusPip_%s" % s_tag, Vector3(sx, 1.82, 0.388), Vector3(0.10, 0.024, 0.02), led_cyan, false)
+			for lv_i: int in range(4):
+				MapArchBuilder.add_static_box(
+					steel_cab, "Louver_%s_%d" % [s_tag, lv_i],
+					Vector3(sx, 1.46 + float(lv_i) * 0.07, 0.384),
+					Vector3(0.36, 0.022, 0.018), cab_steel, false
+				)
 
 
 func _collect_static_wall_shapes_recursive(node: Node, out_rects: Array[Rect2], margin: float) -> void:

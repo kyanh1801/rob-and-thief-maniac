@@ -113,14 +113,16 @@ func _build_hideout_architecture() -> void:
 	var bay_fill_mat: StandardMaterial3D = MapArchBuilder.make_textured_mat("asphalt_road.png", Color(0.32, 0.35, 0.40), 0.40, 0.88, 0.05)
 
 	# Warehouse Concrete Slab & Perimeter Brick Walls
-	MapArchBuilder.add_static_box(arch_root, "MainFloor", Vector3(0.0, -0.25, 0.0), Vector3(28.0, 0.5, 22.0), floor_mat)
+	var main_fl: Node3D = MapArchBuilder.add_static_box(arch_root, "MainFloor", Vector3(0.0, -0.25, 0.0), Vector3(28.0, 0.5, 22.0), floor_mat)
+	main_fl.set_meta("footstep_surface", "concrete")
 	MapArchBuilder.add_static_box(arch_root, "NorthWall", Vector3(0.0, 3.0, -11.0), Vector3(28.0, 6.0, 0.5), wall_brick_mat)
 	MapArchBuilder.add_static_box(arch_root, "SouthWall", Vector3(0.0, 3.0, 11.0), Vector3(28.0, 6.0, 0.5), wall_brick_mat)
 	MapArchBuilder.add_static_box(arch_root, "WestWall", Vector3(-14.0, 3.0, 0.0), Vector3(0.5, 6.0, 22.0), wall_brick_mat)
 	MapArchBuilder.add_wall_with_doorway_z(
-		arch_root, "EastGarageWall", Vector3(14.0, 0.0, 0.0), 22.0, 6.0, 0.5, -1.5, 6.0, 4.2, wall_brick_mat
+		arch_root, "EastGarageWall", Vector3(14.0, 0.0, 0.0), 22.0, 6.0, 0.5, -1.4, 7.8, 4.6, wall_brick_mat
 	)
-	MapArchBuilder.add_door_frame_trim_z(arch_root, "GarageDoorTrim", Vector3(14.0, 0.0, 0.0), -1.5, 6.0, 4.2, 0.5, steel_mat)
+	MapArchBuilder.add_door_frame_trim_z(arch_root, "GarageDoorTrim", Vector3(14.0, 0.0, 0.0), -1.4, 7.8, 4.6, 0.5, steel_mat)
+	MapArchBuilder.add_static_box(arch_root, "RolledGarageShutterBox", Vector3(13.52, 4.92, -1.4), Vector3(0.46, 0.52, 8.1), steel_mat, false)
 
 	# Concrete Wall Dado Baseboards & Structural Pilasters (breaks up flat walls!)
 	MapArchBuilder.add_static_box(arch_root, "DadoNorth", Vector3(0.0, 0.45, -10.68), Vector3(27.6, 0.90, 0.14), pillar_mat, false)
@@ -174,47 +176,49 @@ func _build_hideout_architecture() -> void:
 	mesh_fence_mat.roughness = 0.48
 	mesh_fence_mat.metallic = 0.65
 
-	MapArchBuilder.add_static_box(arch_root, "SunnyCourtyard", Vector3(19.0, -0.25, -1.5), Vector3(10.0, 0.5, 12.0), yard_road_mat)
+	var yard_fl: Node3D = MapArchBuilder.add_static_box(arch_root, "SunnyCourtyard", Vector3(19.0, -0.25, -1.4), Vector3(10.0, 0.5, 13.6), yard_road_mat)
+	yard_fl.set_meta("footstep_surface", "asphalt")
 	var yard_fill: OmniLight3D = OmniLight3D.new()
 	yard_fill.name = "CourtyardDaylightFill"
-	yard_fill.position = Vector3(18.5, 4.2, -1.5)
+	yard_fill.position = Vector3(18.5, 4.2, -1.4)
 	yard_fill.light_color = Color(0.92, 0.95, 1.0)
 	yard_fill.light_energy = 0.68
 	yard_fill.light_specular = 0.12
 	yard_fill.omni_range = 16.5
 	arch_root.add_child(yard_fill)
-	MapArchBuilder.add_static_box(arch_root, "CourtyardLawnN", Vector3(19.2, -0.22, -10.5), Vector3(9.6, 0.5, 6.0), yard_grass_mat, false)
-	MapArchBuilder.add_static_box(arch_root, "CourtyardLawnS", Vector3(19.2, -0.22, 7.5), Vector3(9.6, 0.5, 6.0), yard_grass_mat, false)
-	MapArchBuilder.add_static_box(arch_root, "CourtyardFenceN", Vector3(19.0, 1.1, -7.5), Vector3(10.0, 2.2, 0.35), steel_mat)
-	MapArchBuilder.add_static_box(arch_root, "CourtyardFenceS", Vector3(19.0, 1.1, 4.5), Vector3(10.0, 2.2, 0.35), steel_mat)
+	MapArchBuilder.add_static_box(arch_root, "CourtyardLawnN", Vector3(19.2, -0.22, -11.2), Vector3(9.6, 0.5, 6.0), yard_grass_mat, false)
+	MapArchBuilder.add_static_box(arch_root, "CourtyardLawnS", Vector3(19.2, -0.22, 8.4), Vector3(9.6, 0.5, 6.0), yard_grass_mat, false)
+	MapArchBuilder.add_static_box(arch_root, "CourtyardFenceN", Vector3(19.0, 1.1, -8.2), Vector3(10.0, 2.2, 0.35), steel_mat)
+	MapArchBuilder.add_static_box(arch_root, "CourtyardFenceS", Vector3(19.0, 1.1, 5.4), Vector3(10.0, 2.2, 0.35), steel_mat)
 	# Collidable invisible boundary + see-through galvanized chain-link fence at x = 24.0m
 	var gate_body: StaticBody3D = StaticBody3D.new()
 	gate_body.name = "CourtyardGateE"
-	gate_body.position = Vector3(24.0, 1.1, -1.5)
+	gate_body.position = Vector3(24.0, 1.1, -1.4)
 	gate_body.collision_layer = 1
 	gate_body.collision_mask = 0
 	var gate_cs: CollisionShape3D = CollisionShape3D.new()
 	var gate_box: BoxShape3D = BoxShape3D.new()
-	gate_box.size = Vector3(0.35, 2.2, 12.0)
+	gate_box.size = Vector3(0.35, 2.2, 13.6)
 	gate_cs.shape = gate_box
 	gate_body.add_child(gate_cs)
 	arch_root.add_child(gate_body)
-	MapArchBuilder.add_static_box(arch_root, "ChainLinkTopRailE", Vector3(24.0, 2.18, -1.5), Vector3(0.07, 0.07, 12.0), galv_mat, false)
-	MapArchBuilder.add_static_box(arch_root, "ChainLinkMidRailE", Vector3(24.0, 1.12, -1.5), Vector3(0.05, 0.05, 12.0), galv_mat, false)
-	MapArchBuilder.add_static_box(arch_root, "ChainLinkBotRailE", Vector3(24.0, 0.10, -1.5), Vector3(0.06, 0.06, 12.0), galv_mat, false)
-	MapArchBuilder.add_static_box(arch_root, "ChainLinkScreenE", Vector3(24.0, 1.10, -1.5), Vector3(0.015, 2.10, 11.9), mesh_fence_mat, false)
-	for fz_p: float in [-7.4, -4.4, -1.5, 1.4, 4.4]:
-		MapArchBuilder.add_static_box(arch_root, "ChainLinkPost_%d" % int(roundf((fz_p + 8.0) * 10.0)), Vector3(24.0, 1.12, fz_p), Vector3(0.09, 2.24, 0.09), galv_mat, false)
+	MapArchBuilder.add_static_box(arch_root, "ChainLinkTopRailE", Vector3(24.0, 2.18, -1.4), Vector3(0.07, 0.07, 13.6), galv_mat, false)
+	MapArchBuilder.add_static_box(arch_root, "ChainLinkMidRailE", Vector3(24.0, 1.12, -1.4), Vector3(0.05, 0.05, 13.6), galv_mat, false)
+	MapArchBuilder.add_static_box(arch_root, "ChainLinkBotRailE", Vector3(24.0, 0.10, -1.4), Vector3(0.06, 0.06, 13.6), galv_mat, false)
+	MapArchBuilder.add_static_box(arch_root, "ChainLinkScreenE", Vector3(24.0, 1.10, -1.4), Vector3(0.015, 2.10, 13.5), mesh_fence_mat, false)
+	for fz_p: float in [-8.0, -4.7, -1.4, 1.9, 5.2]:
+		MapArchBuilder.add_static_box(arch_root, "ChainLinkPost_%d" % int(roundf((fz_p + 9.0) * 10.0)), Vector3(24.0, 1.12, fz_p), Vector3(0.09, 2.24, 0.09), galv_mat, false)
 	var wire_idx: int = 0
-	var wz: float = -6.8
-	while wz <= 3.9:
+	var wz: float = -7.6
+	while wz <= 4.8:
 		MapArchBuilder.add_static_box(arch_root, "ChainWireV_%d" % wire_idx, Vector3(24.0, 1.12, wz), Vector3(0.022, 2.08, 0.022), galv_mat, false)
 		wz += 0.95
 		wire_idx += 1
 
-	for bz_bol: float in [-4.7, 1.7]:
-		var b_tag: String = "N" if bz_bol < -1.5 else "S"
-		MapArchBuilder.add_static_box(arch_root, "GarageBollard_%s" % b_tag, Vector3(14.65, 0.46, bz_bol), Vector3(0.18, 0.92, 0.18), bay_stripe_mat, false)
+	var bay_dark_mat: StandardMaterial3D = MapArchBuilder.make_flat_mat(Color(0.11, 0.13, 0.16), 0.72, 0.24)
+	for bz_bol: float in [-5.55, 2.75]:
+		var b_tag: String = "N" if bz_bol < -1.4 else "S"
+		MapArchBuilder.add_safety_bollard(arch_root, "GarageBollard_%s" % b_tag, Vector3(14.65, 0.0, bz_bol), bay_stripe_mat, bay_dark_mat)
 
 	# Sunlit Distant Industrial Yard, Corrugated Shipping Containers & Brick Warehouse Skyline (`x = 24..58m`)
 	var backdrop: Node3D = Node3D.new()
@@ -243,17 +247,28 @@ func _build_hideout_architecture() -> void:
 	MapArchBuilder.add_scenic_prop(backdrop, "BackdropOakS", Vector3(29.0, 0.0, 8.8), -22.0, "res://assets/models/props/oak_tree.glb", Vector3(0.5, 2.2, 0.5), Color(0.22, 0.50, 0.24), false, false, 1.25)
 	MapArchBuilder.add_scenic_prop(backdrop, "BackdropOakMid", Vector3(37.5, 0.0, -1.2), 32.0, "res://assets/models/props/oak_tree.glb", Vector3(0.5, 2.2, 0.5), Color(0.22, 0.50, 0.24), false, false, 1.30)
 
-	MapArchBuilder.add_scenic_prop(arch_root, "YardPineN", Vector3(21.5, 0.0, -9.8), 18.0, "res://assets/models/props/pine_tree.glb", Vector3(0.5, 2.2, 0.5), Color(0.18, 0.46, 0.24), false)
-	MapArchBuilder.add_scenic_prop(arch_root, "YardOakS", Vector3(21.0, 0.0, 6.8), -25.0, "res://assets/models/props/oak_tree.glb", Vector3(0.5, 2.2, 0.5), Color(0.22, 0.50, 0.24), false)
-	# Strictly bound CourtyardWindGrass to x in [14.8, 23.4] (West of fence & ExteriorIndustrialLot) and exclude SunnyCourtyard (#262 #4)!
-	var hideout_lawn_exclusions: Array[Rect2] = [Rect2(13.5, -7.9, 10.8, 12.8)]
+	MapArchBuilder.add_scenic_prop(arch_root, "YardPineN", Vector3(21.5, 0.0, -10.4), 18.0, "res://assets/models/props/pine_tree.glb", Vector3(0.5, 2.2, 0.5), Color(0.18, 0.46, 0.24), false)
+	MapArchBuilder.add_scenic_prop(arch_root, "YardOakS", Vector3(21.0, 0.0, 7.6), -25.0, "res://assets/models/props/oak_tree.glb", Vector3(0.5, 2.2, 0.5), Color(0.22, 0.50, 0.24), false)
+	# Strictly bound CourtyardWindGrass to x in [14.8, 23.4] (West of fence & ExteriorIndustrialLot) and exclude widened SunnyCourtyard!
+	var hideout_lawn_exclusions: Array[Rect2] = [Rect2(13.5, -8.6, 10.8, 14.4)]
 	MapArchBuilder.populate_lawn_grass_multimesh(
-		arch_root, "CourtyardWindGrass", Rect2(14.8, -13.0, 8.6, 23.0), hideout_lawn_exclusions, 200, 501, 0.0
+		arch_root, "CourtyardWindGrass", Rect2(14.8, -13.0, 8.6, 23.0), hideout_lawn_exclusions, 190, 501, 0.0
 	)
 
-	# Warehouse Roof Decking (Fresnel Clerestory Skylight Strip in Center) & Steel Roof Trusses
-	MapArchBuilder.add_static_box(arch_root, "RoofNorth", Vector3(0.0, 6.1, -7.2), Vector3(28.4, 0.32, 8.0), roof_deck_mat, true, false)
-	MapArchBuilder.add_static_box(arch_root, "RoofSouth", Vector3(0.0, 6.1, 7.2), Vector3(28.4, 0.32, 8.0), roof_deck_mat, true, false)
+	# Warehouse Roof Decking (Solid Invisible Skylight Collider + Fresnel Clerestory Skylight Strip) & Steel Roof Trusses
+	MapArchBuilder.add_static_box(arch_root, "RoofNorth", Vector3(0.0, 6.12, -7.2), Vector3(28.4, 0.36, 8.0), roof_deck_mat, true, false)
+	MapArchBuilder.add_static_box(arch_root, "RoofSouth", Vector3(0.0, 6.12, 7.2), Vector3(28.4, 0.36, 8.0), roof_deck_mat, true, false)
+	var sky_col_body: StaticBody3D = StaticBody3D.new()
+	sky_col_body.name = "SkylightRoofCollider"
+	sky_col_body.position = Vector3(0.0, 6.26, 0.0)
+	sky_col_body.collision_layer = 1
+	sky_col_body.collision_mask = 0
+	var sky_cs: CollisionShape3D = CollisionShape3D.new()
+	var sky_box: BoxShape3D = BoxShape3D.new()
+	sky_box.size = Vector3(28.4, 0.32, 6.6)
+	sky_cs.shape = sky_box
+	sky_col_body.add_child(sky_cs)
+	arch_root.add_child(sky_col_body)
 	var skylight_glass_mat: Material = MapArchBuilder.make_stylized_glass_material(
 		Color(0.22, 0.42, 0.62, 0.22), Color(0.72, 0.90, 1.00, 1.0)
 	)
@@ -279,43 +294,135 @@ func _build_hideout_architecture() -> void:
 		for sz: float in [-8.0, -4.0, 0.0, 4.0, 8.0]:
 			MapArchBuilder.add_static_box(t_node, "WebPost_%s" % str(sz), Vector3(0.0, 0.24, sz), Vector3(0.16, 0.46, 0.16), steel_mat, false)
 
-	# Painted Garage Bay Apron, Lounge Rug & Shop Delivery Workbench
-	MapArchBuilder.add_static_box(arch_root, "GarageBayPad", Vector3(7.6, 0.012, -1.5), Vector3(4.6, 0.02, 7.6), bay_fill_mat, false)
-	MapArchBuilder.add_static_box(arch_root, "GarageStripeW", Vector3(5.3, 0.02, -1.5), Vector3(0.16, 0.02, 7.6), bay_stripe_mat, false)
-	MapArchBuilder.add_static_box(arch_root, "GarageStripeE", Vector3(9.9, 0.02, -1.5), Vector3(0.16, 0.02, 7.6), bay_stripe_mat, false)
-	MapArchBuilder.add_static_box(arch_root, "BriefingRug", Vector3(0.0, 0.015, -4.8), Vector3(7.2, 0.02, 3.6), rug_mat, false)
+	# Wave Q1 Expanded Mobile Command Van Bay (`5.8m x 11.6m` around TeamVan3D at `(8.6, 0, -1.2)` + Rear Ramp Hazard Threshold + Overhead Gantry Crane!)
+	MapArchBuilder.add_static_box(arch_root, "GarageBayPad", Vector3(8.6, 0.012, -0.2), Vector3(5.8, 0.02, 11.6), bay_fill_mat, false)
+	MapArchBuilder.add_static_box(arch_root, "GarageStripeW", Vector3(5.7, 0.02, -0.2), Vector3(0.18, 0.02, 11.6), bay_stripe_mat, false)
+	MapArchBuilder.add_static_box(arch_root, "GarageStripeE", Vector3(11.5, 0.02, -0.2), Vector3(0.18, 0.02, 11.6), bay_stripe_mat, false)
+	MapArchBuilder.add_static_box(arch_root, "GarageStripeFrontN", Vector3(8.6, 0.02, -5.91), Vector3(5.98, 0.02, 0.18), bay_stripe_mat, false)
+	MapArchBuilder.add_static_box(arch_root, "WheelTrackGuideW", Vector3(7.15, 0.018, -1.2), Vector3(0.42, 0.012, 7.8), steel_mat, false)
+	MapArchBuilder.add_static_box(arch_root, "WheelTrackGuideE", Vector3(10.05, 0.018, -1.2), Vector3(0.42, 0.012, 7.8), steel_mat, false)
+	for hz_i: int in range(5):
+		MapArchBuilder.add_static_box(
+			arch_root,
+			"RampHazardBar_%d" % hz_i,
+			Vector3(6.8 + float(hz_i) * 0.90, 0.022, 4.95),
+			Vector3(0.48, 0.018, 0.42),
+			bay_stripe_mat,
+			false
+		)
+	_build_van_bay_gantry_crane(arch_root, steel_mat, bay_stripe_mat)
+	for bol_pt: Vector3 in [
+		Vector3(5.32, 0.0, -6.35),
+		Vector3(11.88, 0.0, -6.35),
+		Vector3(5.32, 0.0, 5.75),
+		Vector3(11.88, 0.0, 5.75),
+	]:
+		var b_ew: String = "W" if bol_pt.x < 8.6 else "E"
+		var b_ns: String = "N" if bol_pt.z < 0.0 else "S"
+		MapArchBuilder.add_safety_bollard(arch_root, "BayCornerBollard_%s%s" % [b_ns, b_ew], bol_pt, bay_stripe_mat, bay_dark_mat)
+
+	# Center Master-Thief Briefing Island (`war_table_heist.glb` + warm amber tactical lamp vs cool skylight daylight rim!)
+	MapArchBuilder.add_static_box(arch_root, "BriefingRug", Vector3(-0.3, 0.015, -3.6), Vector3(6.2, 0.02, 3.8), rug_mat, false)
+	MapArchBuilder.add_furniture_prop(
+		arch_root, "HideoutWarTable", Vector3(-0.3, 0.0, -3.6), 0.0,
+		"res://assets/models/props/war_table_heist.glb", Vector3(2.10, 0.86, 1.24), Color(0.36, 0.24, 0.15)
+	)
+	var war_amber: OmniLight3D = OmniLight3D.new()
+	war_amber.name = "WarTableAmberGlow"
+	war_amber.position = Vector3(-0.3, 2.08, -3.6)
+	war_amber.light_color = Color(1.0, 0.78, 0.38)
+	war_amber.light_energy = 1.05
+	war_amber.light_specular = 0.16
+	war_amber.omni_range = 5.6
+	arch_root.add_child(war_amber)
+
+	var sky_cool_rim: OmniLight3D = OmniLight3D.new()
+	sky_cool_rim.name = "SkylightCoolDaylightRim"
+	sky_cool_rim.position = Vector3(2.6, 4.95, -0.4)
+	sky_cool_rim.light_color = Color(0.66, 0.84, 1.0)
+	sky_cool_rim.light_energy = 0.74
+	sky_cool_rim.light_specular = 0.14
+	sky_cool_rim.omni_range = 14.5
+	arch_root.add_child(sky_cool_rim)
 
 	# Shop Delivery Tray Workbench at (-9.8, 0, -7.6)
 	MapArchBuilder.add_static_box(arch_root, "ShopDeliveryTable", Vector3(-9.8, 0.45, -7.6), Vector3(1.85, 0.90, 1.12), wood_mat, true)
 	MapArchBuilder.add_static_box(arch_root, "DeliveryTrayRim", Vector3(-9.8, 0.92, -7.6), Vector3(1.90, 0.05, 1.16), steel_mat, false)
 
-	# Diegetic Warehouse Props in Unused Corners (Crates, Sofa Lounge, Floor Lamp)
-	MapArchBuilder.add_static_box(arch_root, "StorageCrateA", Vector3(-12.4, 0.55, -9.2), Vector3(1.3, 1.1, 1.3), wood_mat, true)
-	MapArchBuilder.add_static_box(arch_root, "StorageCrateB", Vector3(-12.5, 1.45, -9.3), Vector3(0.95, 0.75, 0.95), wood_mat, true)
-	MapArchBuilder.add_static_box(arch_root, "StorageCrateC", Vector3(-12.3, 0.50, 8.6), Vector3(1.4, 1.0, 1.2), wood_mat, true)
+	# Wall Conduit Pipe Network + Wall-Mounted Heist Corkboards & Tool Pegboard (100% facing into room!)
+	MapArchBuilder.add_wall_conduit_pipe_run(arch_root, "ConduitNorthMain", Vector3(-12.6, 3.92, -10.70), Vector3(12.6, 3.92, -10.70), galv_mat, steel_mat)
+	for drop_x: float in [-5.8, 0.0, 5.8]:
+		MapArchBuilder.add_wall_conduit_pipe_run(
+			arch_root, "ConduitNorthDrop_%d" % int(roundf(drop_x + 10.0)),
+			Vector3(drop_x, 3.92, -10.70), Vector3(drop_x, 2.98, -10.70), galv_mat, steel_mat
+		)
+	MapArchBuilder.add_wall_conduit_pipe_run(arch_root, "ConduitWestMain", Vector3(-13.70, 3.86, -9.6), Vector3(-13.70, 3.86, 9.4), galv_mat, steel_mat)
+	MapArchBuilder.add_wall_conduit_pipe_run(arch_root, "ConduitSouthMain", Vector3(-12.4, 3.92, 10.70), Vector3(12.4, 3.92, 10.70), galv_mat, steel_mat)
+
+	# Wave Q3 #334 #3 Fix: Place corkboards at x = ±8.65 (centered between PilasterN_±3.0 and PilasterN_±11.5) & pegboard at z = -4.45 (clear of PilasterW_-6.5 -> 0.00 m^3 pilaster overlap!)
+	MapArchBuilder.add_scenic_prop(
+		arch_root, "HideoutIntelCorkboardW", Vector3(-8.65, 1.38, -10.66), 180.0,
+		"res://assets/models/props/heist_corkboard.glb", Vector3(1.44, 0.94, 0.08), Color(0.56, 0.40, 0.24), false
+	)
+	MapArchBuilder.add_scenic_prop(
+		arch_root, "HideoutIntelCorkboardE", Vector3(8.65, 1.38, -10.66), 180.0,
+		"res://assets/models/props/heist_corkboard.glb", Vector3(1.44, 0.94, 0.08), Color(0.56, 0.40, 0.24), false
+	)
+	MapArchBuilder.add_scenic_prop(
+		arch_root, "HideoutGaragePegboardW", Vector3(-13.66, 1.38, -4.45), -90.0,
+		"res://assets/models/props/wall_tool_pegboard.glb", Vector3(1.36, 0.92, 0.08), Color(0.24, 0.28, 0.34), false
+	)
+
+	# Rolling Mechanic Red Tool Cabinets (`tool_chest_red.glb`), Slatted Shipping Pallets, Oil Drums & Lived-In Lounge
+	MapArchBuilder.add_scenic_prop(
+		arch_root, "HideoutToolChestBayN", Vector3(10.1, 0.0, -10.15), 180.0,
+		"res://assets/models/props/tool_chest_red.glb", Vector3(0.96, 1.18, 0.50), Color(0.76, 0.16, 0.16), true
+	)
+	MapArchBuilder.add_scenic_prop(
+		arch_root, "HideoutToolChestWest", Vector3(-13.15, 0.0, -1.35), -90.0,
+		"res://assets/models/props/tool_chest_red.glb", Vector3(0.96, 1.18, 0.50), Color(0.76, 0.16, 0.16), true
+	)
+	MapArchBuilder.add_wooden_pallet_stack(arch_root, "PalletStackNW", Vector3(-12.35, 0.0, -9.35), 8.0, 2, true, wood_mat, steel_mat)
+	MapArchBuilder.add_industrial_oil_drum(arch_root, "OilDrumNW_A", Vector3(-11.10, 0.0, -10.05), Color(0.18, 0.36, 0.56))
+	MapArchBuilder.add_industrial_oil_drum(arch_root, "OilDrumNW_B", Vector3(-10.42, 0.0, -10.12), Color(0.64, 0.24, 0.18))
+	MapArchBuilder.add_wooden_pallet_stack(arch_root, "PalletStackSW", Vector3(-12.35, 0.0, 8.65), -6.0, 2, true, wood_mat, steel_mat)
+	MapArchBuilder.add_industrial_oil_drum(arch_root, "OilDrumSW_A", Vector3(-12.75, 0.0, 7.35), Color(0.24, 0.42, 0.28))
+	MapArchBuilder.add_wooden_pallet_stack(arch_root, "PalletStackSE", Vector3(12.65, 0.0, 8.85), 90.0, 3, false, wood_mat, steel_mat)
+	MapArchBuilder.add_industrial_oil_drum(arch_root, "OilDrumSE_A", Vector3(12.85, 0.0, 7.35), Color(0.18, 0.36, 0.56))
+	MapArchBuilder.add_industrial_oil_drum(arch_root, "OilDrumSE_B", Vector3(12.85, 0.0, 6.55), Color(0.76, 0.56, 0.16))
+
+	MapArchBuilder.add_static_box(arch_root, "LoungeAreaRug", Vector3(-8.5, 0.014, 7.6), Vector3(5.2, 0.018, 4.3), rug_mat, false)
 	MapArchBuilder.add_scenic_prop(arch_root, "HideoutLoungeSofa", Vector3(-7.9, 0.0, 9.35), 0.0, "res://assets/models/props/sofa_couch.glb", Vector3(1.9, 0.85, 0.88), Color(0.46, 0.22, 0.20), true)
-	MapArchBuilder.add_scenic_prop(arch_root, "HideoutFridge", Vector3(-10.45, 0.0, 9.55), 0.0, "res://assets/models/props/kitchen_fridge.glb", Vector3(0.85, 1.85, 0.82), Color(0.78, 0.82, 0.86), true)
+	MapArchBuilder.add_scenic_prop(arch_root, "HideoutFridge", Vector3(-10.45, 0.0, 9.55), 0.0, "res://assets/models/props/kitchen_fridge.glb", Vector3(0.86, 1.88, 0.78), Color(0.78, 0.82, 0.86), true)
+	MapArchBuilder.add_furniture_prop(
+		arch_root, "HideoutCrewDiningSet", Vector3(-9.8, 0.0, 5.8), 0.0,
+		"res://assets/models/props/dining_table_set.glb", Vector3(1.58, 0.78, 1.04), Color(0.44, 0.29, 0.18)
+	)
 	MapArchBuilder.add_scenic_prop(arch_root, "HideoutFloorLamp", Vector3(-6.1, 0.0, 9.35), 0.0, "res://assets/models/props/floor_lamp.glb", Vector3(0.42, 1.65, 0.42), Color(0.95, 0.80, 0.50), true)
 	MapArchBuilder.add_static_box(arch_root, "LoungeCoffeeTable", Vector3(-7.9, 0.24, 8.15), Vector3(1.10, 0.48, 0.56), wood_mat, true)
 	MapArchBuilder.add_framed_wall_art(arch_root, "HideoutBlueprintArt", Vector3(-7.9, 2.15, 10.68), 180.0, Vector2(1.65, 0.96), Color(0.14, 0.30, 0.52), Color(0.92, 0.78, 0.34))
+	# Wave Q2 P0 #317 Fix: Against South wall (`z = 9.75/9.85`), `rot_y = 0.0` points `-Z` front NORTH into the Hideout room!
+	MapArchBuilder.add_scenic_prop(arch_root, "HideoutServerRack", Vector3(-2.65, 0.0, 9.75), 0.0, "res://assets/models/props/server_rack.glb", Vector3(0.76, 1.98, 0.78), Color(0.16, 0.20, 0.26), true)
+	MapArchBuilder.add_scenic_prop(arch_root, "HideoutTallBookshelf", Vector3(2.65, 0.0, 9.85), 0.0, "res://assets/models/props/bookshelf_tall.glb", Vector3(1.16, 2.02, 0.42), Color(0.42, 0.28, 0.18), true)
+	MapArchBuilder.add_scenic_prop(arch_root, "HideoutPottedPlantW", Vector3(-4.75, 0.0, 9.85), 0.0, "res://assets/models/props/potted_plant.glb", Vector3(0.46, 0.95, 0.46), Color(0.24, 0.52, 0.28), true)
+	MapArchBuilder.add_scenic_prop(arch_root, "HideoutPottedPlantNE", Vector3(12.85, 0.0, -10.05), 0.0, "res://assets/models/props/potted_plant.glb", Vector3(0.46, 0.95, 0.46), Color(0.24, 0.52, 0.28), true)
 
 	# Wave G2: Subtle Golden Sunbeam Dust Motes Under Clerestory Skylight & Interactive Jolt Physics Clutter!
 	MapArchBuilder.populate_ambient_dust_motes_multimesh(
 		arch_root, "HideoutSunbeamMotes", AABB(Vector3(-11.0, 0.8, -3.2), Vector3(22.0, 4.6, 6.4)), 85, 5109, Color(1.0, 0.93, 0.76)
 	)
-	MapArchBuilder.spawn_physics_clutter_prop(arch_root, "HideoutBoxNW", "cardboard_box", Vector3(-10.85, 0.02, -9.35), 14.0)
-	MapArchBuilder.spawn_physics_clutter_prop(arch_root, "HideoutBoxSW", "cardboard_box", Vector3(-11.45, 0.02, 7.15), -22.0)
-	MapArchBuilder.spawn_physics_clutter_prop(arch_root, "HideoutGarageConeN", "traffic_cone", Vector3(12.85, 0.02, -4.95), 0.0)
-	MapArchBuilder.spawn_physics_clutter_prop(arch_root, "HideoutGarageConeS", "traffic_cone", Vector3(12.85, 0.02, 1.95), 0.0)
+	MapArchBuilder.spawn_physics_clutter_prop(arch_root, "HideoutBoxNW", "cardboard_box", Vector3(-11.25, 0.02, -8.85), 14.0)
+	MapArchBuilder.spawn_physics_clutter_prop(arch_root, "HideoutBoxSW", "cardboard_box", Vector3(-11.35, 0.02, 7.15), -22.0)
+	MapArchBuilder.spawn_physics_clutter_prop(arch_root, "HideoutGarageConeN", "traffic_cone", Vector3(12.95, 0.02, -5.75), 0.0)
+	MapArchBuilder.spawn_physics_clutter_prop(arch_root, "HideoutGarageConeS", "traffic_cone", Vector3(12.95, 0.02, 2.95), 0.0)
 	MapArchBuilder.spawn_physics_clutter_prop(arch_root, "HideoutLoungeMug", "ceramic_mug", Vector3(-8.15, 0.49, 8.15), 25.0)
 	MapArchBuilder.spawn_physics_clutter_prop(arch_root, "HideoutLoungeBottle", "glass_bottle", Vector3(-7.62, 0.49, 8.12), -15.0)
 
-	# Warm Hanging Industrial SpotLight3D Fixtures Casting Real Light Pools!
+	# Warm Hanging Industrial SpotLight3D Fixtures Casting Real Light Pools (Wave Q2 P1 #317 Fix: LampVanBay removed so 0.00 m³ gantry overlap!)
 	MapArchBuilder.add_hanging_industrial_lamp(arch_root, "LampShop", Vector3(-6.5, 5.5, -7.2), 1.15, Color(1.0, 0.90, 0.72), 2.3, 13.0, 54.0)
 	MapArchBuilder.add_hanging_industrial_lamp(arch_root, "LampCenter", Vector3(0.0, 5.5, -6.8), 1.15, Color(1.0, 0.92, 0.78), 2.3, 13.0, 54.0)
 	MapArchBuilder.add_hanging_industrial_lamp(arch_root, "LampMapBoard", Vector3(5.8, 5.5, -7.2), 1.15, Color(1.0, 0.92, 0.78), 2.2, 13.0, 54.0)
 	MapArchBuilder.add_hanging_industrial_lamp(arch_root, "LampSellBay", Vector3(-7.4, 5.5, 0.5), 1.25, Color(1.0, 0.86, 0.62), 2.4, 14.0, 56.0)
-	MapArchBuilder.add_hanging_industrial_lamp(arch_root, "LampVanBay", Vector3(7.6, 5.5, -1.5), 1.15, Color(0.96, 0.94, 0.86), 2.4, 15.0, 58.0)
 	MapArchBuilder.add_hanging_industrial_lamp(arch_root, "LampWestStations", Vector3(-11.4, 5.5, -0.1), 1.20, Color(1.0, 0.88, 0.66), 2.1, 13.0, 54.0)
 	MapArchBuilder.add_hanging_industrial_lamp(arch_root, "LampSouthQuarters", Vector3(7.25, 5.5, 8.2), 1.20, Color(0.96, 0.92, 0.82), 2.1, 13.0, 54.0)
 	MapArchBuilder.add_hanging_industrial_lamp(arch_root, "LampCyberDecoder", Vector3(0.0, 5.5, 8.2), 1.20, Color(0.84, 0.96, 0.98), 2.1, 13.0, 54.0)
@@ -466,3 +573,47 @@ func _build_corrugated_shipping_container(
 			c_root, "DoorLockRod_%s" % ("L" if rod_x < 0.0 else "R"), Vector3(rod_x, 0.0, -3.05), Vector3(0.045, 2.40, 0.045), hardware_mat, false
 		)
 	return c_root
+
+
+func _build_van_bay_gantry_crane(arch_root: Node3D, steel_mat: Material, yellow_mat: Material) -> Node3D:
+	var crane: Node3D = Node3D.new()
+	crane.name = "VanBayGantryCrane"
+	arch_root.add_child(crane)
+
+	# Longitudinal overhead I-beam rails raised to y = 5.42m & 4 corner columns strictly outside the 5.8x11.6m bay
+	for gx: float in [5.62, 11.58]:
+		var side_t: String = "W" if gx < 8.6 else "E"
+		MapArchBuilder.add_static_box(crane, "GantryRail_%s" % side_t, Vector3(gx, 5.42, -0.3), Vector3(0.22, 0.24, 12.6), steel_mat, false)
+		for gz: float in [-6.35, 5.75]:
+			var end_t: String = "N" if gz < 0.0 else "S"
+			MapArchBuilder.add_static_box(crane, "GantryColumn_%s%s" % [end_t, side_t], Vector3(gx, 2.65, gz), Vector3(0.20, 5.30, 0.20), steel_mat, true)
+			MapArchBuilder.add_static_box(crane, "GantryBasePlate_%s%s" % [end_t, side_t], Vector3(gx, 0.06, gz), Vector3(0.36, 0.12, 0.36), yellow_mat, false)
+
+	# Overhead yellow bridge girder + hoist trolley suspended high at y = 5.64m (comfortable headroom even when standing on 3.32m Van roof!)
+	MapArchBuilder.add_static_box(crane, "GantryBridgeBeam", Vector3(8.6, 5.64, -2.8), Vector3(6.24, 0.24, 0.30), yellow_mat, false)
+	MapArchBuilder.add_static_box(crane, "GantryHoistTrolley", Vector3(8.6, 5.45, -2.8), Vector3(0.76, 0.20, 0.56), steel_mat, false)
+	for cx_off: float in [-0.18, 0.18]:
+		MapArchBuilder.add_static_box(
+			crane, "HoistCable_%s" % ("L" if cx_off < 0.0 else "R"), Vector3(8.6 + cx_off, 5.25, -2.8), Vector3(0.03, 0.24, 0.03), steel_mat, false
+		)
+	MapArchBuilder.add_static_box(crane, "HoistHookBlock", Vector3(8.6, 5.08, -2.8), Vector3(0.46, 0.14, 0.22), yellow_mat, false)
+
+	# 4 Angled Gantry Bay Worklights illuminating Command Truck flanks & open +Z rear hydraulic ramp!
+	var worklight_specs: Array[Dictionary] = [
+		{"name": "VanBayWorklightNW", "pos": Vector3(5.85, 4.76, -3.6), "rot": Vector3(-48.0, -58.0, 0.0)},
+		{"name": "VanBayWorklightNE", "pos": Vector3(11.35, 4.76, -3.6), "rot": Vector3(-48.0, 58.0, 0.0)},
+		{"name": "VanBayWorklightSW", "pos": Vector3(5.85, 4.76, 3.8), "rot": Vector3(-52.0, -124.0, 0.0)},
+		{"name": "VanBayWorklightSE", "pos": Vector3(11.35, 4.76, 3.8), "rot": Vector3(-52.0, 124.0, 0.0)},
+	]
+	for spec: Dictionary in worklight_specs:
+		var wl: SpotLight3D = SpotLight3D.new()
+		wl.name = str(spec["name"])
+		wl.position = spec["pos"] as Vector3
+		wl.rotation_degrees = spec["rot"] as Vector3
+		wl.light_color = Color(1.0, 0.94, 0.82)
+		wl.light_energy = 1.65
+		wl.light_specular = 0.35
+		wl.spot_range = 11.5
+		wl.spot_angle = 56.0
+		crane.add_child(wl)
+	return crane
