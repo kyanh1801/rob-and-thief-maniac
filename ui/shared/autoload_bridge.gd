@@ -51,6 +51,7 @@ const _CORE_AUTOLOAD_NAMES: Array[String] = [
 	"PlayerProfileStore",
 	"NetworkManager",
 	"GameSession",
+	"SettingsManager",
 ]
 
 
@@ -87,6 +88,70 @@ static func set_world_labels_visible(tree: SceneTree, vis: bool) -> void:
 	for node: Node in tree.get_nodes_in_group("world_label_3d"):
 		if node is Node3D:
 			(node as Node3D).visible = vis
+
+
+static func open_settings_ui(host_parent: Node, initial_tab: int = 0) -> Node:
+	if host_parent == null or not is_instance_valid(host_parent):
+		return null
+	var tree: SceneTree = host_parent.get_tree() if host_parent.is_inside_tree() else null
+	var existing: Node = null
+	if tree != null:
+		existing = tree.get_first_node_in_group("settings_ui")
+	if existing == null or not is_instance_valid(existing):
+		var scene_path: String = "res://ui/shared/settings_ui.tscn"
+		if ResourceLoader.exists(scene_path):
+			var ps: PackedScene = load(scene_path) as PackedScene
+			if ps != null:
+				existing = ps.instantiate()
+		if existing == null:
+			return null
+		host_parent.add_child(existing)
+	if existing.has_method("open_settings"):
+		existing.call("open_settings", initial_tab)
+	return existing
+
+
+static func _node_flag_is_true(n: Node, prop_or_method: String) -> bool:
+	if n == null or not is_instance_valid(n):
+		return false
+	if n.has_method(prop_or_method):
+		var r: Variant = n.call(prop_or_method)
+		return bool(r) if typeof(r) == TYPE_BOOL else false
+	if prop_or_method in n:
+		var v: Variant = n.get(prop_or_method)
+		return bool(v) if typeof(v) == TYPE_BOOL else false
+	return false
+
+
+static func is_any_blocking_modal_open(tree: SceneTree, ignore_node: Node = null) -> bool:
+	if tree == null:
+		return false
+	if tree.current_scene != null and tree.current_scene != ignore_node:
+		var cs_name: String = String(tree.current_scene.name)
+		if cs_name == "MainMenu" or tree.current_scene.is_in_group("main_menu"):
+			return true
+	for grp: String in [
+		"settings_ui",
+		"pause_menu",
+		"pause_menu_ui",
+		"hideout_terminals_ui",
+		"minigame_overlay_host",
+		"night_summary_ui",
+	]:
+		for n: Node in tree.get_nodes_in_group(grp):
+			if n == null or not is_instance_valid(n) or n == ignore_node:
+				continue
+			if _node_flag_is_true(n, "is_open") or _node_flag_is_true(n, "is_minigame_active") or _node_flag_is_true(n, "is_rebinding"):
+				return true
+	for hud_n: Node in tree.get_nodes_in_group("hud"):
+		if hud_n != null and is_instance_valid(hud_n) and hud_n != ignore_node:
+			if _node_flag_is_true(hud_n, "_chat_open"):
+				return true
+	return false
+
+
+static func is_any_ui_modal_open(tree: SceneTree, ignore_node: Node = null) -> bool:
+	return is_any_blocking_modal_open(tree, ignore_node)
 
 
 static func get_local_peer_id(tree: SceneTree) -> int:

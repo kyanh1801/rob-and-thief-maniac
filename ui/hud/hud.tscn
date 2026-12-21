@@ -691,3 +691,24 @@ mouse_filter = 2
 script = ExtResource("5_sum")
 
 [node name="PauseMenu" parent="." instance=ExtResource("2_pause")]
+
+[node name="FpsOverlayLayer" type="CanvasLayer" parent="."]
+process_mode = 3
+layer = 72
+
+[node name="FpsOverlayCard" type="PanelContainer" parent="FpsOverlayLayer"]
+visible = false
+offset_left = 12.0
+offset_top = 10.0
+offset_right = 192.0
+offset_bottom = 36.0
+mouse_filter = 2
+
+[node name="FpsLabel" type="Label" parent="FpsOverlayLayer/FpsOverlayCard"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_colors/font_color = Color(0.34, 0.96, 0.62, 1)
+theme_override_font_sizes/font_size = 12
+text = "FPS: 60  |  16.7 ms"
+horizontal_alignment = 1
+vertical_alignment = 1

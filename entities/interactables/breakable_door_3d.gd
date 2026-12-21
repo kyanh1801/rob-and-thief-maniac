@@ -463,10 +463,7 @@ func _spawn_wood_splinters() -> void:
 
 
 func _get_method_args_meta(obj: Object, method_name: String) -> Array:
-	for md: Dictionary in obj.get_method_list():
-		if String(md.get("name", "")) == method_name:
-			return md.get("args", []) as Array
-	return []
+	return ModelLoaderHelper.get_cached_method_args_meta(obj, method_name)
 
 
 class _DoorSplinterBurst3D extends Node3D:

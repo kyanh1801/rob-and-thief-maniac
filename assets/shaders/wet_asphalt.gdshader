@@ -35,14 +35,13 @@ float value_noise(vec2 p) {
 }
 
 float puddle_fbm(vec2 p) {
-	float v = 0.0;
-	float amp = 0.54;
+	// Intel Iris Xe optimization: 3 rotated value-noise octaves (saves 25% ALU vs 4 octaves with indistinguishable wet-puddle silhouette)
 	mat2 rot = mat2(vec2(0.80, -0.60), vec2(0.60, 0.80));
-	for (int i = 0; i < 4; i++) {
-		v += amp * value_noise(p);
-		p = rot * p * 2.03 + vec2(11.7, 5.3);
-		amp *= 0.50;
-	}
+	float v = 0.56 * value_noise(p);
+	p = rot * p * 2.04 + vec2(11.7, 5.3);
+	v += 0.29 * value_noise(p);
+	p = rot * p * 2.04 + vec2(7.1, 13.9);
+	v += 0.15 * value_noise(p);
 	return v;
 }
 
@@ -54,12 +53,17 @@ void vertex() {
 
 void fragment() {
 	vec2 wuv = v_world_pos.xz * uv_world_scale;
-	vec3 tex_col = use_textures ? texture(albedo_tex, wuv).rgb : vec3(0.55);
-	float tex_rough = use_textures ? texture(rough_tex, wuv).r : dry_roughness;
+	vec3 tex_col = vec3(0.55);
+	float tex_rough = dry_roughness;
+	if (use_textures) {
+		tex_col = texture(albedo_tex, wuv).rgb;
+		tex_rough = texture(rough_tex, wuv).r;
+	}
 
-	// Procedural fBm + tire-track depression mask along +/-2.6m street traffic lanes
+	// Procedural fBm + tire-track depression mask along +/-2.6m street traffic lanes (x*x instead of pow())
 	float n = puddle_fbm(v_world_pos.xz * puddle_scale);
-	float lane_track_w = exp(-pow((abs(v_world_pos.x) - 2.6) * 0.95, 2.0)) * 0.14;
+	float lane_d = (abs(v_world_pos.x) - 2.6) * 0.95;
+	float lane_track_w = exp(-(lane_d * lane_d)) * 0.14;
 	float thresh = 1.0 - puddle_coverage;
 	float puddle_mask = smoothstep(thresh - 0.14, thresh + 0.16, n + lane_track_w);
 
@@ -74,7 +78,7 @@ void fragment() {
 
 	if (use_textures) {
 		// Unpack [-1..1] tangent-space normal, blend with mirror-flat puddle sheet normal, normalize & repack!
-		vec3 dry_nrm = normalize(texture(normal_tex, wuv).rgb * 2.0 - 1.0);
+		vec3 dry_nrm = texture(normal_tex, wuv).rgb * 2.0 - 1.0;
 		vec3 flat_puddle_nrm = vec3(0.0, 0.0, 1.0);
 		vec3 blended_nrm = normalize(mix(dry_nrm, flat_puddle_nrm, puddle_mask * 0.90));
 		NORMAL_MAP = blended_nrm * 0.5 + 0.5;

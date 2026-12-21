@@ -1495,6 +1495,7 @@ func set_wanted_stars(stars: int) -> void:
 		wanted_cooldown_total
 	)
 	if wanted_stars != old_stars:
+		_npc_engage_poll_accum = 99.0
 		_sync_state_if_host()
 
 
@@ -1545,6 +1546,10 @@ func clear_wanted_stars() -> void:
 	set_wanted_stars(0)
 
 
+var _npc_engage_poll_accum: float = 99.0
+var _cached_npc_engaging: bool = false
+
+
 func _get_active_scene_tree() -> SceneTree:
 	if is_inside_tree():
 		return get_tree()
@@ -1583,7 +1588,11 @@ func advance_wanted_evasion(delta: float) -> void:
 		wanted_cooldown_total = get_wanted_cooldown_duration_for_stars(wanted_stars)
 		wanted_cooldown_remaining = wanted_cooldown_total
 
-	var actively_engaged: bool = _any_npc_actively_engaging_or_calling()
+	_npc_engage_poll_accum += delta
+	if _npc_engage_poll_accum >= 0.12:
+		_npc_engage_poll_accum = 0.0
+		_cached_npc_engaging = _any_npc_actively_engaging_or_calling()
+	var actively_engaged: bool = _cached_npc_engaging
 	if actively_engaged:
 		var was_evading: bool = is_wanted_evading
 		is_wanted_evading = false
@@ -1692,9 +1701,9 @@ func set_hideout_furniture_level(upgrade_id: String, level: int) -> int:
 	return clamped
 
 
-func get_hideout_furniture_upgrade_cost(upgrade_id: String) -> int:
+func get_hideout_furniture_upgrade_cost(upgrade_id: String, override_lv: int = -1) -> int:
 	var norm: String = _normalize_furniture_id(upgrade_id)
-	var lv: int = get_hideout_furniture_level(norm)
+	var lv: int = override_lv if override_lv >= 0 else get_hideout_furniture_level(norm)
 	if lv < 0 or lv >= 2:
 		return -1
 	if norm == "bed":
@@ -1881,9 +1890,9 @@ func set_van_upgrade_level(upgrade_id: String, level: int) -> int:
 	return clamped
 
 
-func get_van_upgrade_cost(upgrade_id: String) -> int:
+func get_van_upgrade_cost(upgrade_id: String, override_lv: int = -1) -> int:
 	var norm: String = normalize_van_upgrade_id(upgrade_id)
-	var lv: int = get_van_upgrade_level(norm)
+	var lv: int = override_lv if override_lv >= 0 else get_van_upgrade_level(norm)
 	if lv < 0 or lv >= 2:
 		return -1
 	if GameRegistry != null and GameRegistry.has_method("get_van_upgrade_cost"):

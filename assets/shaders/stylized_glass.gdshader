@@ -9,28 +9,30 @@ uniform float glass_roughness : hint_range(0.0, 0.5) = 0.08;
 uniform float glass_metallic : hint_range(0.0, 1.0) = 0.25;
 uniform float sheen_band_intensity : hint_range(0.0, 0.6) = 0.14;
 
-varying vec3 v_local_pos;
+varying float v_streak_coord;
 
 void vertex() {
-	v_local_pos = VERTEX;
+	v_streak_coord = (VERTEX.x * 1.45 + VERTEX.y * 1.85) * 0.85;
 }
 
 void fragment() {
-	vec3 nrm = FRONT_FACING ? normalize(NORMAL) : -normalize(NORMAL);
-	float ndotv = clamp(abs(dot(nrm, normalize(VIEW))), 0.0, 1.0);
+	float ndotv = clamp(abs(dot(NORMAL, VIEW)), 0.0, 1.0);
 	float fresnel = pow(1.0 - ndotv, fresnel_power);
 
 	// Subtle diagonal architectural glass reflection streak
-	float streak_coord = fract((v_local_pos.x * 1.45 + v_local_pos.y * 1.85) * 0.85);
-	float streak = smoothstep(0.42, 0.50, streak_coord) * (1.0 - smoothstep(0.50, 0.58, streak_coord));
+	float sc = fract(v_streak_coord);
+	float streak = smoothstep(0.42, 0.50, sc) * (1.0 - smoothstep(0.50, 0.58, sc));
 
-	vec3 col = mix(glass_tint.rgb, rim_tint.rgb, clamp(fresnel * rim_strength + streak * sheen_band_intensity, 0.0, 1.0));
-	float alpha = clamp(glass_tint.a + fresnel * 0.38 + streak * (sheen_band_intensity * 0.55), 0.10, 0.88);
+	float rim_term = fresnel * rim_strength;
+	float streak_term = streak * sheen_band_intensity;
+	vec3 col = mix(glass_tint.rgb, rim_tint.rgb, clamp(rim_term + streak_term, 0.0, 1.0));
+	float alpha = clamp(glass_tint.a + fresnel * 0.38 + streak_term * 0.55, 0.10, 0.88);
 
 	ALBEDO = col;
 	ROUGHNESS = glass_roughness;
 	METALLIC = glass_metallic;
 	SPECULAR = 0.90;
-	EMISSION = rim_tint.rgb * (fresnel * rim_strength * 0.18 + streak * sheen_band_intensity * 0.12);
+	EMISSION = rim_tint.rgb * (rim_term * 0.18 + streak_term * 0.12);
 	ALPHA = alpha;
+	NORMAL = FRONT_FACING ? NORMAL : -NORMAL;
 }

@@ -16,6 +16,7 @@ const LAYER_DOOR_BREAKABLE: int = 1 << 1
 const LAYER_CARRYABLE_HEAVY: int = 1 << 4
 const LAYER_LOOT_LIGHT: int = 1 << 5
 const LAYER_VEHICLE_BODY: int = 1 << 6
+const BASE_LIGHT_ITEM_VISIBILITY_RANGE_M: float = 42.0
 
 @export var item_id: String = "gold_ring"
 @export var display_name_vi: String = ""
@@ -58,24 +59,31 @@ var _glint_mat: ShaderMaterial = null
 func _ready() -> void:
 	add_to_group("world_item")
 	add_to_group("interactable")
+	can_sleep = true
 	continuous_cd = true
 	contact_monitor = true
 	max_contacts_reported = 4
 	if not body_entered.is_connected(_on_body_entered):
 		body_entered.connect(_on_body_entered)
+	_connect_settings_manager()
 	_ensure_child_nodes()
 	_apply_item_metadata()
 
 
 func _physics_process(delta: float) -> void:
+	if (sleeping or freeze or is_being_carried) and _spawn_grace_timer <= 0.0 and _impact_cooldown <= 0.0:
+		_prev_linear_velocity = Vector3.ZERO
+		_peak_airborne_speed = 0.0
+		return
 	if _spawn_grace_timer > 0.0:
 		_spawn_grace_timer = maxf(0.0, _spawn_grace_timer - delta)
 	if _impact_cooldown > 0.0:
 		_impact_cooldown = maxf(0.0, _impact_cooldown - delta)
-	if not freeze and not is_being_carried:
+	if not sleeping and not freeze and not is_being_carried:
 		_prev_linear_velocity = linear_velocity
 		_peak_airborne_speed = maxf(_peak_airborne_speed, linear_velocity.length())
 	else:
+		_prev_linear_velocity = Vector3.ZERO
 		_peak_airborne_speed = 0.0
 
 
@@ -536,6 +544,7 @@ func set_carried_state(carried: bool, by_peer_id: int = 0) -> void:
 		_armed_drop_noise = true
 		_spawn_grace_timer = 0.0
 		_apply_physics_layers()
+	apply_visibility_range_from_settings()
 
 
 func arm_throw_or_drop(by_peer_id: int, impulse: Vector3) -> void:
@@ -928,6 +937,29 @@ func _rebuild_visuals(meta: Dictionary) -> void:
 		fallback_mesh.visible = true
 
 	_apply_loot_glint_if_eligible()
+	apply_visibility_range_from_settings()
+
+
+func _connect_settings_manager() -> void:
+	var sm: Node = ModelLoaderHelper.get_autoload(self, "SettingsManager")
+	if sm != null and sm.has_signal("settings_changed"):
+		var cb := Callable(self, "_on_settings_manager_changed")
+		if not sm.is_connected("settings_changed", cb):
+			sm.connect("settings_changed", cb)
+
+
+func _on_settings_manager_changed(_a: Variant = null, _b: Variant = null, _c: Variant = null, _d: Variant = null) -> void:
+	apply_visibility_range_from_settings()
+
+
+func apply_visibility_range_from_settings() -> void:
+	if visual_root == null:
+		return
+	if is_being_carried or is_heavy_two_handed:
+		ModelLoaderHelper.apply_visibility_range_recursive(visual_root, 0.0, 4.0, 0.0)
+	else:
+		var end_dist: float = BASE_LIGHT_ITEM_VISIBILITY_RANGE_M * ModelLoaderHelper.get_view_distance_scale(self)
+		ModelLoaderHelper.apply_visibility_range_recursive(visual_root, end_dist, 4.5, BASE_LIGHT_ITEM_VISIBILITY_RANGE_M)
 
 
 func _apply_loot_glint_if_eligible() -> void:

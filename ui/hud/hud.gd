@@ -78,20 +78,48 @@ const CHAT_IDLE_FADE_SECONDS: float = 6.0
 @onready var chat_input_row: HBoxContainer = $RootControl/BottomRightChatCard/VBox/ChatInputRow
 @onready var chat_input: LineEdit = $RootControl/BottomRightChatCard/VBox/ChatInputRow/ChatInput
 @onready var btn_send_chat: Button = $RootControl/BottomRightChatCard/VBox/ChatInputRow/BtnSendChat
+@onready var fps_overlay_card: PanelContainer = (
+	get_node_or_null("FpsOverlayLayer/FpsOverlayCard")
+	if get_node_or_null("FpsOverlayLayer/FpsOverlayCard") != null
+	else get_node_or_null("RootControl/FpsOverlayCard")
+) as PanelContainer
+@onready var fps_label: Label = (
+	get_node_or_null("FpsOverlayLayer/FpsOverlayCard/FpsLabel")
+	if get_node_or_null("FpsOverlayLayer/FpsOverlayCard/FpsLabel") != null
+	else get_node_or_null("RootControl/FpsOverlayCard/FpsLabel")
+) as Label
+
+static var _cached_method_arity: Dictionary = {}
 
 var _slot_panels: Array[PanelContainer] = []
 var _slot_labels: Array[Label] = []
+var _slot_selected_cache: Array[int] = []
 var _built_slot_count: int = 0
 var _external_prompt_override: String = ""
 var _external_prompt_timer: float = 0.0
 var _toast_timer: float = 0.0
 var _chat_open: bool = false
+var _chat_visual_open_state: int = -1
+var _chat_empty_style: StyleBoxEmpty = null
 var _chat_fade_timer: float = 0.0
 var is_pause_menu_open: bool = false
 var _flash_accum: float = 0.0
 var _damage_flash_alpha: float = 0.0
 var _last_tracked_hp: float = -1.0
 var _bound_player_ref: Node = null
+var _player_lookup_accum: float = 0.50
+var _hideout_lookup_accum: float = 0.60
+var _cached_in_hideout: bool = false
+var _suspicion_scan_accum: float = 0.20
+var _suspicion_style_bucket: int = -1
+var _mic_bar_style_mode: int = -1
+var _glass_cutter_style_state: int = -1
+var _daily_perk_cached_sig: String = "__init__"
+var _fps_refresh_accum: float = 0.30
+var _smoothed_frame_ms: float = 16.67
+var _show_fps_overlay_cached: bool = false
+var _settings_bound: bool = false
+var _key_tag_cache: Dictionary = {}
 var _last_dir_hit_msec: int = -1000
 var _cached_evading: bool = false
 var _cached_evade_rem: float = 0.0
@@ -115,6 +143,8 @@ func _ready() -> void:
 	mic_warn_card.visible = false
 	carry_obscure_rect.visible = false
 	damage_flash_root.visible = false
+	if fps_overlay_card != null:
+		fps_overlay_card.visible = false
 	_apply_chat_visual_state()
 
 	chat_input.text_submitted.connect(_on_chat_submitted)
@@ -130,6 +160,8 @@ func _ready() -> void:
 	var gs: Node = AutoloadBridge.get_autoload(get_tree(), "GameSession")
 	if gs != null and gs.has_signal("wanted_evasion_updated"):
 		gs.connect("wanted_evasion_updated", _on_wanted_evasion_updated)
+	_try_bind_settings_manager()
+	_refresh_hideout_flag()
 
 
 func _apply_styles() -> void:
@@ -146,6 +178,8 @@ func _apply_styles() -> void:
 	UIThemeBuilder.style_panel(mic_warn_card, Color(0.24, 0.05, 0.06, 0.92), UIThemeBuilder.ACCENT_RED, 2, 6, 5)
 	UIThemeBuilder.style_panel(prompt_card, Color(0.04, 0.07, 0.12, 0.86), sleek_border, 1, 7, 6)
 	UIThemeBuilder.style_panel(toast_card, Color(0.08, 0.09, 0.14, 0.90), UIThemeBuilder.ACCENT_GOLD, 1, 7, 7)
+	if fps_overlay_card != null:
+		UIThemeBuilder.style_panel(fps_overlay_card, Color(0.04, 0.07, 0.11, 0.84), Color(0.36, 0.88, 0.68, 0.80), 1, 6, 4)
 
 	UIThemeBuilder.style_panel(util_lockpick_panel, UIThemeBuilder.BG_CARD, UIThemeBuilder.ACCENT_GOLD, 1, 5, 4)
 	UIThemeBuilder.style_panel(util_ziptie_panel, UIThemeBuilder.BG_CARD, UIThemeBuilder.ACCENT_CYAN, 1, 5, 4)
@@ -172,18 +206,52 @@ func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventKey:
 		var key_ev: InputEventKey = event as InputEventKey
 		if key_ev.pressed and not key_ev.echo:
-			if key_ev.keycode == KEY_ESCAPE:
+			var kc: Key = key_ev.keycode if key_ev.keycode != KEY_NONE else key_ev.physical_keycode
+			if kc == KEY_ESCAPE:
 				_handle_escape_or_pause()
 				get_viewport().set_input_as_handled()
 				return
-			if key_ev.keycode == KEY_ENTER or key_ev.keycode == KEY_KP_ENTER:
-				if not _chat_open and not _is_terminal_open() and not is_pause_open():
+			if kc == KEY_ENTER or kc == KEY_KP_ENTER:
+				if not _chat_open and not _is_any_blocking_modal_active():
 					_set_chat_focus(true)
 					get_viewport().set_input_as_handled()
 					return
 
 
+func _is_any_blocking_modal_active() -> bool:
+	var mg_open: bool = minigame_manager != null and minigame_manager.has_method("is_minigame_active") and bool(minigame_manager.call("is_minigame_active"))
+	var sum_open: bool = night_summary_modal != null and "is_open" in night_summary_modal and bool(night_summary_modal.get("is_open"))
+	return _is_terminal_open() or is_pause_open() or _is_settings_open() or mg_open or sum_open
+
+
 func _handle_escape_or_pause() -> void:
+	if pause_menu != null and pause_menu.has_method("is_settings_open") and bool(pause_menu.call("is_settings_open")):
+		if pause_menu.has_method("is_settings_capturing_keybind") and bool(pause_menu.call("is_settings_capturing_keybind")):
+			pause_menu.call("cancel_settings_keybind_capture")
+			return
+		pause_menu.call("close_settings_menu")
+		return
+	var standalone_settings: Node = _find_open_standalone_settings_ui()
+	if standalone_settings != null:
+		var is_rebind_now: bool = (
+			(standalone_settings.has_method("is_rebinding") and bool(standalone_settings.call("is_rebinding")))
+			or ("rebinding_action" in standalone_settings and not str(standalone_settings.get("rebinding_action")).is_empty())
+			or ("_rebinding_action" in standalone_settings and not str(standalone_settings.get("_rebinding_action")).is_empty())
+			or ("is_rebinding" in standalone_settings and bool(standalone_settings.get("is_rebinding")))
+		)
+		if standalone_settings.has_method("cancel_rebind") and is_rebind_now:
+			standalone_settings.call("cancel_rebind")
+			return
+		if standalone_settings.has_method("close_settings"):
+			standalone_settings.call("close_settings")
+		elif standalone_settings.has_method("close"):
+			standalone_settings.call("close")
+		else:
+			if "is_open" in standalone_settings:
+				standalone_settings.set("is_open", false)
+			if standalone_settings is CanvasItem:
+				(standalone_settings as CanvasItem).visible = false
+		return
 	if minigame_manager != null and minigame_manager.has_method("is_minigame_active") and bool(minigame_manager.call("is_minigame_active")):
 		minigame_manager.call("cancel_active_minigame")
 		return
@@ -199,6 +267,34 @@ func _handle_escape_or_pause() -> void:
 			term.call("close_terminal")
 		return
 	toggle_pause_menu()
+
+
+func _find_open_standalone_settings_ui() -> Node:
+	if get_tree() == null:
+		return null
+	for s_node: Node in get_tree().get_nodes_in_group("settings_ui"):
+		if s_node == null or not is_instance_valid(s_node):
+			continue
+		if "is_open" in s_node and bool(s_node.get("is_open")):
+			return s_node
+		if s_node is CanvasLayer:
+			var cl: CanvasLayer = s_node as CanvasLayer
+			if cl.visible:
+				var rc: Node = cl.get_node_or_null("RootControl")
+				if rc is CanvasItem:
+					if (rc as CanvasItem).visible:
+						return s_node
+				else:
+					return s_node
+		elif s_node is CanvasItem and (s_node as CanvasItem).visible:
+			return s_node
+	return null
+
+
+func _is_settings_open() -> bool:
+	if pause_menu != null and pause_menu.has_method("is_settings_open") and bool(pause_menu.call("is_settings_open")):
+		return true
+	return _find_open_standalone_settings_ui() != null
 
 
 func toggle_pause_menu() -> void:
@@ -225,7 +321,8 @@ func is_pause_open() -> bool:
 
 func _on_mic_mute_changed(muted_now: bool) -> void:
 	AutoloadBridge.play_ui_click(get_tree())
-	show_toast("Đã TẮT Microphone [M]" if muted_now else "Đã BẬT Microphone [M]", muted_now)
+	var m_tag: String = _get_action_key_tag("toggle_mic_mute", "M")
+	show_toast(("Đã TẮT Microphone [%s]" % m_tag) if muted_now else ("Đã BẬT Microphone [%s]" % m_tag), muted_now)
 
 
 func _is_terminal_open() -> bool:
@@ -246,7 +343,9 @@ func _set_chat_focus(open_chat: bool) -> void:
 	else:
 		chat_input.release_focus()
 		_apply_chat_visual_state()
-		if not _is_terminal_open() and not is_pause_open():
+		var mg_open: bool = minigame_manager != null and minigame_manager.has_method("is_minigame_active") and bool(minigame_manager.call("is_minigame_active"))
+		var sum_open: bool = night_summary_modal != null and "is_open" in night_summary_modal and bool(night_summary_modal.get("is_open"))
+		if not _is_terminal_open() and not is_pause_open() and not _is_settings_open() and not mg_open and not sum_open:
 			if DisplayServer.get_name() != "headless":
 				Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 
@@ -254,24 +353,168 @@ func _set_chat_focus(open_chat: bool) -> void:
 func _apply_chat_visual_state() -> void:
 	if chat_card == null:
 		return
+	var want_state: int = 1 if _chat_open else 0
+	if want_state != _chat_visual_open_state:
+		_chat_visual_open_state = want_state
+		if _chat_open:
+			UIThemeBuilder.style_panel(chat_card, Color(0.04, 0.06, 0.10, 0.86), UIThemeBuilder.BORDER_MUTED, 1, 6, 6)
+			chat_card.mouse_filter = Control.MOUSE_FILTER_STOP
+			chat_title.visible = true
+			chat_input_row.visible = true
+		else:
+			if _chat_empty_style == null:
+				_chat_empty_style = StyleBoxEmpty.new()
+			chat_card.add_theme_stylebox_override("panel", _chat_empty_style)
+			chat_card.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			chat_title.visible = false
+			chat_input_row.visible = false
+
 	if _chat_open:
-		UIThemeBuilder.style_panel(chat_card, Color(0.04, 0.06, 0.10, 0.86), UIThemeBuilder.BORDER_MUTED, 1, 6, 6)
-		chat_card.mouse_filter = Control.MOUSE_FILTER_STOP
-		chat_title.visible = true
-		chat_input_row.visible = true
 		chat_card.modulate.a = 1.0
 	else:
-		var empty_box: StyleBoxEmpty = StyleBoxEmpty.new()
-		chat_card.add_theme_stylebox_override("panel", empty_box)
-		chat_card.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		chat_title.visible = false
-		chat_input_row.visible = false
 		if _chat_fade_timer <= 0.0:
 			chat_card.modulate.a = 0.0
 		elif _chat_fade_timer < 1.25:
 			chat_card.modulate.a = clampf(_chat_fade_timer / 1.25, 0.0, 1.0)
 		else:
 			chat_card.modulate.a = 1.0
+
+
+static func _set_label_if_changed(lbl: Label, new_text: String) -> void:
+	if lbl != null and lbl.text != new_text:
+		lbl.text = new_text
+
+
+static func _get_cached_method_arg_count(obj: Object, method_name: String) -> int:
+	if obj == null:
+		return -1
+	var scr: Variant = obj.get_script()
+	var key_id: int = (scr as Resource).get_instance_id() if scr is Resource else obj.get_instance_id()
+	var cache_key: String = "%d:%s" % [key_id, method_name]
+	if _cached_method_arity.has(cache_key):
+		return int(_cached_method_arity[cache_key])
+	var found_argc: int = -1
+	for md: Dictionary in obj.get_method_list():
+		if str(md.get("name", "")) == method_name:
+			found_argc = (md.get("args", []) as Array).size()
+			break
+	_cached_method_arity[cache_key] = found_argc
+	return found_argc
+
+
+func _try_bind_settings_manager() -> void:
+	if _settings_bound or get_tree() == null:
+		return
+	var sm: Node = AutoloadBridge.get_autoload(get_tree(), "SettingsManager")
+	if sm == null:
+		return
+	_settings_bound = true
+	_refresh_settings_flags_from_manager(sm)
+	if sm.has_signal("settings_changed"):
+		var cb: Callable = Callable(self, "_on_settings_changed")
+		if not sm.is_connected("settings_changed", cb):
+			sm.connect("settings_changed", cb)
+
+
+func _on_settings_changed(section: String, _key: String, _val: Variant) -> void:
+	if section == "controls" or section == "keybinds" or section == "all":
+		_key_tag_cache.clear()
+	var sm: Node = AutoloadBridge.get_autoload(get_tree(), "SettingsManager")
+	_refresh_settings_flags_from_manager(sm)
+
+
+func _refresh_settings_flags_from_manager(sm: Node) -> void:
+	var show_fps: bool = false
+	if sm != null:
+		if "show_fps_overlay" in sm:
+			show_fps = bool(sm.get("show_fps_overlay"))
+		elif sm.has_method("get_setting"):
+			show_fps = bool(sm.call("get_setting", "graphics", "show_fps_overlay"))
+		elif sm.has_method("is_fps_overlay_enabled"):
+			show_fps = bool(sm.call("is_fps_overlay_enabled"))
+	_show_fps_overlay_cached = show_fps
+	if fps_overlay_card != null:
+		fps_overlay_card.visible = show_fps
+		if show_fps:
+			_fps_refresh_accum = 1.0
+
+
+func _get_action_key_tag(action_name: String, fallback_key: String) -> String:
+	if _key_tag_cache.has(action_name):
+		return str(_key_tag_cache[action_name])
+	var sm: Node = AutoloadBridge.get_autoload(get_tree(), "SettingsManager")
+	if sm != null and sm.has_method("get_action_key_label"):
+		var lbl_s: String = str(sm.call("get_action_key_label", action_name)).strip_edges()
+		if not lbl_s.is_empty() and lbl_s != "?":
+			lbl_s = lbl_s.trim_prefix("[").trim_suffix("]")
+			_key_tag_cache[action_name] = lbl_s
+			return lbl_s
+	if InputMap.has_action(action_name):
+		for ev: InputEvent in InputMap.action_get_events(action_name):
+			if ev is InputEventKey:
+				var kev: InputEventKey = ev as InputEventKey
+				var kc: Key = kev.physical_keycode if kev.physical_keycode != KEY_NONE else kev.keycode
+				if kc != KEY_NONE:
+					var ks: String = OS.get_keycode_string(kc).strip_edges().to_upper()
+					if not ks.is_empty():
+						_key_tag_cache[action_name] = ks
+						return ks
+	_key_tag_cache[action_name] = fallback_key
+	return fallback_key
+
+
+func _get_movement_keys_tag() -> String:
+	var kw: String = _get_action_key_tag("move_forward", "W")
+	var ka: String = _get_action_key_tag("move_left", "A")
+	var ks: String = _get_action_key_tag("move_back", "S")
+	var kd: String = _get_action_key_tag("move_right", "D")
+	if kw == "W" and ka == "A" and ks == "S" and kd == "D":
+		return "WASD"
+	return "%s/%s/%s/%s" % [kw, ka, ks, kd]
+
+
+func _refresh_hideout_flag() -> void:
+	_cached_in_hideout = (get_tree() != null and get_tree().get_first_node_in_group("hideout_map") != null)
+
+
+func is_fps_overlay_visible() -> bool:
+	return fps_overlay_card != null and fps_overlay_card.is_visible_in_tree()
+
+
+func get_fps_overlay_text() -> String:
+	return fps_label.text if fps_label != null else ""
+
+
+func _update_fps_overlay(delta: float) -> void:
+	if not _settings_bound:
+		_try_bind_settings_manager()
+	else:
+		var sm: Node = AutoloadBridge.get_autoload(get_tree(), "SettingsManager")
+		if sm != null and "show_fps_overlay" in sm:
+			var want_fps: bool = bool(sm.get("show_fps_overlay"))
+			if want_fps != _show_fps_overlay_cached:
+				_show_fps_overlay_cached = want_fps
+				if fps_overlay_card != null:
+					fps_overlay_card.visible = want_fps
+					if want_fps:
+						_fps_refresh_accum = 1.0
+
+	if delta > 0.0001 and delta < 0.5:
+		_smoothed_frame_ms = lerpf(_smoothed_frame_ms, delta * 1000.0, 0.16)
+
+	if fps_overlay_card == null or fps_label == null or not _show_fps_overlay_cached:
+		return
+	fps_overlay_card.visible = true
+	_fps_refresh_accum += delta
+	if _fps_refresh_accum < 0.25:
+		return
+	_fps_refresh_accum = 0.0
+	var fps_val: int = int(Engine.get_frames_per_second())
+	if fps_val <= 0 and _smoothed_frame_ms > 0.05:
+		fps_val = maxi(roundi(1000.0 / _smoothed_frame_ms), 1)
+	_set_label_if_changed(fps_label, "FPS: %d  |  %.1f ms" % [fps_val, _smoothed_frame_ms])
+	var col: Color = UIThemeBuilder.ACCENT_GREEN if fps_val >= 55 else (UIThemeBuilder.ACCENT_GOLD if fps_val >= 30 else UIThemeBuilder.ACCENT_RED)
+	fps_label.add_theme_color_override("font_color", col)
 
 
 func _process(delta: float) -> void:
@@ -289,17 +532,30 @@ func _process(delta: float) -> void:
 		_chat_fade_timer = maxf(0.0, _chat_fade_timer - delta)
 	_apply_chat_visual_state()
 
+	_hideout_lookup_accum += delta
+	if _hideout_lookup_accum >= 0.50:
+		_hideout_lookup_accum = 0.0
+		_refresh_hideout_flag()
+
 	is_pause_menu_open = is_pause_open()
 	var mg_blocking: bool = minigame_manager != null and minigame_manager.has_method("is_minigame_active") and bool(minigame_manager.call("is_minigame_active"))
 	var sum_blocking: bool = night_summary_modal != null and "is_open" in night_summary_modal and bool(night_summary_modal.get("is_open"))
-	var modal_blocking: bool = _is_terminal_open() or is_pause_menu_open or mg_blocking or sum_blocking
+	var modal_blocking: bool = _is_terminal_open() or is_pause_menu_open or _is_settings_open() or mg_blocking or sum_blocking
+	if modal_blocking and _chat_open:
+		_set_chat_focus(false)
 	root_control.visible = not modal_blocking
 
-	var peer_id: int = AutoloadBridge.get_local_peer_id(get_tree())
-	var local_player: Node = _find_local_player(peer_id)
-	_bind_local_player_signals(local_player)
+	_update_fps_overlay(delta)
 
-	_update_wanted_stars()
+	var peer_id: int = AutoloadBridge.get_local_peer_id(get_tree())
+	_player_lookup_accum += delta
+	var local_player: Node = _bound_player_ref
+	if local_player == null or not is_instance_valid(local_player) or not local_player.is_inside_tree() or _player_lookup_accum >= 0.25:
+		_player_lookup_accum = 0.0
+		local_player = _find_local_player(peer_id)
+		_bind_local_player_signals(local_player)
+
+	_update_wanted_stars(delta)
 	_update_clock_and_economy(peer_id)
 	_update_player_vitals_and_mic(delta, peer_id, local_player)
 	_update_hotbar_and_utilities(peer_id, local_player)
@@ -381,7 +637,7 @@ func _on_wanted_evasion_updated(_stars: int, is_evading: bool, remaining_sec: fl
 	_cached_evade_tot = total_sec
 
 
-func _update_wanted_stars() -> void:
+func _update_wanted_stars(delta: float = 0.016) -> void:
 	var gs: Node = AutoloadBridge.get_autoload(get_tree(), "GameSession")
 	var stars: int = 0
 	var is_evading: bool = _cached_evading
@@ -401,7 +657,7 @@ func _update_wanted_stars() -> void:
 			tot_sec = float(gs.get("wanted_cooldown_total"))
 	stars = clampi(stars, 0, 3)
 
-	_update_suspicion_meter(stars)
+	_update_suspicion_meter(stars, delta)
 
 	if stars <= 0:
 		wanted_card.visible = false
@@ -412,14 +668,14 @@ func _update_wanted_stars() -> void:
 	var star_text: String = ""
 	for i: int in range(3):
 		star_text += "★ " if i < stars else "☆ "
-	stars_label.text = star_text.strip_edges()
+	_set_label_if_changed(stars_label, star_text.strip_edges())
 
 	if is_evading and rem_sec > 0.0:
 		var evade_mix: float = 0.5 + 0.5 * sin(_flash_accum * 4.2)
 		var evade_border: Color = UIThemeBuilder.ACCENT_CYAN.lerp(UIThemeBuilder.ACCENT_GOLD, evade_mix * 0.45)
 		UIThemeBuilder.style_panel(wanted_card, Color(0.05, 0.09, 0.13, 0.88), evade_border, 2, 6, 6)
 		stars_label.modulate = UIThemeBuilder.ACCENT_GOLD
-		wanted_sub_label.text = "ĐANG CẮT ĐUÔI — XÓA TRUY NÃ SAU %ds" % maxi(ceili(rem_sec), 1)
+		_set_label_if_changed(wanted_sub_label, "ĐANG CẮT ĐUÔI — XÓA TRUY NÃ SAU %ds" % maxi(ceili(rem_sec), 1))
 		wanted_sub_label.modulate = UIThemeBuilder.ACCENT_CYAN
 		wanted_cooldown_bar.visible = true
 		var safe_tot: float = maxf(tot_sec, maxf(rem_sec, 1.0))
@@ -432,16 +688,22 @@ func _update_wanted_stars() -> void:
 	var siren_border: Color = Color(1.0, 0.20, 0.24, 0.95).lerp(Color(0.24, 0.56, 1.0, 0.95), siren_mix)
 	UIThemeBuilder.style_panel(wanted_card, Color(0.08, 0.05, 0.10, 0.88), siren_border, 2, 6, 6)
 	stars_label.modulate = UIThemeBuilder.ACCENT_GOLD if stars == 1 else (Color(1.0, 0.54, 0.22, 1.0) if stars == 2 else siren_border.lightened(0.20))
-	wanted_sub_label.text = "TRUY NÃ CẤP %d — HÃY KHUẤT TẦM MẮT CẢNH SÁT!" % stars
+	_set_label_if_changed(wanted_sub_label, "TRUY NÃ CẤP %d — HÃY KHUẤT TẦM MẮT CẢNH SÁT!" % stars)
 	wanted_sub_label.modulate = UIThemeBuilder.ACCENT_GOLD if stars == 1 else Color(1.0, 0.40, 0.38, 1.0)
 
 
-func _update_suspicion_meter(wanted_stars: int) -> void:
+func _update_suspicion_meter(wanted_stars: int, delta: float = 0.016) -> void:
 	if suspicion_card == null:
 		return
 	if wanted_stars > 0:
 		suspicion_card.visible = false
+		_suspicion_style_bucket = -1
 		return
+
+	_suspicion_scan_accum += delta
+	if _suspicion_scan_accum < 0.066 and delta < 0.045:
+		return
+	_suspicion_scan_accum = 0.0
 
 	var peak_susp: float = 0.0
 	for node: Node in get_tree().get_nodes_in_group("npc"):
@@ -460,15 +722,19 @@ func _update_suspicion_meter(wanted_stars: int) -> void:
 	if peak_susp > 0.08 and peak_susp < 1.0:
 		suspicion_card.visible = true
 		var pct: int = clampi(roundi(peak_susp * 100.0), 1, 99)
+		var bucket: int = pct / 5
 		var warn_col: Color = UIThemeBuilder.ACCENT_GOLD.lerp(Color(1.0, 0.32, 0.18, 1.0), clampf((peak_susp - 0.35) / 0.65, 0.0, 1.0))
-		suspicion_label.text = "? PHÁT HIỆN: %d%%" % pct
+		_set_label_if_changed(suspicion_label, "? PHÁT HIỆN: %d%%" % pct)
 		suspicion_label.modulate = warn_col
 		suspicion_bar.max_value = 100.0
 		suspicion_bar.value = float(pct)
-		UIThemeBuilder.style_panel(suspicion_card, Color(0.06, 0.07, 0.11, 0.86), warn_col, 1, 6, 5)
-		UIThemeBuilder.style_progress_bar(suspicion_bar, warn_col)
+		if bucket != _suspicion_style_bucket:
+			_suspicion_style_bucket = bucket
+			UIThemeBuilder.style_panel(suspicion_card, Color(0.06, 0.07, 0.11, 0.86), warn_col, 1, 6, 5)
+			UIThemeBuilder.style_progress_bar(suspicion_bar, warn_col)
 	else:
 		suspicion_card.visible = false
+		_suspicion_style_bucket = -1
 
 
 func _update_clock_and_economy(peer_id: int) -> void:
@@ -485,8 +751,7 @@ func _update_clock_and_economy(peer_id: int) -> void:
 			in_night = bool(gs.get("is_in_heist_night"))
 		elif "is_heist_active" in gs:
 			in_night = bool(gs.get("is_heist_active"))
-		var in_hideout: bool = (get_tree() != null and not get_tree().get_nodes_in_group("hideout_map").is_empty())
-		if in_night and not in_hideout and gs.has_method("get_formatted_clock"):
+		if in_night and not _cached_in_hideout and gs.has_method("get_formatted_clock"):
 			clock_str = "ĐÊM %s -> 07:00" % str(gs.call("get_formatted_clock"))
 		if "current_day_in_cycle" in gs:
 			day_num = clampi(int(gs.get("current_day_in_cycle")), 1, 3)
@@ -499,18 +764,18 @@ func _update_clock_and_economy(peer_id: int) -> void:
 		elif gs.has_method("refresh_quota_target"):
 			quota_target = maxi(int(gs.call("refresh_quota_target")), 1)
 
-	clock_label.text = clock_str
+	_set_label_if_changed(clock_label, clock_str)
 	var mode_tag: String = "HARDCORE" if hardcore else "THƯỜNG"
-	day_mode_label.text = "Ngày %d/3 [%s]" % [day_num, mode_tag]
+	_set_label_if_changed(day_mode_label, "Ngày %d/3 [%s]" % [day_num, mode_tag])
 	day_mode_label.modulate = UIThemeBuilder.ACCENT_RED if hardcore else UIThemeBuilder.ACCENT_CYAN
 
-	quota_label.text = "Quota Nhóm: $%d / $%d" % [quota_cur, quota_target]
+	_set_label_if_changed(quota_label, "Quota Nhóm: $%d / $%d" % [quota_cur, quota_target])
 	quota_bar.max_value = float(maxi(quota_target, 1))
 	quota_bar.value = float(clampi(quota_cur, 0, quota_target))
 
 	var wallet: int = AutoloadBridge.get_wallet_cash(get_tree(), peer_id)
 	var cut_pct: int = AutoloadBridge.get_cut_percent_display(get_tree(), peer_id)
-	wallet_cut_label.text = "Ví Riêng: $%d  |  Hoa Hồng: %d%%" % [wallet, cut_pct]
+	_set_label_if_changed(wallet_cut_label, "Ví Riêng: $%d  |  Hoa Hồng: %d%%" % [wallet, cut_pct])
 	_update_daily_perk_chip(gs)
 
 
@@ -519,12 +784,23 @@ func _update_daily_perk_chip(gs: Node) -> void:
 		return
 	var perk_id: String = ""
 	var has_intel: bool = false
-	var contract_line: String = _resolve_active_contract_badge_text(gs)
+	var cid_sig: String = ""
 	if gs != null:
 		if "active_daily_perk" in gs:
 			perk_id = str(gs.get("active_daily_perk")).strip_edges()
 		if "has_insider_intel" in gs:
 			has_intel = bool(gs.get("has_insider_intel"))
+		if "active_bounty_contract_id" in gs:
+			cid_sig = str(gs.get("active_bounty_contract_id")).strip_edges()
+		elif "active_bounty_contract" in gs and gs.get("active_bounty_contract") is Dictionary:
+			cid_sig = str((gs.get("active_bounty_contract") as Dictionary).get("id", "")).strip_edges()
+
+	var cur_sig: String = "%s|%d|%s" % [perk_id, 1 if has_intel else 0, cid_sig]
+	if cur_sig == _daily_perk_cached_sig:
+		return
+	_daily_perk_cached_sig = cur_sig
+
+	var contract_line: String = _resolve_active_contract_badge_text(gs)
 
 	var perk_parts: Array[String] = []
 	var accent_col: Color = UIThemeBuilder.ACCENT_GOLD
@@ -697,7 +973,7 @@ func _update_player_vitals_and_mic(delta: float, peer_id: int, local_player: Nod
 		stance_label.visible = false
 	else:
 		stance_label.visible = true
-		stance_label.text = special_stance
+		_set_label_if_changed(stance_label, special_stance)
 
 	_update_ammo_readout(peer_id, local_player)
 	_update_fragile_condition_and_gas_warning(local_player)
@@ -705,17 +981,17 @@ func _update_player_vitals_and_mic(delta: float, peer_id: int, local_player: Nod
 
 	hp_bar.max_value = hp_max
 	hp_bar.value = clampf(hp_cur, 0.0, hp_max)
-	hp_label.text = "Máu: %d/%d" % [roundi(hp_cur), roundi(hp_max)]
+	_set_label_if_changed(hp_label, "Máu: %d/%d" % [roundi(hp_cur), roundi(hp_max)])
 
 	var armor_tier: int = clampi(AutoloadBridge.get_armor_tier(get_tree(), peer_id), 0, 3)
 	var armor_dr: int = ARMOR_DR_TABLE[armor_tier]
 	armor_bar.max_value = 45.0
 	armor_bar.value = float(armor_dr)
-	armor_label.text = "Giáp C%d (%d%%)" % [armor_tier, armor_dr]
+	_set_label_if_changed(armor_label, "Giáp C%d (%d%%)" % [armor_tier, armor_dr])
 
 	stamina_bar.max_value = stam_max
 	stamina_bar.value = clampf(stam_cur, 0.0, stam_max)
-	stamina_label.text = "Thể lực: %d/%d" % [roundi(stam_cur), roundi(stam_max)]
+	_set_label_if_changed(stamina_label, "Thể lực: %d/%d" % [roundi(stam_cur), roundi(stam_max)])
 
 	var vrb: Node = AutoloadBridge.get_autoload(get_tree(), "VoiceRadioBus")
 	var mic_norm: float = 0.0
@@ -737,24 +1013,32 @@ func _update_player_vitals_and_mic(delta: float, peer_id: int, local_player: Nod
 		if "is_radio_transmitting" in vrb:
 			radio_active = bool(vrb.get("is_radio_transmitting"))
 
+	var mic_key: String = _get_action_key_tag("toggle_mic_mute", "M")
+	var radio_key: String = _get_action_key_tag("push_to_radio", "T")
 	mic_bar.max_value = 100.0
 	if is_muted:
 		mic_bar.value = 0.0
-		mic_label.text = "Mic: TẮT [M]"
+		_set_label_if_changed(mic_label, "Mic: TẮT [%s]" % mic_key)
 		mic_label.modulate = UIThemeBuilder.TEXT_SECONDARY
-		UIThemeBuilder.style_progress_bar(mic_bar, UIThemeBuilder.BORDER_MUTED)
+		if _mic_bar_style_mode != 0:
+			_mic_bar_style_mode = 0
+			UIThemeBuilder.style_progress_bar(mic_bar, UIThemeBuilder.BORDER_MUTED)
 		mic_warn_card.visible = false
 	else:
 		mic_bar.value = mic_norm * 100.0
-		var radio_txt: String = " [T]" if radio_active else ""
-		mic_label.text = "Mic: %d%%%s [M]" % [roundi(mic_norm * 100.0), radio_txt]
+		var radio_txt: String = (" [%s]" % radio_key) if radio_active else ""
+		_set_label_if_changed(mic_label, "Mic: %d%%%s [%s]" % [roundi(mic_norm * 100.0), radio_txt, mic_key])
 		mic_label.modulate = UIThemeBuilder.ACCENT_RED if is_loud else UIThemeBuilder.TEXT_PRIMARY
 		if is_loud:
-			UIThemeBuilder.style_progress_bar(mic_bar, UIThemeBuilder.ACCENT_RED)
+			if _mic_bar_style_mode != 2:
+				_mic_bar_style_mode = 2
+				UIThemeBuilder.style_progress_bar(mic_bar, UIThemeBuilder.ACCENT_RED)
 			mic_warn_card.visible = true
-			mic_warn_label.text = "CẢNH BÁO: TIẾNG MIC LỚN! NPC NGHE THẤY! ([M] Tắt Mic)"
+			_set_label_if_changed(mic_warn_label, "CẢNH BÁO: TIẾNG MIC LỚN! NPC NGHE THẤY! ([%s] Tắt Mic)" % mic_key)
 		else:
-			UIThemeBuilder.style_progress_bar(mic_bar, UIThemeBuilder.ACCENT_GREEN)
+			if _mic_bar_style_mode != 1:
+				_mic_bar_style_mode = 1
+				UIThemeBuilder.style_progress_bar(mic_bar, UIThemeBuilder.ACCENT_GREEN)
 			mic_warn_card.visible = false
 
 
@@ -823,23 +1107,29 @@ func _update_ammo_readout(peer_id: int, local_player: Node) -> void:
 		)
 		var pst: int = int(local_player.get("state")) if ("state" in local_player and typeof(local_player.get("state")) == TYPE_INT) else 0
 		if pst == 1 or carrying_flag:
-			ammo_label.text = "Hai tay đang bê vật nặng ([G] Thả / Ném)"
+			var g_tag_h: String = _get_action_key_tag("drop_throw", "G")
+			_set_label_if_changed(ammo_label, "Hai tay đang bê vật nặng ([%s] Thả / Ném)" % g_tag_h)
 			ammo_label.add_theme_color_override("font_color", UIThemeBuilder.ACCENT_GOLD)
 			return
 		elif _is_player_carrying_light_loot(local_player):
-			ammo_label.text = "Đang cầm vật nhẹ ([G] Ném | [B] Cất túi)"
+			var g_tag_l: String = _get_action_key_tag("drop_throw", "G")
+			var b_tag_l: String = _get_action_key_tag("pocket_item", "B")
+			_set_label_if_changed(ammo_label, "Đang cầm vật nhẹ ([%s] Ném | [%s] Cất túi)" % [g_tag_l, b_tag_l])
 			ammo_label.add_theme_color_override("font_color", UIThemeBuilder.ACCENT_GOLD)
 			return
 		elif pst == 2:
-			ammo_label.text = "Đang cầm lái xe ([V] Góc nhìn | [E] Xuống)"
+			var v_tag_d: String = _get_action_key_tag("toggle_camera", "V")
+			var e_tag_d: String = _get_action_key_tag("interact", "E")
+			_set_label_if_changed(ammo_label, "Đang cầm lái xe ([%s] Góc nhìn | [%s] Xuống)" % [v_tag_d, e_tag_d])
 			ammo_label.add_theme_color_override("font_color", UIThemeBuilder.ACCENT_CYAN)
 			return
 		elif pst == 3:
-			ammo_label.text = "Đang bò lết ([E] Tự băng Medkit / Bò ra Xe)"
+			var e_tag_c: String = _get_action_key_tag("interact", "E")
+			_set_label_if_changed(ammo_label, "Đang bò lết ([%s] Tự băng Medkit / Bò ra Xe)" % e_tag_c)
 			ammo_label.add_theme_color_override("font_color", UIThemeBuilder.ACCENT_RED)
 			return
 		elif pst == 4:
-			ammo_label.text = "Đang bị còng trong buồng giam (Chờ cứu)"
+			_set_label_if_changed(ammo_label, "Đang bị còng trong buồng giam (Chờ cứu)")
 			ammo_label.add_theme_color_override("font_color", UIThemeBuilder.ACCENT_RED)
 			return
 
@@ -855,23 +1145,24 @@ func _update_ammo_readout(peer_id: int, local_player: Node) -> void:
 		eq_id = "fists"
 
 	ammo_label.modulate = Color.WHITE
+	var reload_tag: String = _get_action_key_tag("reload", "R")
 	var info: Dictionary = _query_firearm_ammo(peer_id, local_player, eq_id)
 	if bool(info.get("is_ranged", false)):
 		var mag_c: int = int(info.get("mag", 0))
 		var mag_max: int = int(info.get("mag_size", 0))
 		var res_c: int = int(info.get("reserve", 0))
 		if mag_c <= 0 and res_c > 0:
-			ammo_label.text = "Đạn: %d/%d | Dự trữ: %d  [R Nạp]" % [mag_c, mag_max, res_c]
+			_set_label_if_changed(ammo_label, "Đạn: %d/%d | Dự trữ: %d  [%s Nạp]" % [mag_c, mag_max, res_c, reload_tag])
 			ammo_label.add_theme_color_override("font_color", UIThemeBuilder.ACCENT_GOLD)
 		elif mag_c <= 0 and res_c <= 0:
-			ammo_label.text = "Đạn: 0/%d | Dự trữ: 0  [HẾT ĐẠN]" % mag_max
+			_set_label_if_changed(ammo_label, "Đạn: 0/%d | Dự trữ: 0  [HẾT ĐẠN]" % mag_max)
 			ammo_label.add_theme_color_override("font_color", UIThemeBuilder.ACCENT_RED)
 		else:
-			ammo_label.text = "Đạn: %d/%d | Dự trữ: %d  ([R] Nạp)" % [mag_c, mag_max, res_c]
+			_set_label_if_changed(ammo_label, "Đạn: %d/%d | Dự trữ: %d  ([%s] Nạp)" % [mag_c, mag_max, res_c, reload_tag])
 			ammo_label.add_theme_color_override("font_color", UIThemeBuilder.ACCENT_CYAN)
 	else:
 		var item_title: String = _resolve_item_short_name(eq_id)
-		ammo_label.text = "Trang bị: %s" % item_title
+		_set_label_if_changed(ammo_label, "Trang bị: %s" % item_title)
 		ammo_label.add_theme_color_override("font_color", UIThemeBuilder.TEXT_SECONDARY)
 
 
@@ -891,8 +1182,14 @@ func _query_firearm_ammo(peer_id: int, local_player: Node, weapon_id: String) ->
 	if local_player != null:
 		var ws: Node = local_player.get_node_or_null("WeaponSystem")
 		if ws != null:
-			if ws.has_method("get_magazine_ammo"):
-				mag_cur = int(ws.call("get_magazine_ammo", weapon_id))
+			if ws.has_method("get_current_magazine_ammo"):
+				mag_cur = int(ws.call("get_current_magazine_ammo", weapon_id))
+			elif ws.has_method("get_magazine_ammo"):
+				var argc_ws: int = _get_cached_method_arg_count(ws, "get_magazine_ammo")
+				if argc_ws >= 2:
+					mag_cur = int(ws.call("get_magazine_ammo", peer_id, weapon_id))
+				elif argc_ws == 1:
+					mag_cur = int(ws.call("get_magazine_ammo", weapon_id))
 			elif "magazine_ammo" in ws and typeof(ws.get("magazine_ammo")) == TYPE_DICTIONARY:
 				var md: Dictionary = ws.get("magazine_ammo")
 				if md.has(weapon_id):
@@ -929,16 +1226,17 @@ func _derive_compact_stance_badge(player: Node) -> String:
 		return "ĐANG ẨN NẤP KÍN (Khuất tầm nhìn)"
 	if "is_jailed" in player and typeof(player.get("is_jailed")) == TYPE_BOOL and bool(player.get("is_jailed")):
 		return "BỊ CÒNG TAY TRONG ĐỒN"
+	var v_tag: String = _get_action_key_tag("toggle_camera", "V")
 	if player.has_method("is_downed") and bool(player.call("is_downed")):
-		return "BỊ GỤC — Đang bò lết ([V] Góc nhìn)"
+		return "BỊ GỤC — Đang bò lết ([%s] Góc nhìn)" % v_tag
 	if "state" in player and typeof(player.get("state")) == TYPE_INT:
 		var st: int = int(player.get("state"))
 		if st == 4:
 			return "BỊ CÒNG TAY TRONG ĐỒN"
 		if st == 3:
-			return "BỊ GỤC — Đang bò lết ([V] Góc nhìn)"
+			return "BỊ GỤC — Đang bò lết ([%s] Góc nhìn)" % v_tag
 		if st == 2:
-			return "Đang lái xe ([V] Đổi góc nhìn)"
+			return "Đang lái xe ([%s] Đổi góc nhìn)" % v_tag
 	if "is_crouching" in player and typeof(player.get("is_crouching")) == TYPE_BOOL and bool(player.get("is_crouching")):
 		return "Đang ngồi rón rén"
 	if "is_sprinting" in player and typeof(player.get("is_sprinting")) == TYPE_BOOL and bool(player.get("is_sprinting")):
@@ -954,6 +1252,8 @@ func _rebuild_hotbar_slots(slot_count: int) -> void:
 		child.queue_free()
 	_slot_panels.clear()
 	_slot_labels.clear()
+	_slot_selected_cache.clear()
+	_glass_cutter_style_state = -1
 
 	var slot_w: float = 66.0 if slot_count <= 6 else (60.0 if slot_count <= 8 else 54.0)
 	for i: int in range(slot_count):
@@ -973,6 +1273,7 @@ func _rebuild_hotbar_slots(slot_count: int) -> void:
 		hotbar_slots_row.add_child(slot_panel)
 		_slot_panels.append(slot_panel)
 		_slot_labels.append(lbl)
+		_slot_selected_cache.append(0)
 
 
 func _update_hotbar_and_utilities(peer_id: int, local_player: Node) -> void:
@@ -1012,43 +1313,50 @@ func _update_hotbar_and_utilities(peer_id: int, local_player: Node) -> void:
 			if bool(finfo.get("is_ranged", false)):
 				item_name = "%s\n%d/%d" % [item_name, int(finfo["mag"]), int(finfo["reserve"])]
 
-		_slot_labels[i].text = "[%d] %s" % [key_num, item_name] if item_name == "Trống" else "[%d]\n%s" % [key_num, item_name]
-		if is_sel:
-			UIThemeBuilder.style_panel(
-				_slot_panels[i],
-				Color(0.20, 0.24, 0.14, 0.96),
-				UIThemeBuilder.ACCENT_GOLD,
-				2,
-				4,
-				3
-			)
-			_slot_labels[i].modulate = UIThemeBuilder.ACCENT_GOLD
-		else:
-			UIThemeBuilder.style_panel(
-				_slot_panels[i],
-				UIThemeBuilder.BG_CARD,
-				UIThemeBuilder.BORDER_MUTED,
-				1,
-				4,
-				3
-			)
-			_slot_labels[i].modulate = UIThemeBuilder.TEXT_PRIMARY
+		var next_slot_txt: String = "[%d] %s" % [key_num, item_name] if item_name == "Trống" else "[%d]\n%s" % [key_num, item_name]
+		_set_label_if_changed(_slot_labels[i], next_slot_txt)
+		var sel_flag: int = 1 if is_sel else 0
+		if i < _slot_selected_cache.size() and _slot_selected_cache[i] != sel_flag:
+			_slot_selected_cache[i] = sel_flag
+			if is_sel:
+				UIThemeBuilder.style_panel(
+					_slot_panels[i],
+					Color(0.20, 0.24, 0.14, 0.96),
+					UIThemeBuilder.ACCENT_GOLD,
+					2,
+					4,
+					3
+				)
+				_slot_labels[i].modulate = UIThemeBuilder.ACCENT_GOLD
+			else:
+				UIThemeBuilder.style_panel(
+					_slot_panels[i],
+					UIThemeBuilder.BG_CARD,
+					UIThemeBuilder.BORDER_MUTED,
+					1,
+					4,
+					3
+				)
+				_slot_labels[i].modulate = UIThemeBuilder.TEXT_PRIMARY
 
 	var utils: Dictionary = AutoloadBridge.get_utility_counts(get_tree(), peer_id)
 	var lp_count: int = int(utils["lockpick_count"])
 	var zt_count: int = int(utils["ziptie_count"])
 	var has_cutter: bool = bool(utils["has_glass_cutter"])
 
-	util_lockpick_label.text = "Kẹp khóa\nx%d" % lp_count
-	util_ziptie_label.text = "Dây rút\nx%d" % zt_count
-	if has_cutter:
-		util_glass_label.text = "Cắt kính\nĐã có"
-		util_glass_label.modulate = UIThemeBuilder.ACCENT_GREEN
-		UIThemeBuilder.style_panel(util_glass_panel, UIThemeBuilder.BG_CARD, UIThemeBuilder.ACCENT_GREEN, 2, 5, 4)
-	else:
-		util_glass_label.text = "Cắt kính\nChưa có"
-		util_glass_label.modulate = UIThemeBuilder.TEXT_SECONDARY
-		UIThemeBuilder.style_panel(util_glass_panel, UIThemeBuilder.BG_CARD, UIThemeBuilder.BORDER_MUTED, 1, 5, 4)
+	_set_label_if_changed(util_lockpick_label, "Kẹp khóa\nx%d" % lp_count)
+	_set_label_if_changed(util_ziptie_label, "Dây rút\nx%d" % zt_count)
+	var cutter_state: int = 1 if has_cutter else 0
+	if cutter_state != _glass_cutter_style_state:
+		_glass_cutter_style_state = cutter_state
+		if has_cutter:
+			_set_label_if_changed(util_glass_label, "Cắt kính\nĐã có")
+			util_glass_label.modulate = UIThemeBuilder.ACCENT_GREEN
+			UIThemeBuilder.style_panel(util_glass_panel, UIThemeBuilder.BG_CARD, UIThemeBuilder.ACCENT_GREEN, 2, 5, 4)
+		else:
+			_set_label_if_changed(util_glass_label, "Cắt kính\nChưa có")
+			util_glass_label.modulate = UIThemeBuilder.TEXT_SECONDARY
+			UIThemeBuilder.style_panel(util_glass_panel, UIThemeBuilder.BG_CARD, UIThemeBuilder.BORDER_MUTED, 1, 5, 4)
 
 
 func _update_duffle_readout(peer_id: int) -> void:
@@ -1158,7 +1466,9 @@ func _update_contextual_prompts(local_player: Node) -> void:
 	var prompt_str: String = _external_prompt_override
 	var has_direct_interact_target: bool = not prompt_str.is_empty()
 	if prompt_str.is_empty() and _is_player_hidden_in_spot(local_player):
-		prompt_str = "[E] / [WASD] Chui ra khỏi chỗ nấp"
+		var e_hide_tag: String = _get_action_key_tag("interact", "E")
+		var move_hide_tag: String = _get_movement_keys_tag()
+		prompt_str = "[%s] / [%s] Chui ra khỏi chỗ nấp" % [e_hide_tag, move_hide_tag]
 
 	if prompt_str.is_empty() and local_player != null:
 		var ray_prompt: String = ""
@@ -1175,10 +1485,13 @@ func _update_contextual_prompts(local_player: Node) -> void:
 	if prompt_str.is_empty() and _is_player_carrying_light_loot(local_player):
 		var pps_p: Node = AutoloadBridge.get_autoload(get_tree(), "PlayerProfileStore")
 		var pid_p: int = AutoloadBridge.get_local_peer_id(get_tree())
+		var drop_tag: String = _get_action_key_tag("drop_throw", "G")
+		var pocket_tag: String = _get_action_key_tag("pocket_item", "B")
+		var util_tag: String = _get_action_key_tag("use_utility", "F")
 		if _peer_owns_tactical_duffle(pps_p, pid_p):
-			prompt_str = "[G] Ném / Thả  |  [B] Cất vào túi  |  [F] Nhét Túi Duffle"
+			prompt_str = "[%s] Ném / Thả  |  [%s] Cất vào túi  |  [%s] Nhét Túi Duffle" % [drop_tag, pocket_tag, util_tag]
 		else:
-			prompt_str = "[G] Ném / Thả  |  [B] Cất vào túi"
+			prompt_str = "[%s] Ném / Thả  |  [%s] Cất vào túi" % [drop_tag, pocket_tag]
 
 	var is_tech_target: bool = has_direct_interact_target and (
 		prompt_str.contains("Máy Tính")
@@ -1201,17 +1514,19 @@ func _update_contextual_prompts(local_player: Node) -> void:
 			var p_border: Color = UIThemeBuilder.ACCENT_CYAN if desired_mode == 2 else (UIThemeBuilder.ACCENT_GOLD if desired_mode == 1 else Color(0.88, 0.93, 1.0, 0.84))
 			UIThemeBuilder.style_panel(prompt_card, Color(0.04, 0.07, 0.12, 0.88), p_border, 1, 7, 6)
 		prompt_card.visible = true
-		prompt_label.text = prompt_str
+		_set_label_if_changed(prompt_label, prompt_str)
 		prompt_label.add_theme_color_override("font_color", UIThemeBuilder.ACCENT_CYAN if is_tech_target else UIThemeBuilder.ACCENT_GOLD)
-		sub_hints_label.visible = not (prompt_str.contains("[B] Cất") or prompt_str.contains("Chui ra khỏi chỗ nấp"))
+		sub_hints_label.visible = not (prompt_str.contains("Cất vào túi") or prompt_str.contains("Chui ra khỏi chỗ nấp"))
 	else:
 		prompt_card.visible = false
 
-	sub_hints_label.text = "[F] Phụ trợ  |  [Q] Đánh dấu  |  [ESC] Tạm dừng"
+	var f_hint: String = _get_action_key_tag("use_utility", "F")
+	var q_hint: String = _get_action_key_tag("ping_mark", "Q")
+	_set_label_if_changed(sub_hints_label, "[%s] Phụ trợ  |  [%s] Đánh dấu  |  [ESC] Tạm dừng" % [f_hint, q_hint])
 
 
 func get_hud_panel_rects() -> Dictionary:
-	return {
+	var out: Dictionary = {
 		"bottom_left": status_card.get_global_rect(),
 		"hotbar": hotbar_card.get_global_rect(),
 		"bottom_right_chat": chat_card.get_global_rect(),
@@ -1219,6 +1534,9 @@ func get_hud_panel_rects() -> Dictionary:
 		"top_center_suspicion": suspicion_card.get_global_rect(),
 		"top_right_economy": economy_card.get_global_rect(),
 	}
+	if fps_overlay_card != null and fps_overlay_card.visible:
+		out["top_left_fps"] = fps_overlay_card.get_global_rect()
+	return out
 
 
 func set_interaction_prompt(text: String, hold_sec: float = 0.25) -> void:

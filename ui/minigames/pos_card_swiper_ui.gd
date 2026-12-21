@@ -26,6 +26,7 @@ var attempts_left: int = 3
 var typed_digits: String = ""
 var hacker_lv: int = 1
 var _finished: bool = false
+var _clear_on_next_digit: bool = false
 
 var _tier_lbl: Label = null
 var _scanner_lbl: Label = null
@@ -55,6 +56,7 @@ func _build_layout() -> void:
 	header.add_child(title)
 
 	var btn_cancel: Button = Button.new()
+	btn_cancel.focus_mode = Control.FOCUS_NONE
 	btn_cancel.custom_minimum_size = Vector2(108.0, 30.0)
 	btn_cancel.text = "[ESC] ĐÓNG"
 	UIThemeBuilder.style_button(btn_cancel, Color(0.76, 0.34, 0.36), Color(0.20, 0.09, 0.11, 0.96), 12)
@@ -116,6 +118,7 @@ func _build_layout() -> void:
 	var keys: Array[String] = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "CLR", "0", "CHARGE"]
 	for k: String in keys:
 		var btn: Button = Button.new()
+		btn.focus_mode = Control.FOCUS_NONE
 		btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		btn.custom_minimum_size = Vector2(0.0, 42.0)
 		if k == "CLR":
@@ -142,6 +145,16 @@ func open_session(
 	balance_override: int = -1,
 	p_auto_economy: bool = true
 ) -> void:
+	open_pos_session(p_card_id, peer_id, slot_idx, balance_override, p_auto_economy)
+
+
+func open_pos_session(
+	p_card_id: String,
+	peer_id: int,
+	slot_idx: int = -1,
+	balance_override: int = -1,
+	p_auto_economy: bool = true
+) -> void:
 	card_item_id = p_card_id if not p_card_id.is_empty() else "bank_card"
 	active_peer_id = peer_id
 	hotbar_slot_index = slot_idx
@@ -150,6 +163,7 @@ func open_session(
 	attempts_left = 3
 	typed_digits = ""
 	_finished = false
+	_clear_on_next_digit = false
 
 	var spec: Dictionary = FALLBACK_CARD_RANGES.get(card_item_id, FALLBACK_CARD_RANGES["bank_card"]) as Dictionary
 	min_balance = int(spec["min"])
@@ -193,23 +207,25 @@ func handle_key_input(event: InputEvent) -> bool:
 	if event is InputEventKey:
 		var kev: InputEventKey = event as InputEventKey
 		if kev.pressed and not kev.echo:
-			if kev.keycode == KEY_ESCAPE:
+			var kc: Key = kev.keycode if kev.keycode != KEY_NONE else kev.physical_keycode
+			if kc == KEY_ESCAPE:
 				cancel_minigame()
 				return true
-			if kev.keycode == KEY_BACKSPACE or kev.keycode == KEY_DELETE:
+			if kc == KEY_BACKSPACE or kc == KEY_DELETE:
+				_clear_on_next_digit = false
 				if not typed_digits.is_empty():
 					typed_digits = typed_digits.left(typed_digits.length() - 1)
 					AutoloadBridge.play_ui_click(get_tree())
 					_refresh_lcd()
 				return true
-			if kev.keycode == KEY_ENTER or kev.keycode == KEY_KP_ENTER:
+			if kc == KEY_ENTER or kc == KEY_KP_ENTER:
 				submit_charge()
 				return true
 			var num_str: String = ""
-			if kev.keycode >= KEY_0 and kev.keycode <= KEY_9:
-				num_str = str(kev.keycode - KEY_0)
-			elif kev.keycode >= KEY_KP_0 and kev.keycode <= KEY_KP_9:
-				num_str = str(kev.keycode - KEY_KP_0)
+			if kc >= KEY_0 and kc <= KEY_9:
+				num_str = str(kc - KEY_0)
+			elif kc >= KEY_KP_0 and kc <= KEY_KP_9:
+				num_str = str(kc - KEY_KP_0)
 			if not num_str.is_empty():
 				_append_digit(num_str)
 				return true
@@ -217,7 +233,13 @@ func handle_key_input(event: InputEvent) -> bool:
 
 
 func _append_digit(d: String) -> void:
-	if _finished or typed_digits.length() >= 5:
+	if _finished:
+		return
+	if _clear_on_next_digit:
+		typed_digits = ""
+		_clear_on_next_digit = false
+	var max_digits: int = maxi(str(max_balance).length(), 4)
+	if typed_digits.length() >= max_digits:
 		return
 	if typed_digits == "0":
 		typed_digits = d
@@ -231,6 +253,7 @@ func _on_clear_pressed() -> void:
 	if _finished:
 		return
 	typed_digits = ""
+	_clear_on_next_digit = false
 	AutoloadBridge.play_ui_click(get_tree())
 	_refresh_lcd("ĐÃ XÓA SỐ NHẬP — NHẬP MỨC RÚT MỚI", Color(0.76, 0.90, 0.84))
 
@@ -238,6 +261,7 @@ func _on_clear_pressed() -> void:
 ## Deterministic QA / Playtester helpers
 func set_typed_amount(amount: int) -> void:
 	typed_digits = str(maxi(amount, 0))
+	_clear_on_next_digit = false
 	_refresh_lcd()
 
 
@@ -250,6 +274,8 @@ func submit_charge() -> Dictionary:
 		return {"ok": false, "reason": "finished"}
 	var req_amount: int = typed_digits.to_int() if not typed_digits.is_empty() else 0
 	if req_amount <= 0:
+		typed_digits = ""
+		_clear_on_next_digit = true
 		AutoloadBridge.play_sfx_ui(get_tree(), "pos_denied", -4.0)
 		_refresh_lcd("VUI LÒNG NHẬP SỐ TIỀN > $0!", Color(1.0, 0.78, 0.28))
 		return {"ok": false, "reason": "zero_amount", "attempts_left": attempts_left}
@@ -268,6 +294,7 @@ func submit_charge() -> Dictionary:
 	# Overcharged!
 	attempts_left -= 1
 	typed_digits = ""
+	_clear_on_next_digit = true
 	AutoloadBridge.play_sfx_ui(get_tree(), "pos_denied", -1.5)
 
 	if attempts_left <= 0:

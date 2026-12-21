@@ -25,6 +25,9 @@ var _key_contract: Label = null
 var _line_contract: Label = null
 var _line_quota: Label = null
 var _btn_close: Button = null
+var _poll_accum: float = 0.30
+var _hideout_check_accum: float = 0.60
+var _cached_in_hideout: bool = false
 
 
 func _ready() -> void:
@@ -38,6 +41,15 @@ func _ready() -> void:
 		var cb: Callable = Callable(self, "_on_night_summary_ready")
 		if not gs.is_connected("night_summary_ready", cb):
 			gs.connect("night_summary_ready", cb)
+	call_deferred("_refresh_hideout_context_cache")
+
+
+func _refresh_hideout_context_cache() -> bool:
+	if get_tree() == null:
+		_cached_in_hideout = false
+		return false
+	_cached_in_hideout = (get_tree().get_first_node_in_group("hideout_map") != null)
+	return _cached_in_hideout
 
 
 func _build_layout() -> void:
@@ -152,11 +164,19 @@ func _make_two_column_ledger_row(parent: VBoxContainer, key_text: String, val_co
 	return {"row": row, "key": k_lbl, "val": v_lbl}
 
 
-func _process(_delta: float) -> void:
+func _process(delta: float) -> void:
 	if is_open:
 		return
-	if get_tree() == null or get_tree().get_nodes_in_group("hideout_map").is_empty():
+	_hideout_check_accum += delta
+	if _hideout_check_accum >= 0.50:
+		_hideout_check_accum = 0.0
+		_refresh_hideout_context_cache()
+	if not _cached_in_hideout:
 		return
+	_poll_accum += delta
+	if _poll_accum < 0.20:
+		return
+	_poll_accum = 0.0
 	var gs: Node = AutoloadBridge.get_autoload(get_tree(), "GameSession")
 	if gs == null:
 		return
@@ -173,7 +193,7 @@ func _process(_delta: float) -> void:
 
 
 func _on_night_summary_ready(summary: Dictionary) -> void:
-	if get_tree() != null and not get_tree().get_nodes_in_group("hideout_map").is_empty():
+	if _refresh_hideout_context_cache():
 		var gs: Node = AutoloadBridge.get_autoload(get_tree(), "GameSession")
 		if gs != null and "has_pending_night_summary" in gs:
 			gs.set("has_pending_night_summary", false)
@@ -235,10 +255,17 @@ func open_with_summary(summary: Dictionary) -> void:
 	_line_stealth.text = "%d lần lộ  |  Đỉnh điểm %d Sao" % [spotted_cnt, max_stars]
 	_line_tools.text = "%d Két sắt  |  %d Ổ khóa" % [safes_cnt, locks_cnt]
 	var perk_bonus: int = int(current_summary.get("perk_bonus", 0))
+	var van_bonus: int = int(current_summary.get("van_upgrade_bonus", 0))
+	var total_bonus_disp: int = stealth_bonus + van_bonus
+	var detail_parts: Array[String] = []
 	if perk_bonus > 0:
-		_line_bonus.text = "+$%d  (Gồm +$%d Đặc Quyền)" % [stealth_bonus, perk_bonus]
+		detail_parts.append("+$%d Đặc Quyền" % perk_bonus)
+	if van_bonus > 0:
+		detail_parts.append("+$%d Kệ Xe Van" % van_bonus)
+	if not detail_parts.is_empty():
+		_line_bonus.text = "+$%d  (Gồm %s)" % [total_bonus_disp, ", ".join(detail_parts)]
 	else:
-		_line_bonus.text = "+$%d" % stealth_bonus
+		_line_bonus.text = "+$%d" % total_bonus_disp
 
 	var c_bonus: int = int(current_summary.get("contract_bonus", current_summary.get("bounty_bonus", 0)))
 	var stake_ref: int = int(current_summary.get("contract_stake_refunded", 0))
@@ -288,9 +315,26 @@ func close_summary() -> void:
 	visible = false
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	AutoloadBridge.play_ui_click(get_tree())
-	if DisplayServer.get_name() != "headless":
+	if DisplayServer.get_name() != "headless" and not _is_other_blocking_modal_open():
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 	summary_closed.emit()
+
+
+func _is_other_blocking_modal_open() -> bool:
+	if get_tree() == null:
+		return false
+	for grp: String in ["settings_ui", "pause_menu", "hideout_terminals_ui", "minigame_overlay_host"]:
+		for n: Node in get_tree().get_nodes_in_group(grp):
+			if n == null or n == self or not is_instance_valid(n):
+				continue
+			if "is_open" in n and bool(n.get("is_open")):
+				return true
+			if n is CanvasItem and (n as CanvasItem).visible and not ("is_open" in n):
+				return true
+	var hud_n: Node = get_tree().get_first_node_in_group("hud")
+	if hud_n != null and "_chat_open" in hud_n and bool(hud_n.get("_chat_open")):
+		return true
+	return false
 
 
 func _on_crest_draw() -> void:

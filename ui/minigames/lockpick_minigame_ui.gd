@@ -49,6 +49,7 @@ func _build_layout() -> void:
 	header.add_child(_title_lbl)
 
 	_btn_cancel = Button.new()
+	_btn_cancel.focus_mode = Control.FOCUS_NONE
 	_btn_cancel.custom_minimum_size = Vector2(108.0, 30.0)
 	_btn_cancel.text = "[ESC] HỦY"
 	UIThemeBuilder.style_button(_btn_cancel, Color(0.75, 0.32, 0.34), Color(0.20, 0.09, 0.11, 0.96), 12)
@@ -77,6 +78,7 @@ func _build_layout() -> void:
 	vbox.add_child(_status_lbl)
 
 	_btn_strike = Button.new()
+	_btn_strike.focus_mode = Control.FOCUS_NONE
 	_btn_strike.custom_minimum_size = Vector2(0.0, 38.0)
 	_btn_strike.text = "[SPACE / CLICK] GẠT CHỐT BI HIỆN TẠI"
 	UIThemeBuilder.style_button(_btn_strike, Color(0.28, 0.90, 0.56), Color(0.09, 0.22, 0.15, 0.96), 14)
@@ -101,10 +103,25 @@ func open_session(door_obj: Object, peer_id: int) -> void:
 		_sub_lbl.text = "Kỹ năng Bẻ Khóa Cấp %d (%s)  |  Độ rộng điểm ngọt: %d%%" % [
 			lockpick_skill_lv, lv_note, roundi(sweet_width * 100.0)
 		]
-	_refresh_status_text("CHỐT ĐÃ MỞ: 0 / 3  |  BẤM [SPACE] ĐỂ GẠT BI #1", false)
+	var strike_tag: String = _get_strike_key_tag()
+	if _btn_strike != null:
+		_btn_strike.text = "[%s / CLICK] GẠT CHỐT BI HIỆN TẠI" % strike_tag
+	_refresh_status_text("CHỐT ĐÃ MỞ: 0 / 3  |  BẤM [%s] ĐỂ GẠT BI #1" % strike_tag, false)
 	visible = true
 	if _canvas != null:
 		_canvas.queue_redraw()
+
+
+func _get_strike_key_tag() -> String:
+	var sm: Node = AutoloadBridge.get_autoload(get_tree(), "SettingsManager") if is_inside_tree() else null
+	if sm != null and sm.has_method("get_action_key_label"):
+		var j_lbl: String = str(sm.call("get_action_key_label", "jump")).strip_edges().to_upper()
+		var e_lbl: String = str(sm.call("get_action_key_label", "interact")).strip_edges().to_upper()
+		if not j_lbl.is_empty() and j_lbl != "?" and not e_lbl.is_empty() and e_lbl != "?" and j_lbl != e_lbl:
+			return "%s / %s" % [j_lbl, e_lbl]
+		if not j_lbl.is_empty() and j_lbl != "?":
+			return j_lbl
+	return "SPACE"
 
 
 func _process(delta: float) -> void:
@@ -131,10 +148,16 @@ func handle_key_input(event: InputEvent) -> bool:
 	if event is InputEventKey:
 		var kev: InputEventKey = event as InputEventKey
 		if kev.pressed and not kev.echo:
-			if kev.keycode == KEY_ESCAPE:
+			var kc: Key = kev.keycode if kev.keycode != KEY_NONE else kev.physical_keycode
+			if kc == KEY_ESCAPE:
 				cancel_minigame()
 				return true
-			if kev.keycode == KEY_SPACE or kev.keycode == KEY_E or kev.keycode == KEY_ENTER:
+			var action_hit: bool = (
+				(InputMap.has_action("jump") and event.is_action_pressed("jump"))
+				or (InputMap.has_action("interact") and event.is_action_pressed("interact"))
+				or (InputMap.has_action("use_utility") and event.is_action_pressed("use_utility"))
+			)
+			if kc == KEY_SPACE or kc == KEY_E or kc == KEY_ENTER or kc == KEY_KP_ENTER or action_hit:
 				attempt_pin_strike()
 				return true
 	return false

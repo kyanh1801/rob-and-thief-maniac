@@ -99,10 +99,7 @@ func complete_glass_cut_from_minigame(peer_id: int = 1) -> bool:
 
 
 func _get_method_args_meta(obj: Object, method_name: String) -> Array:
-	for md: Dictionary in obj.get_method_list():
-		if String(md.get("name", "")) == method_name:
-			return md.get("args", []) as Array
-	return []
+	return ModelLoaderHelper.get_cached_method_args_meta(obj, method_name)
 
 
 func cut_silently(peer_id: int = 1) -> bool:

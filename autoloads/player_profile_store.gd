@@ -455,6 +455,10 @@ func has_glass_cutter_tool(peer_id: int = 1) -> bool:
 	return get_has_glass_cutter(peer_id)
 
 
+func has_glass_cutter(peer_id: int = 1) -> bool:
+	return get_has_glass_cutter(peer_id)
+
+
 func set_has_glass_cutter(peer_id: int, val: bool) -> void:
 	var prof: Dictionary = ensure_profile(peer_id)
 	prof["has_glass_cutter"] = val
@@ -467,6 +471,10 @@ func get_has_stethoscope(peer_id: int = 1) -> bool:
 
 
 func has_stethoscope_tool(peer_id: int = 1) -> bool:
+	return get_has_stethoscope(peer_id)
+
+
+func has_stethoscope(peer_id: int = 1) -> bool:
 	return get_has_stethoscope(peer_id)
 
 
@@ -529,12 +537,20 @@ func consume_ammo(peer_id: int, ammo_type: String, amount: int = 1) -> bool:
 	return true
 
 
-func get_magazine_ammo(peer_id: int, weapon_id: String) -> int:
-	if weapon_id.is_empty():
+func get_magazine_ammo(peer_or_weapon: Variant, weapon_id: String = "") -> int:
+	var resolved_peer: int = 1
+	var resolved_weapon: String = weapon_id
+	if peer_or_weapon is String and weapon_id.is_empty():
+		resolved_weapon = String(peer_or_weapon)
+		if NetworkManager != null:
+			resolved_peer = NetworkManager.get_local_peer_id()
+	else:
+		resolved_peer = int(peer_or_weapon)
+	if resolved_weapon.is_empty():
 		return 0
-	var prof: Dictionary = ensure_profile(peer_id)
+	var prof: Dictionary = ensure_profile(resolved_peer)
 	var mag_dict: Dictionary = prof.get("magazine_ammo", {}) as Dictionary
-	return maxi(int(mag_dict.get(weapon_id, 0)), 0)
+	return maxi(int(mag_dict.get(resolved_weapon, 0)), 0)
 
 
 func set_magazine_ammo(peer_id: int, weapon_id: String, amount: int) -> int:
@@ -937,19 +953,26 @@ func can_pack_into_duffle(peer_id: int, item_id: String) -> bool:
 func pack_item_into_duffle(
 	peer_id: int,
 	item_or_dict: Variant,
-	condition_pct: float = 100.0,
+	condition_or_meta: Variant = 100.0,
 	is_decoded_boosted: bool = false,
 	hidden_balance: int = 0,
 	brought_before_heist: bool = false
 ) -> bool:
 	var entry: Dictionary = {}
-	if item_or_dict is String:
+	if condition_or_meta is Dictionary:
+		var meta_in: Dictionary = (condition_or_meta as Dictionary).duplicate(true)
+		if item_or_dict is String and not String(item_or_dict).is_empty():
+			meta_in["item_id"] = String(item_or_dict)
+		entry = _normalize_duffle_entry(meta_in)
+	elif item_or_dict is String:
+		var cond_val: float = float(condition_or_meta) if (condition_or_meta is float or condition_or_meta is int) else 100.0
 		entry = {
 			"item_id": String(item_or_dict),
-			"condition_pct": clampf(condition_pct, 25.0, 100.0),
+			"condition_pct": clampf(cond_val, 25.0, 100.0),
 			"is_decoded_boosted": is_decoded_boosted,
 			"hidden_balance": maxi(hidden_balance, 0),
 			"brought_before_heist": brought_before_heist,
+			"prior_night_extracted": brought_before_heist,
 		}
 	else:
 		entry = _normalize_duffle_entry(item_or_dict)

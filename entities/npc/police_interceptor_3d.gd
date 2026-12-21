@@ -133,6 +133,10 @@ var _siren_sfx_timer: float = 0.0
 var _ping_overlay_material: StandardMaterial3D = null
 var _police_packed: PackedScene = null
 var _net_sync_timer: float = 0.0
+var _route_refresh_timer: float = 0.0
+var _player_track_timer: float = 0.0
+var _obstacle_poll_timer: float = 0.0
+var _cached_obstacle_ahead: bool = false
 
 
 func _init() -> void:
@@ -206,7 +210,7 @@ func _apply_team_van_route_clearance() -> void:
 		return
 	var route_mid_z: float = (_eff_min_z + _eff_max_z) * 0.5
 	var required_margin_z: float = _compute_uturn_outer_sweep_z() + TEAM_VAN_MIN_CLEARANCE_M
-	for v_node: Node in get_tree().get_nodes_in_group("team_van"):
+	for v_node: Node in NPCBrain3D.get_cached_group_nodes(get_tree(), "team_van"):
 		if not (v_node is Node3D) or not is_instance_valid(v_node):
 			continue
 		var van3d: Node3D = v_node as Node3D
@@ -639,6 +643,21 @@ func _ensure_lightbar_rig() -> void:
 			cab_interior_light.shadow_enabled = false
 			visual_root.add_child(cab_interior_light)
 
+	for spot_l: SpotLight3D in [red_lightbar_spot, blue_lightbar_spot, headlight_left_spot, headlight_right_spot]:
+		if spot_l != null:
+			spot_l.distance_fade_enabled = true
+			spot_l.distance_fade_begin = 32.0
+			spot_l.distance_fade_length = 12.0
+	for bounce_l: OmniLight3D in [red_road_bounce_light, blue_road_bounce_light]:
+		if bounce_l != null:
+			bounce_l.distance_fade_enabled = true
+			bounce_l.distance_fade_begin = 26.0
+			bounce_l.distance_fade_length = 10.0
+	if cab_interior_light != null:
+		cab_interior_light.distance_fade_enabled = true
+		cab_interior_light.distance_fade_begin = 20.0
+		cab_interior_light.distance_fade_length = 8.0
+
 		cab_mdt_screen = visual_root.get_node_or_null("CabMDTScreen") as MeshInstance3D
 		if cab_mdt_screen == null:
 			cab_mdt_screen = MeshInstance3D.new()
@@ -786,7 +805,10 @@ func _physics_process(delta: float) -> void:
 		_animate_wheels_and_lightbar(dt)
 		return
 
-	_update_last_seen_open_player_pos()
+	_player_track_timer -= dt
+	if _player_track_timer <= 0.0 or not Engine.is_in_physics_frame() or dt >= 0.10:
+		_player_track_timer = 0.18
+		_update_last_seen_open_player_pos()
 	var stars: int = _get_wanted_stars()
 	_sync_siren_and_lightbar_with_stars(stars, false)
 
@@ -848,7 +870,7 @@ func _is_approaching_team_van_turnaround() -> bool:
 		return false
 	var cur_pos: Vector3 = _safe_world_pos()
 	var required_margin_z: float = _compute_uturn_outer_sweep_z() + TEAM_VAN_MIN_CLEARANCE_M
-	for v_node: Node in get_tree().get_nodes_in_group("team_van"):
+	for v_node: Node in NPCBrain3D.get_cached_group_nodes(get_tree(), "team_van"):
 		if not (v_node is Node3D) or not is_instance_valid(v_node):
 			continue
 		var van3d: Node3D = v_node as Node3D
@@ -870,7 +892,10 @@ func _is_approaching_team_van_turnaround() -> bool:
 
 
 func _process_street_patrol(dt: float) -> void:
-	_resolve_route_bounds()
+	_route_refresh_timer -= dt
+	if _route_refresh_timer <= 0.0 or not Engine.is_in_physics_frame() or dt >= 0.10:
+		_route_refresh_timer = 0.18
+		_resolve_route_bounds()
 	is_executing_uturn = false
 	var cur_pos: Vector3 = _safe_world_pos()
 
@@ -941,7 +966,10 @@ func _process_smooth_uturn(dt: float) -> void:
 
 
 func _process_high_speed_intercept(dt: float) -> void:
-	_resolve_route_bounds()
+	_route_refresh_timer -= dt
+	if _route_refresh_timer <= 0.0 or not Engine.is_in_physics_frame() or dt >= 0.10:
+		_route_refresh_timer = 0.18
+		_resolve_route_bounds()
 	if _get_wanted_stars() < 2:
 		_set_state(State.PATROL)
 		return
@@ -1041,14 +1069,11 @@ func _has_unhidden_player_beyond(min_dist: float) -> bool:
 	if not is_inside_tree() or get_tree() == null:
 		return false
 	var self_pos: Vector3 = _safe_world_pos()
-	for g: String in ["players", "player"]:
-		for n: Node in get_tree().get_nodes_in_group(g):
-			if n is Node3D and is_instance_valid(n):
-				var p3d: Node3D = n as Node3D
-				if _is_player_jailed_or_hidden(p3d):
-					continue
-				if self_pos.distance_to(p3d.global_position) > min_dist:
-					return true
+	for p3d: Node3D in NPCBrain3D.get_cached_player_nodes(get_tree()):
+		if _is_player_jailed_or_hidden(p3d):
+			continue
+		if self_pos.distance_to(p3d.global_position) > min_dist:
+			return true
 	return false
 
 
@@ -1083,7 +1108,18 @@ func _drive_straight_along_lane(target_spd: float, dt: float) -> void:
 	rotation.y = lerp_angle(rotation.y, desired_yaw, minf(1.0, 7.0 * dt))
 	_steer_angle_rad = clampf(wrapf(desired_yaw - rotation.y, -PI, PI) * 1.4, deg_to_rad(-24.0), deg_to_rad(24.0))
 
-	if has_obstacle_ahead():
+	_obstacle_poll_timer -= dt
+	var check_obs_now: bool = (
+		is_braking_for_obstacle
+		or _obstacle_poll_timer <= 0.0
+		or not Engine.is_in_physics_frame()
+		or dt >= 0.05
+	)
+	if check_obs_now:
+		_obstacle_poll_timer = 0.065
+		_cached_obstacle_ahead = has_obstacle_ahead()
+
+	if _cached_obstacle_ahead:
 		is_braking_for_obstacle = true
 		current_speed = move_toward(current_speed, 0.0, 16.0 * dt)
 		_obstacle_blocked_timer += dt
@@ -1134,7 +1170,7 @@ func _is_adjacent_lane_clear_for_overtake(candidate_lane_x: float) -> bool:
 		return false
 	if get_tree() != null:
 		for g: String in ["player", "players", "npc", "guard_dog", "stealable_car", "team_van", "armored_truck"]:
-			for n: Node in get_tree().get_nodes_in_group(g):
+			for n: Node in NPCBrain3D.get_cached_group_nodes(get_tree(), g):
 				if n != self and n is Node3D and is_instance_valid(n) and (n as Node3D).is_inside_tree():
 					var n3d_adj: Node3D = n as Node3D
 					if ("is_being_carried" in n3d_adj and bool(n3d_adj.get("is_being_carried"))) or ("is_hidden_in_cover" in n3d_adj and bool(n3d_adj.get("is_hidden_in_cover"))):
@@ -1173,7 +1209,7 @@ func has_obstacle_ahead() -> bool:
 		var space: PhysicsDirectSpaceState3D = get_world_3d().direct_space_state
 		var excl: Array[RID] = [get_rid()]
 		if state in [State.PATROL, State.UTURN] and get_tree() != null:
-			for v_n: Node in get_tree().get_nodes_in_group("team_van"):
+			for v_n: Node in NPCBrain3D.get_cached_group_nodes(get_tree(), "team_van"):
 				if v_n is CollisionObject3D and is_instance_valid(v_n) and (v_n as Node3D).is_inside_tree():
 					var v3d: Node3D = v_n as Node3D
 					var pt_c: Vector3 = v3d.to_global(Vector3(0.0, 0.0, TEAM_VAN_CAB_LOCAL_Z))
@@ -1208,7 +1244,7 @@ func has_obstacle_ahead() -> bool:
 			var extra_half_len: float = 5.35 if g == "team_van" else (2.85 if g == "armored_truck" else (1.85 if g in ["npc", "guard_dog"] else 2.25))
 			var min_fwd_proj: float = 0.20 if g in ["npc", "guard_dog", "player", "players"] else 1.15
 			var lat_half_lim: float = (TEAM_VAN_HALF_WIDTH_M + 0.96) if g == "team_van" else 1.65
-			for n: Node in get_tree().get_nodes_in_group(g):
+			for n: Node in NPCBrain3D.get_cached_group_nodes(get_tree(), g):
 				if n == self or not (n is Node3D) or not is_instance_valid(n):
 					continue
 				var n3d: Node3D = n as Node3D
@@ -1487,16 +1523,13 @@ func _update_last_seen_open_player_pos() -> void:
 	var best_p: Node3D = null
 	var best_d: float = INF
 	var self_pos: Vector3 = _safe_world_pos()
-	for g: String in ["players", "player"]:
-		for n: Node in get_tree().get_nodes_in_group(g):
-			if n is Node3D and is_instance_valid(n):
-				var p3d: Node3D = n as Node3D
-				if _is_player_jailed_or_hidden(p3d):
-					continue
-				var d: float = self_pos.distance_to(p3d.global_position)
-				if d < best_d:
-					best_d = d
-					best_p = p3d
+	for p3d: Node3D in NPCBrain3D.get_cached_player_nodes(get_tree()):
+		if _is_player_jailed_or_hidden(p3d):
+			continue
+		var d: float = self_pos.distance_to(p3d.global_position)
+		if d < best_d:
+			best_d = d
+			best_p = p3d
 	if best_p != null:
 		_last_seen_open_player_pos = best_p.global_position
 		_has_last_seen_open_player_pos = true
@@ -1510,16 +1543,13 @@ func _resolve_target_crime_pos() -> Vector3:
 		var best_p: Node3D = null
 		var best_d: float = INF
 		var self_pos: Vector3 = _safe_world_pos()
-		for g: String in ["players", "player"]:
-			for n: Node in get_tree().get_nodes_in_group(g):
-				if n is Node3D and is_instance_valid(n):
-					var p3d: Node3D = n as Node3D
-					if _is_player_jailed_or_hidden(p3d):
-						continue
-					var d: float = self_pos.distance_to(p3d.global_position)
-					if d < best_d:
-						best_d = d
-						best_p = p3d
+		for p3d: Node3D in NPCBrain3D.get_cached_player_nodes(get_tree()):
+			if _is_player_jailed_or_hidden(p3d):
+				continue
+			var d: float = self_pos.distance_to(p3d.global_position)
+			if d < best_d:
+				best_d = d
+				best_p = p3d
 		if best_p != null:
 			_last_seen_open_player_pos = best_p.global_position
 			_has_last_seen_open_player_pos = true

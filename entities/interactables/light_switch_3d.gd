@@ -37,12 +37,54 @@ func _initial_discover_and_apply() -> void:
 
 
 func get_interaction_prompt(_player: Node = null) -> String:
+	if not lights_on and is_house_power_cut():
+		return "[E] Công tắc đèn phòng (Mất điện — Cầu dao tổng đang cắt)"
 	return "[E] Tắt đèn phòng (Ẩn thân trong tối)" if lights_on else "[E] Bật đèn phòng"
 
 
 func interact(player: Node = null) -> bool:
 	var peer_id: int = int(player.get("peer_id")) if (player != null and "peer_id" in player) else 1
+	if not lights_on and is_house_power_cut():
+		var pos: Vector3 = global_position if is_inside_tree() else position
+		ModelLoaderHelper.play_sfx_3d(self, "light_switch_click", pos, -4.5, 0.06, false)
+		if player != null and player.has_method("notify_message"):
+			player.call("notify_message", "Cầu dao tổng đang bị cắt — không có điện!")
+		return false
 	return toggle_lights(peer_id)
+
+
+func find_cutting_breaker_box() -> Node:
+	if not is_inside_tree() or get_tree() == null:
+		return null
+	var my_pos: Vector3 = global_position
+	var my_parent: Node = get_parent()
+	var valid_house_parent: bool = (
+		my_parent != null
+		and my_parent != get_tree().root
+		and my_parent != get_tree().current_scene
+		and (
+			my_parent.name.ends_with("_Shell")
+			or my_parent.name.contains("House")
+			or my_parent.name.contains("Villa")
+			or my_parent.name.contains("Vault")
+		)
+	)
+	for brk: Node in get_tree().get_nodes_in_group("breaker_box"):
+		if brk == null or brk == self or not is_instance_valid(brk) or not (brk is Node3D) or not (brk as Node3D).is_inside_tree():
+			continue
+		if ModelLoaderHelper.to_bool_safe(brk.get("lights_on"), true):
+			continue
+		if valid_house_parent and brk.get_parent() == my_parent:
+			return brk
+		if brk.has_method("get_world_zone_aabb"):
+			var b_aabb: AABB = brk.call("get_world_zone_aabb") as AABB
+			if b_aabb.grow(1.15).has_point(my_pos):
+				return brk
+	return null
+
+
+func is_house_power_cut() -> bool:
+	return find_cutting_breaker_box() != null
 
 
 func get_world_zone_aabb() -> AABB:
@@ -57,6 +99,10 @@ func is_point_in_dark_zone(world_pos: Vector3) -> bool:
 
 
 func toggle_lights(peer_id: int = 1) -> bool:
+	if not lights_on and is_house_power_cut():
+		var pos: Vector3 = global_position if is_inside_tree() else position
+		ModelLoaderHelper.play_sfx_3d(self, "light_switch_click", pos, -4.5, 0.06, false)
+		return false
 	if ModelLoaderHelper.is_online_multiplayer(self) and not ModelLoaderHelper.is_host_authority(self):
 		_rpc_request_toggle_switch.rpc_id(1, peer_id)
 		return true
@@ -74,6 +120,13 @@ func _rpc_request_toggle_switch(requester_peer_id: int) -> void:
 func set_lights_state(turn_on: bool, peer_id: int = 1, silent: bool = false) -> void:
 	if not _discovered_once:
 		refresh_controlled_lights()
+	if turn_on and is_house_power_cut():
+		lights_on = false
+		_apply_light_visuals()
+		if not silent:
+			var dry_pos: Vector3 = global_position if is_inside_tree() else position
+			ModelLoaderHelper.play_sfx_3d(self, "light_switch_click", dry_pos, -4.5, 0.06, false)
+		return
 	lights_on = turn_on
 	_apply_light_visuals()
 	if not silent:

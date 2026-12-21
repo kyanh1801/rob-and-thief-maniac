@@ -147,6 +147,7 @@ var _routine_bed_pos: Vector3 = Vector3.ZERO
 var _routine_bed_yaw: float = 0.0
 var _routine_kitchen_pos: Vector3 = Vector3.ZERO
 var _routine_light_switch: Node3D = null
+var _routine_power_cut: bool = false
 var _investigating_open_door: Node3D = null
 var _last_ragdoll_impulse: Vector3 = Vector3.ZERO
 var _ragdoll_settle_tween: Tween = null
@@ -225,6 +226,120 @@ var _stuck_anchor_pos: Vector3 = Vector3.ZERO
 var _wall_rub_frames: int = 0
 var _waypoints_sanitized_in_physics: bool = false
 var _net_sync_timer: float = 0.0
+
+## Season 4 Static Method-Arity & Per-Physics-Frame Group Caches + Anti-Lag LOD State
+static var _method_arity_cache: Dictionary = {}
+static var _frame_group_cache: Dictionary = {}
+static var _frame_group_phys_tick: int = -1
+static var _frame_group_node_count: int = -1
+static var _frame_player_cache: Array[Node3D] = []
+static var _frame_player_phys_tick: int = -1
+static var _frame_player_node_count: int = -1
+
+var _player_vision_timer: float = 0.0
+var _cached_visible_player: Node3D = null
+var _arm_tuck_ray_timer: float = 0.0
+var _cached_arm_tuck_ratio: float = 0.0
+var _far_lod_pose_timer: float = 0.0
+var _visual_pose_settled: bool = false
+var _last_settled_pos: Vector3 = Vector3.INF
+
+
+static func get_cached_method_arity(obj: Object, method_name: String) -> Vector2i:
+	if obj == null or not is_instance_valid(obj):
+		return Vector2i(-1, -1)
+	var scr: Variant = obj.get_script()
+	var type_key: String = str((scr as Script).get_instance_id()) if (scr is Script) else obj.get_class()
+	var cache_key: String = type_key + "::" + method_name
+	if _method_arity_cache.has(cache_key):
+		return _method_arity_cache[cache_key] as Vector2i
+	var found_arity := Vector2i(-1, -1)
+	for md: Dictionary in obj.get_method_list():
+		if String(md.get("name", "")) == method_name:
+			var max_args: int = (md.get("args", []) as Array).size()
+			var def_args: int = (md.get("default_args", []) as Array).size()
+			var flags: int = int(md.get("flags", 0))
+			if (flags & METHOD_FLAG_VARARG) != 0:
+				found_arity = Vector2i(maxi(0, max_args - def_args), 99)
+			else:
+				found_arity = Vector2i(maxi(0, max_args - def_args), max_args)
+			break
+	_method_arity_cache[cache_key] = found_arity
+	return found_arity
+
+
+static func get_cached_group_nodes(tree: SceneTree, group_name: String) -> Array[Node]:
+	if tree == null:
+		var empty_nodes: Array[Node] = []
+		return empty_nodes
+	if not Engine.is_in_physics_frame():
+		return tree.get_nodes_in_group(group_name)
+	var phys_tick: int = Engine.get_physics_frames()
+	var node_cnt: int = tree.get_node_count()
+	if phys_tick != _frame_group_phys_tick or node_cnt != _frame_group_node_count:
+		_frame_group_cache.clear()
+		_frame_group_phys_tick = phys_tick
+		_frame_group_node_count = node_cnt
+	if _frame_group_cache.has(group_name):
+		return _frame_group_cache[group_name] as Array[Node]
+	var fetched: Array[Node] = tree.get_nodes_in_group(group_name)
+	_frame_group_cache[group_name] = fetched
+	return fetched
+
+
+static func get_cached_player_nodes(tree: SceneTree) -> Array[Node3D]:
+	var out: Array[Node3D] = []
+	if tree == null:
+		return out
+	if Engine.is_in_physics_frame():
+		var phys_tick: int = Engine.get_physics_frames()
+		var node_cnt: int = tree.get_node_count()
+		if phys_tick == _frame_player_phys_tick and node_cnt == _frame_player_node_count:
+			return _frame_player_cache
+		_frame_player_cache.clear()
+		for g: String in ["players", "player"]:
+			for n: Node in get_cached_group_nodes(tree, g):
+				if n is Node3D and is_instance_valid(n) and not _frame_player_cache.has(n as Node3D):
+					_frame_player_cache.append(n as Node3D)
+		_frame_player_phys_tick = phys_tick
+		_frame_player_node_count = node_cnt
+		return _frame_player_cache
+	for g_direct: String in ["players", "player"]:
+		for n_direct: Node in tree.get_nodes_in_group(g_direct):
+			if n_direct is Node3D and is_instance_valid(n_direct) and not out.has(n_direct as Node3D):
+				out.append(n_direct as Node3D)
+	return out
+
+
+func _get_stagger_phase(span: float) -> float:
+	if span <= 0.0001:
+		return 0.0
+	return fmod(float(absi(get_instance_id() % 997)) * 0.0173, span)
+
+
+func _get_far_lod_threshold_sq() -> float:
+	var base_dist: float = 42.0
+	if is_inside_tree() and get_tree() != null:
+		var sm: Node = get_tree().root.get_node_or_null("SettingsManager")
+		if sm != null and "view_distance_scale" in sm:
+			base_dist *= clampf(float(sm.get("view_distance_scale")), 0.60, 1.50)
+	return base_dist * base_dist
+
+
+func _get_min_observer_distance_sq() -> float:
+	if not is_inside_tree() or get_tree() == null:
+		return 0.0
+	var self_pos: Vector3 = global_position
+	var min_d_sq: float = INF
+	var vp: Viewport = get_viewport()
+	if vp != null:
+		var cam: Camera3D = vp.get_camera_3d()
+		if cam != null and is_instance_valid(cam) and cam.is_inside_tree():
+			min_d_sq = minf(min_d_sq, self_pos.distance_squared_to(cam.global_position))
+	for p: Node3D in _get_all_player_nodes():
+		if p != null and is_instance_valid(p) and p.is_inside_tree():
+			min_d_sq = minf(min_d_sq, self_pos.distance_squared_to(p.global_position))
+	return 0.0 if is_inf(min_d_sq) else min_d_sq
 
 
 func _init() -> void:
@@ -790,6 +905,10 @@ func _setup_held_equipment() -> void:
 			flashlight_spotlight.light_energy = 2.15
 			flashlight_spotlight.light_color = Color(1.0, 0.95, 0.82, 1.0)
 			flashlight_socket.add_child(flashlight_spotlight)
+		if flashlight_spotlight != null:
+			flashlight_spotlight.distance_fade_enabled = true
+			flashlight_spotlight.distance_fade_begin = 26.0
+			flashlight_spotlight.distance_fade_length = 10.0
 
 	# 3. SWAT Red Laser Sight Telegraph Beam (unshaded red line stretched to first hit point)
 	if role == NPCRole.SWAT and laser_sight_beam == null:
@@ -1191,6 +1310,10 @@ func hear_noise(noise_pos: Vector3, radius: float, source_type: String = "", _pe
 	return false
 
 
+func receive_noise_event(noise_pos: Vector3, radius: float, source_type: String = "", peer_id: int = -1) -> bool:
+	return hear_noise(noise_pos, radius, source_type, peer_id)
+
+
 func _apply_decoy_lure_investigation(lure_pos: Vector3) -> void:
 	_investigating_open_door = null
 	last_lure_investigated_pos = lure_pos
@@ -1325,35 +1448,79 @@ func _physics_process(delta: float) -> void:
 
 	match state:
 		State.SLEEPING:
-			_apply_gravity_and_friction(delta)
-			_update_sleep_visuals()
-			_animate_sleep_glyphs(delta)
+			if not (_visual_pose_settled and is_on_floor() and velocity.length_squared() <= 0.0001):
+				_apply_gravity_and_friction(delta)
+				_update_sleep_visuals()
+				_update_procedural_limb_poses(delta, 0.0)
+				var cur_sleep_pos: Vector3 = _safe_world_pos()
+				if velocity.length_squared() <= 0.0001 and cur_sleep_pos.distance_squared_to(_last_settled_pos) <= 0.00001:
+					_visual_pose_settled = true
+				_last_settled_pos = cur_sleep_pos
+			if _get_min_observer_distance_sq() <= 1444.0:
+				_animate_sleep_glyphs(delta)
+			_broadcast_npc_net_tick(delta)
+			return
 		State.IDLE_PATROL, State.ALERT_PATROL:
+			_visual_pose_settled = false
 			_process_patrol(delta)
 			_process_vision_checks(delta)
 		State.INVESTIGATING:
+			_visual_pose_settled = false
 			_process_investigating(delta)
 			_process_vision_checks(delta)
 		State.CALLING_POLICE_5S:
+			_visual_pose_settled = false
 			_process_calling_police_5s(delta)
 		State.COMBAT_CHASE:
+			_visual_pose_settled = false
 			_process_combat_chase(delta)
 			_process_vision_checks(delta)
 		State.KNOCKED_OUT:
-			_apply_gravity_and_friction(delta)
 			if not is_zip_tied:
 				ko_recovery_timer -= delta
 				if ko_recovery_timer <= 0.0:
 					_recover_from_knockout()
+			if is_incapacitated():
+				var tween_busy: bool = (_ragdoll_settle_tween != null and _ragdoll_settle_tween.is_valid() and _ragdoll_settle_tween.is_running())
+				if _visual_pose_settled and not tween_busy and velocity.length_squared() <= 0.0001:
+					_broadcast_npc_net_tick(delta)
+					return
+				_apply_gravity_and_friction(delta)
+				var cur_ko_pos: Vector3 = _safe_world_pos()
+				if not tween_busy and velocity.length_squared() <= 0.0001 and cur_ko_pos.distance_squared_to(_last_settled_pos) <= 0.00001:
+					_visual_pose_settled = true
+				_last_settled_pos = cur_ko_pos
 		State.ZIP_TIED, State.ELIMINATED:
+			var tween_busy_dead: bool = (_ragdoll_settle_tween != null and _ragdoll_settle_tween.is_valid() and _ragdoll_settle_tween.is_running())
+			if _visual_pose_settled and not tween_busy_dead and velocity.length_squared() <= 0.0001:
+				_broadcast_npc_net_tick(delta)
+				return
 			_apply_gravity_and_friction(delta)
+			var cur_dead_pos: Vector3 = _safe_world_pos()
+			if not tween_busy_dead and velocity.length_squared() <= 0.0001 and cur_dead_pos.distance_squared_to(_last_settled_pos) <= 0.00001:
+				_visual_pose_settled = true
+			_last_settled_pos = cur_dead_pos
 
 	var horiz_spd: float = Vector2(velocity.x, velocity.z).length()
-	_update_procedural_limb_poses(delta, horiz_spd)
-	_update_equipment_visibility()
-	_update_swat_laser_sight()
+	var skip_far_pose: bool = false
+	if Engine.is_in_physics_frame() and state in [State.IDLE_PATROL, State.ALERT_PATROL] and _hit_flinch_timer <= 0.0:
+		if _get_min_observer_distance_sq() > _get_far_lod_threshold_sq():
+			_far_lod_pose_timer -= delta
+			if _far_lod_pose_timer > 0.0:
+				skip_far_pose = true
+			else:
+				_far_lod_pose_timer = 0.16 + _get_stagger_phase(0.04)
+		else:
+			_far_lod_pose_timer = 0.0
+
+	if not skip_far_pose:
+		_update_procedural_limb_poses(delta, horiz_spd)
+		_update_equipment_visibility()
+		_update_swat_laser_sight()
+		sync_hitboxes_to_visuals()
+	elif role == NPCRole.SWAT and laser_sight_beam != null and laser_sight_beam.visible:
+		laser_sight_beam.visible = false
 	_update_suspicion_billboard()
-	sync_hitboxes_to_visuals()
 	_broadcast_npc_net_tick(delta)
 
 
@@ -1408,7 +1575,7 @@ func _apply_gravity_and_friction(delta: float) -> void:
 func _reroute_target_around_team_van(target_pos: Vector3) -> Vector3:
 	if not is_inside_tree() or get_tree() == null:
 		return target_pos
-	for v_node: Node in get_tree().get_nodes_in_group("team_van"):
+	for v_node: Node in get_cached_group_nodes(get_tree(), "team_van"):
 		if not (v_node is Node3D) or not is_instance_valid(v_node):
 			continue
 		var van3d: Node3D = v_node as Node3D
@@ -1708,7 +1875,7 @@ func check_for_open_doors() -> Node3D:
 	var best_dist: float = INF
 
 	# Explicitly scan ONLY "breakable_door" (NEVER "cuttable_glass", rewarding silent glass-cutter entry!)
-	for node: Node in get_tree().get_nodes_in_group("breakable_door"):
+	for node: Node in get_cached_group_nodes(get_tree(), "breakable_door"):
 		if not (node is Node3D):
 			continue
 		if node.is_in_group("cuttable_glass") or node.is_in_group("jail_cell_door"):
@@ -1935,11 +2102,16 @@ func _process_vision_checks(delta: float) -> void:
 			_update_suspicion_billboard()
 		return
 
-	# 1. Throttle NPC-to-NPC corpse & open-door scans to 0.15s while keeping player suspicion smooth at 60Hz
+	# 1. Throttle NPC-to-NPC corpse & open-door scans with per-NPC phase jitter while keeping player suspicion smooth at 60Hz
 	vision_scan_timer -= dt
-	if vision_scan_timer <= 0.0:
-		vision_scan_timer = 0.15
-		var npcs: Array[Node] = get_tree().get_nodes_in_group("npc")
+	if vision_scan_timer <= 0.0 or not Engine.is_in_physics_frame() or dt >= 0.12:
+		var far_calm: bool = (
+			Engine.is_in_physics_frame()
+			and state in [State.IDLE_PATROL, State.ALERT_PATROL]
+			and _get_min_observer_distance_sq() > _get_far_lod_threshold_sq()
+		)
+		vision_scan_timer = (0.26 if far_calm else 0.14) + _get_stagger_phase(0.05)
+		var npcs: Array[Node] = get_cached_group_nodes(get_tree(), "npc")
 		for node: Node in npcs:
 			if node == self or not (node is NPCBrain3D):
 				continue
@@ -1960,19 +2132,37 @@ func _process_vision_checks(delta: float) -> void:
 		_update_suspicion_billboard()
 		return
 
-	# 2. Scan visible players and accumulate/decay gradual "?" suspicion meter
+	# 2. Staggered LOS raycasts (0.12..0.16s per-NPC phase) + smooth 60Hz "?" suspicion progression
 	var best_player: Node3D = null
 	var best_dist: float = INF
 	var self_pos: Vector3 = _safe_world_pos()
-	var players: Array[Node3D] = _get_all_player_nodes()
-	for p: Node3D in players:
-		if _is_player_jailed(p) or _is_player_hidden_in_spot(p):
-			continue
-		if _has_vision_to_node(p):
-			var d: float = self_pos.distance_to(p.global_position)
-			if d < best_dist:
-				best_dist = d
-				best_player = p
+	_player_vision_timer -= dt
+	var refresh_los_now: bool = (
+		_player_vision_timer <= 0.0
+		or not Engine.is_in_physics_frame()
+		or dt >= 0.09
+		or instant_spot_enabled
+	)
+	if refresh_los_now:
+		_player_vision_timer = 0.12 + _get_stagger_phase(0.04)
+		var players: Array[Node3D] = _get_all_player_nodes()
+		for p: Node3D in players:
+			if _is_player_jailed(p) or _is_player_hidden_in_spot(p):
+				continue
+			if _has_vision_to_node(p):
+				var d: float = self_pos.distance_to(p.global_position)
+				if d < best_dist:
+					best_dist = d
+					best_player = p
+		_cached_visible_player = best_player
+	elif _cached_visible_player != null and is_instance_valid(_cached_visible_player) and _cached_visible_player.is_inside_tree():
+		if _is_player_jailed(_cached_visible_player) or _is_player_hidden_in_spot(_cached_visible_player):
+			_cached_visible_player = null
+		else:
+			best_player = _cached_visible_player
+			best_dist = self_pos.distance_to(best_player.global_position)
+	else:
+		_cached_visible_player = null
 
 	if best_player == null:
 		if state == State.INVESTIGATING and _investigating_open_door != null and is_instance_valid(_investigating_open_door):
@@ -1983,6 +2173,8 @@ func _process_vision_checks(delta: float) -> void:
 			suspicion_level = maxf(suspicion_level, 0.50)
 		elif state == State.INVESTIGATING and _active_decoy_lure:
 			suspicion_level = maxf(suspicion_level, 0.28)
+		elif _is_in_hourly_routine and _routine_power_cut and _hourly_routine_timer > 4.0:
+			suspicion_level = maxf(suspicion_level, 0.24)
 		else:
 			suspicion_level = move_toward(suspicion_level, 0.0, 0.70 * dt)
 		_update_suspicion_billboard()
@@ -2140,7 +2332,7 @@ func _process_calling_police_5s(delta: float) -> void:
 			return
 
 	if not pending_report_lethal and is_inside_tree():
-		for node: Node in get_tree().get_nodes_in_group("npc"):
+		for node: Node in get_cached_group_nodes(get_tree(), "npc"):
 			if node != self and node is NPCBrain3D:
 				var other_npc: NPCBrain3D = node as NPCBrain3D
 				if other_npc.state == State.ELIMINATED and can_see_unreported_body(other_npc):
@@ -2956,7 +3148,7 @@ func try_ziptie_by_player(player: Node) -> bool:
 	return apply_ziptie(peer_id)
 
 
-func use_utility(player: Node) -> bool:
+func use_utility(player: Node = null) -> bool:
 	return try_ziptie_by_player(player)
 
 
@@ -3045,12 +3237,13 @@ func hide_body_in_cover(peer_id: int, cover_pos: Vector3 = Vector3.INF) -> bool:
 
 
 func set_hidden_in_cover(hidden: bool) -> void:
+	_visual_pose_settled = false
 	is_hidden_in_cover = hidden
 	if visual_root != null:
 		visual_root.scale = Vector3(0.75, 0.75, 0.75) if hidden else Vector3.ONE
 
 
-func interact(player: Node) -> bool:
+func interact(player: Node = null) -> bool:
 	if player is Node3D and is_incapacitated() and not is_being_carried:
 		var pid: int = _extract_player_peer_id(player)
 		return try_pickup_body(pid, player as Node3D)
@@ -3135,6 +3328,7 @@ func record_shot_id(shot_id: int) -> void:
 
 
 func apply_ragdoll_impulse(impulse: Vector3) -> void:
+	_visual_pose_settled = false
 	if impulse.length_squared() > 0.001:
 		_last_ragdoll_impulse = impulse
 	var scale_h: float = 0.92 if is_incapacitated() else 1.0
@@ -3598,9 +3792,9 @@ func _update_procedural_limb_poses(delta: float, horiz_spd: float) -> void:
 	# Wall/Vehicle-hull arm tuck: prevent outstretched flashlight/weapon arms from ever poking through 14cm TeamVan3D steel walls!
 	var arm_tuck: float = _compute_front_wall_arm_tuck_ratio()
 
-	# 3. LeftArm pose (Guard/Police flashlight cone vs SWAT rifle support vs natural swing)
+	# 3. LeftArm pose (Guard/Police/Power-Cut Civilian flashlight cone vs SWAT rifle support vs natural swing)
 	if _left_arm_node != null:
-		if role in [NPCRole.GUARD, NPCRole.POLICE] and flashlight_socket != null:
+		if flashlight_socket != null and (role in [NPCRole.GUARD, NPCRole.POLICE] or flashlight_socket.visible):
 			var target_la_x: float = deg_to_rad(68.0) - leg_wave * 0.14
 			_left_arm_node.rotation.x = lerpf(target_la_x, deg_to_rad(10.0), arm_tuck)
 			_left_arm_node.rotation.y = 0.0
@@ -3649,6 +3843,13 @@ func _update_procedural_limb_poses(delta: float, horiz_spd: float) -> void:
 func _compute_front_wall_arm_tuck_ratio() -> float:
 	if visual_root == null or not is_inside_tree() or get_world_3d() == null:
 		return 0.0
+	if role == NPCRole.CIVILIAN and not is_on_wall() and (flashlight_socket == null or not flashlight_socket.visible):
+		return 0.0
+	if Engine.is_in_physics_frame() and not is_on_wall():
+		_arm_tuck_ray_timer -= get_physics_process_delta_time()
+		if _arm_tuck_ray_timer > 0.0:
+			return _cached_arm_tuck_ratio
+		_arm_tuck_ray_timer = 0.10 + _get_stagger_phase(0.03)
 	var space: PhysicsDirectSpaceState3D = get_world_3d().direct_space_state
 	if space == null:
 		return 0.0
@@ -3668,9 +3869,11 @@ func _compute_front_wall_arm_tuck_ratio() -> float:
 	q.exclude = [get_rid()]
 	var hit: Dictionary = space.intersect_ray(q)
 	if hit.is_empty():
+		_cached_arm_tuck_ratio = 0.0
 		return 0.0
 	var hit_d: float = chest_pt.distance_to(hit["position"] as Vector3)
-	return clampf((0.66 - hit_d) / 0.38, 0.0, 1.0)
+	_cached_arm_tuck_ratio = clampf((0.66 - hit_d) / 0.38, 0.0, 1.0)
+	return _cached_arm_tuck_ratio
 
 
 func _should_police_hold_baton() -> bool:
@@ -3693,10 +3896,13 @@ func _update_equipment_visibility() -> void:
 			_held_baton_visual.visible = use_baton
 		if _held_taser_visual != null:
 			_held_taser_visual.visible = not use_baton
+	var show_fl: bool = active_awake
+	if role == NPCRole.CIVILIAN:
+		show_fl = active_awake and _is_in_hourly_routine and _routine_power_cut
 	if flashlight_socket != null:
-		flashlight_socket.visible = active_awake
+		flashlight_socket.visible = show_fl
 	if flashlight_spotlight != null:
-		flashlight_spotlight.visible = active_awake
+		flashlight_spotlight.visible = show_fl
 
 
 func _update_swat_laser_sight() -> void:
@@ -3889,6 +4095,8 @@ func _set_state(new_state: State) -> void:
 		return
 	var prev: int = int(state)
 	state = new_state
+	_visual_pose_settled = false
+	_cached_visible_player = null
 	_update_physics_layers_for_state()
 	_update_sleep_visuals()
 	_update_call_billboard()
@@ -4230,7 +4438,7 @@ func _emit_body_drop_noise(pos: Vector3, radius: float) -> void:
 func _is_overlapping_hiding_spot() -> bool:
 	if not is_inside_tree():
 		return false
-	for spot: Node in get_tree().get_nodes_in_group("hiding_spot"):
+	for spot: Node in get_cached_group_nodes(get_tree(), "hiding_spot"):
 		if spot is Area3D:
 			var area: Area3D = spot as Area3D
 			if global_position.distance_to(area.global_position) <= 2.2:
@@ -4241,21 +4449,17 @@ func _is_overlapping_hiding_spot() -> bool:
 func _find_police_station() -> Node:
 	if not is_inside_tree():
 		return null
-	var stations: Array[Node] = get_tree().get_nodes_in_group("police_station")
+	var stations: Array[Node] = get_cached_group_nodes(get_tree(), "police_station")
 	if not stations.is_empty():
 		return stations[0]
 	return null
 
 
 func _get_all_player_nodes() -> Array[Node3D]:
-	var out: Array[Node3D] = []
-	if not is_inside_tree():
-		return out
-	for g: String in ["players", "player"]:
-		for n: Node in get_tree().get_nodes_in_group(g):
-			if n is Node3D and not out.has(n as Node3D):
-				out.append(n as Node3D)
-	return out
+	if not is_inside_tree() or get_tree() == null:
+		var empty_players: Array[Node3D] = []
+		return empty_players
+	return get_cached_player_nodes(get_tree())
 
 
 func _find_player_by_peer_id(peer_id: int) -> Node3D:
@@ -4402,10 +4606,8 @@ func _damage_player(player: Node3D, raw_dmg: float, _attack_id: String) -> void:
 
 
 func _get_object_method_arg_count(obj: Object, method_name: String) -> int:
-	for md: Dictionary in obj.get_method_list():
-		if String(md.get("name", "")) == method_name:
-			return (md.get("args", []) as Array).size()
-	return 1
+	var arity: Vector2i = get_cached_method_arity(obj, method_name)
+	return arity.y if arity.y >= 0 else 1
 
 
 func _is_player_hidden_in_spot(target: Node) -> bool:
@@ -4450,7 +4652,7 @@ func get_dark_room_vision_multiplier_at(world_pos: Vector3) -> float:
 		var gs_mult: float = float(gs.call("get_vision_light_multiplier_at", world_pos))
 		if gs_mult < 0.999:
 			return gs_mult
-	for ctrl: Node in get_tree().get_nodes_in_group("room_light_controller"):
+	for ctrl: Node in get_cached_group_nodes(get_tree(), "room_light_controller"):
 		if ctrl != null and is_instance_valid(ctrl) and ctrl.has_method("is_point_in_dark_zone"):
 			if bool(ctrl.call("is_point_in_dark_zone", world_pos)):
 				return 0.70
@@ -4576,15 +4778,31 @@ func trigger_hourly_household_routine(hour: int) -> bool:
 
 	_routine_bed_pos = _safe_world_pos()
 	_routine_bed_yaw = visual_root.rotation.y if visual_root != null else 0.0
-	_routine_kitchen_pos = _pick_midnight_routine_target_pos(_routine_bed_pos, HOURLY_ROUTINE_WALK_DISTANCE)
 	_routine_light_switch = _find_nearby_room_light_switch(11.5)
-	_set_routine_light_switch_on(true)
+	_routine_power_cut = _is_house_breaker_cut_for_routine()
+	_routine_kitchen_pos = _pick_midnight_routine_target_pos(_routine_bed_pos, HOURLY_ROUTINE_WALK_DISTANCE)
 
 	_is_in_hourly_routine = true
 	_hourly_routine_hour = norm_hour
 	_hourly_routine_timer = HOURLY_ROUTINE_DURATION_SECONDS
+
+	if _routine_power_cut:
+		# Master BreakerBox3D is cut: dry switch click, ZERO lights turned on, pocket flashlight + mild "?" awareness!
+		var click_pos: Vector3 = (
+			_routine_light_switch.global_position
+			if (_routine_light_switch != null and is_instance_valid(_routine_light_switch) and _routine_light_switch.is_inside_tree())
+			else _routine_bed_pos
+		)
+		_play_sfx_3d("light_switch_click", click_pos, -4.0)
+		_ensure_civilian_pocket_flashlight()
+		suspicion_level = maxf(suspicion_level, 0.25)
+	else:
+		_set_routine_light_switch_on(true)
+
 	_set_state(State.IDLE_PATROL)
 	_set_ragdoll_pose(false)
+	_update_equipment_visibility()
+	_update_suspicion_billboard()
 	hourly_routine_started.emit(self, norm_hour, _routine_kitchen_pos)
 	return true
 
@@ -4593,11 +4811,21 @@ func _process_hourly_household_routine(delta: float) -> void:
 	var dt: float = maxf(delta, 0.0)
 	_hourly_routine_timer -= dt
 
+	if not _routine_power_cut and _is_house_breaker_cut_for_routine():
+		_routine_power_cut = true
+		_ensure_civilian_pocket_flashlight()
+		_update_equipment_visibility()
+		suspicion_level = maxf(suspicion_level, 0.26)
+		_update_suspicion_billboard()
+
 	if _hourly_routine_timer > 4.5:
-		var dist_out: float = _move_toward_point(_routine_kitchen_pos, HOURLY_ROUTINE_WALK_SPEED, dt)
+		var walk_spd: float = HOURLY_ROUTINE_WALK_SPEED * (1.06 if _routine_power_cut else 1.0)
+		var dist_out: float = _move_toward_point(_routine_kitchen_pos, walk_spd, dt)
 		_clamp_floorless_routine_elevation()
-		if dist_out <= 0.28 and visual_root != null:
-			visual_root.rotation.y += sin(_hourly_routine_timer * 1.15) * 0.45 * dt
+		if dist_out <= 0.32 and visual_root != null:
+			var sweep_amp: float = 0.92 if _routine_power_cut else 0.45
+			var sweep_freq: float = 1.85 if _routine_power_cut else 1.15
+			visual_root.rotation.y += sin(_hourly_routine_timer * sweep_freq) * sweep_amp * dt
 		return
 
 	if _hourly_routine_timer > 0.0:
@@ -4635,9 +4863,11 @@ func _has_floor_below_point(origin: Vector3) -> bool:
 
 func _complete_hourly_household_routine() -> void:
 	var completed_hour: int = _hourly_routine_hour
-	_set_routine_light_switch_on(false)
+	if not _routine_power_cut:
+		_set_routine_light_switch_on(false)
 
 	_is_in_hourly_routine = false
+	_routine_power_cut = false
 	_hourly_routine_hour = -1
 	_hourly_routine_timer = 0.0
 	_routine_light_switch = null
@@ -4654,6 +4884,7 @@ func _complete_hourly_household_routine() -> void:
 
 	_set_state(State.SLEEPING)
 	_set_ragdoll_pose(false)
+	_update_equipment_visibility()
 	hourly_routine_completed.emit(self, completed_hour)
 
 
@@ -4661,21 +4892,36 @@ func _abort_hourly_household_routine() -> void:
 	if not _is_in_hourly_routine:
 		return
 	_is_in_hourly_routine = false
+	_routine_power_cut = false
 	_hourly_routine_hour = -1
 	_hourly_routine_timer = 0.0
 	_routine_light_switch = null
 	has_woken_permanently = true
+	_update_equipment_visibility()
 
 
 func _pick_midnight_routine_target_pos(bed_pos: Vector3, desired_dist: float = 3.5) -> Vector3:
-	var candidate_dirs: Array[Vector3] = [
+	var candidate_dirs: Array[Vector3] = []
+	if _routine_light_switch != null and is_instance_valid(_routine_light_switch) and _routine_light_switch.is_inside_tree():
+		var to_sw_flat := Vector3(
+			_routine_light_switch.global_position.x - bed_pos.x,
+			0.0,
+			_routine_light_switch.global_position.z - bed_pos.z
+		)
+		if to_sw_flat.length_squared() > 0.25:
+			var sw_dir: Vector3 = to_sw_flat.normalized()
+			candidate_dirs.append(sw_dir)
+			candidate_dirs.append(sw_dir.rotated(Vector3.UP, deg_to_rad(28.0)))
+			candidate_dirs.append(sw_dir.rotated(Vector3.UP, deg_to_rad(-28.0)))
+	for fallback_d: Vector3 in [
 		Vector3(0.0, 0.0, 1.0),
 		Vector3(0.34, 0.0, 0.94).normalized(),
 		Vector3(-0.34, 0.0, 0.94).normalized(),
 		Vector3(1.0, 0.0, 0.0),
 		Vector3(-1.0, 0.0, 0.0),
 		Vector3(0.0, 0.0, -1.0),
-	]
+	]:
+		candidate_dirs.append(fallback_d)
 	if not is_inside_tree() or get_world_3d() == null:
 		return bed_pos + Vector3(0.0, 0.0, desired_dist)
 	var space: PhysicsDirectSpaceState3D = get_world_3d().direct_space_state
@@ -4703,19 +4949,36 @@ func _find_nearby_room_light_switch(max_dist: float = 11.5) -> Node3D:
 		return null
 	var self_pos: Vector3 = _safe_world_pos()
 	var sample_pt: Vector3 = self_pos + Vector3(0.0, 0.6, 0.0)
+
+	# Pass 1: Strictly prioritize indoor "light_switch" wall switches (never outdoor "breaker_box"!)
+	var switch_match: Node3D = _pick_best_light_controller_from_group("light_switch", self_pos, sample_pt, max_dist, true)
+	if switch_match != null:
+		return switch_match
+
+	# Pass 2: Fall back to non-breaker "room_light_controller" nodes only if zero "light_switch" nodes exist nearby
+	var ctrl_match: Node3D = _pick_best_light_controller_from_group("room_light_controller", self_pos, sample_pt, max_dist, true)
+	if ctrl_match != null:
+		return ctrl_match
+
+	return _pick_best_light_controller_from_group("room_light_controller", self_pos, sample_pt, max_dist, false)
+
+
+func _pick_best_light_controller_from_group(
+	group_name: String,
+	self_pos: Vector3,
+	sample_pt: Vector3,
+	max_dist: float,
+	exclude_breaker_boxes: bool
+) -> Node3D:
 	var best_zone_match: Node3D = null
 	var best_zone_dist: float = INF
 	var best_near: Node3D = null
 	var best_near_dist: float = max_dist
 
-	var candidates: Array[Node] = []
-	for g_name: String in ["light_switch", "room_light_controller"]:
-		for n: Node in get_tree().get_nodes_in_group(g_name):
-			if n != null and not candidates.has(n):
-				candidates.append(n)
-
-	for node: Node in candidates:
+	for node: Node in get_cached_group_nodes(get_tree(), group_name):
 		if not (node is Node3D) or not is_instance_valid(node):
+			continue
+		if exclude_breaker_boxes and node.is_in_group("breaker_box"):
 			continue
 		var sw: Node3D = node as Node3D
 		if not sw.is_inside_tree():
@@ -4734,14 +4997,104 @@ func _find_nearby_room_light_switch(max_dist: float = 11.5) -> Node3D:
 	return best_zone_match if best_zone_match != null else best_near
 
 
+func is_house_breaker_power_cut() -> bool:
+	return _is_house_breaker_cut_for_routine()
+
+
+func _is_house_breaker_cut_for_routine() -> bool:
+	if not is_inside_tree() or get_tree() == null:
+		return false
+	var self_pos: Vector3 = _safe_world_pos()
+	var bed_sample: Vector3 = self_pos + Vector3(0.0, 0.6, 0.0)
+	var has_sw: bool = (_routine_light_switch != null and is_instance_valid(_routine_light_switch) and _routine_light_switch.is_inside_tree())
+	var sw_pos: Vector3 = _routine_light_switch.global_position if has_sw else bed_sample
+
+	if has_sw and _routine_light_switch.is_in_group("breaker_box"):
+		if "lights_on" in _routine_light_switch and _routine_light_switch.get("lights_on") != null:
+			if not bool(_routine_light_switch.get("lights_on")):
+				return true
+
+	for node: Node in get_cached_group_nodes(get_tree(), "breaker_box"):
+		if not (node is Node3D) or not is_instance_valid(node):
+			continue
+		var brk: Node3D = node as Node3D
+		if not brk.is_inside_tree():
+			continue
+		var brk_on: bool = bool(brk.get("lights_on")) if ("lights_on" in brk and brk.get("lights_on") != null) else true
+		if brk_on:
+			continue
+		if brk.has_method("is_point_in_dark_zone"):
+			if bool(brk.call("is_point_in_dark_zone", bed_sample)) or (has_sw and bool(brk.call("is_point_in_dark_zone", sw_pos))):
+				return true
+		if brk.has_method("get_world_zone_aabb"):
+			var aabb_v: Variant = brk.call("get_world_zone_aabb")
+			if aabb_v is AABB:
+				var grown: AABB = (aabb_v as AABB).grow(0.85)
+				if grown.has_point(bed_sample) or (has_sw and grown.has_point(sw_pos)):
+					return true
+		elif brk.global_position.distance_to(self_pos) <= 11.5:
+			return true
+	return false
+
+
+func _ensure_civilian_pocket_flashlight() -> void:
+	if _left_arm_node == null:
+		_cache_rig_nodes()
+	if _left_arm_node == null or flashlight_socket != null:
+		return
+	var existing_fl: Node = _left_arm_node.get_node_or_null("FlashlightSocket")
+	if existing_fl is Node3D:
+		flashlight_socket = existing_fl as Node3D
+		flashlight_spotlight = flashlight_socket.get_node_or_null("FlashlightCone") as SpotLight3D
+	else:
+		flashlight_socket = Node3D.new()
+		flashlight_socket.name = "FlashlightSocket"
+		flashlight_socket.position = Vector3(0.0, -0.43, -0.02)
+		flashlight_socket.rotation.x = deg_to_rad(-74.0)
+		_left_arm_node.add_child(flashlight_socket)
+
+		var fl_vis: Node3D = _build_or_load_npc_weapon(NPC_FLASHLIGHT_GLB_PATH, "flashlight")
+		fl_vis.name = "HeldFlashlight"
+		flashlight_socket.add_child(fl_vis)
+
+		flashlight_spotlight = SpotLight3D.new()
+		flashlight_spotlight.name = "FlashlightCone"
+		flashlight_spotlight.position = Vector3(0.0, 0.0, -0.15)
+		flashlight_spotlight.shadow_enabled = false
+		flashlight_spotlight.spot_range = 7.8
+		flashlight_spotlight.spot_angle = 34.0
+		flashlight_spotlight.spot_attenuation = 1.30
+		flashlight_spotlight.light_energy = 1.28
+		flashlight_spotlight.light_color = Color(1.0, 0.94, 0.80, 1.0)
+		flashlight_socket.add_child(flashlight_spotlight)
+	if flashlight_spotlight != null:
+		flashlight_spotlight.distance_fade_enabled = true
+		flashlight_spotlight.distance_fade_begin = 22.0
+		flashlight_spotlight.distance_fade_length = 8.0
+
+
 func _set_routine_light_switch_on(turn_on: bool) -> void:
 	if _routine_light_switch == null or not is_instance_valid(_routine_light_switch):
 		return
+	if turn_on and (_routine_power_cut or _is_house_breaker_cut_for_routine()):
+		return
 	if _routine_light_switch.has_method("set_lights_state"):
-		_routine_light_switch.call("set_lights_state", turn_on, 1, false)
+		var arity: Vector2i = get_cached_method_arity(_routine_light_switch, "set_lights_state")
+		if arity.y >= 3:
+			_routine_light_switch.call("set_lights_state", turn_on, 1, false)
+		elif arity.y == 2:
+			_routine_light_switch.call("set_lights_state", turn_on, 1)
+		elif arity.y == 1:
+			_routine_light_switch.call("set_lights_state", turn_on)
+		elif arity.x == 0:
+			_routine_light_switch.call("set_lights_state")
 	elif "lights_on" in _routine_light_switch:
 		var cur_on: bool = bool(_routine_light_switch.get("lights_on"))
 		if cur_on != turn_on and _routine_light_switch.has_method("toggle_lights"):
-			_routine_light_switch.call("toggle_lights", 1)
+			var tog_arity: Vector2i = get_cached_method_arity(_routine_light_switch, "toggle_lights")
+			if tog_arity.y >= 1:
+				_routine_light_switch.call("toggle_lights", 1)
+			else:
+				_routine_light_switch.call("toggle_lights")
 		else:
 			_routine_light_switch.set("lights_on", turn_on)

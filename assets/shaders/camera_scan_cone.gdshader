@@ -9,22 +9,22 @@ uniform float near_fade_max : hint_range(0.2, 10.0) = 1.85;
 uniform float cone_height : hint_range(0.4, 16.0) = 3.8;
 uniform float pulse_speed : hint_range(0.0, 8.0) = 2.4;
 
-varying float v_local_y;
+varying float v_h01;
 
 void vertex() {
-	v_local_y = VERTEX.y;
+	// CylinderMesh local Y runs from -cone_height*0.5 (far open base) to +cone_height*0.5 (camera lens apex)
+	v_h01 = clamp((VERTEX.y / max(cone_height, 0.1)) + 0.5, 0.0, 1.0);
 }
 
 void fragment() {
 	// Grazing Fresnel roll-off eliminates harsh 12-sided polygon facets on ScanConeMesh
-	float ndotv = clamp(abs(dot(normalize(NORMAL), normalize(VIEW))), 0.0, 1.0);
+	float ndotv = clamp(abs(dot(NORMAL, VIEW)), 0.0, 1.0);
 	float edge_rolloff = pow(ndotv, fresnel_power);
 
-	// Smooth camera near-distance fade in view space (VERTEX is camera-relative in fragment())
-	float cam_fade = smoothstep(near_fade_min, near_fade_max, length(VERTEX));
+	// Squared camera near-distance fade in view space (avoids per-pixel sqrt in length(VERTEX))
+	float cam_fade = smoothstep(near_fade_min * near_fade_min, near_fade_max * near_fade_max, dot(VERTEX, VERTEX));
 
-	// CylinderMesh local Y runs from -cone_height*0.5 (far open base) to +cone_height*0.5 (camera lens apex)
-	float h01 = clamp((v_local_y / max(cone_height, 0.1)) + 0.5, 0.0, 1.0);
+	float h01 = clamp(v_h01, 0.0, 1.0);
 	float far_fade = smoothstep(0.0, 0.40, h01);
 	float apex_fade = 1.0 - smoothstep(0.93, 1.0, h01);
 	float axial_atten = far_fade * apex_fade * mix(0.28, 1.0, h01);

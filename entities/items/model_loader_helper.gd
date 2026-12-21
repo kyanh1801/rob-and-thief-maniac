@@ -576,6 +576,268 @@ const DEFAULT_ITEM_CATALOG: Dictionary = {
 }
 
 
+static var _cached_method_arity: Dictionary = {}
+static var _cached_method_args_meta: Dictionary = {}
+
+
+static func clear_method_caches() -> void:
+	_cached_method_arity.clear()
+	_cached_method_args_meta.clear()
+
+
+static func _make_method_cache_key(obj: Object, method_name: String) -> String:
+	var scr: Variant = obj.get_script()
+	if scr is Resource and scr != null:
+		var rpath: String = (scr as Resource).resource_path
+		if not rpath.is_empty():
+			return "%s::%s" % [rpath, method_name]
+		return "scr_%d::%s" % [(scr as Object).get_instance_id(), method_name]
+	return "%s::%s" % [obj.get_class(), method_name]
+
+
+static func get_cached_method_arg_count(obj: Object, method_name: String) -> int:
+	if obj == null or not is_instance_valid(obj):
+		return -1
+	var key: String = _make_method_cache_key(obj, method_name)
+	if _cached_method_arity.has(key):
+		return int(_cached_method_arity[key])
+	var argc: int = -1
+	for md: Dictionary in obj.get_method_list():
+		if str(md.get("name", "")) == method_name:
+			argc = (md.get("args", []) as Array).size()
+			break
+	_cached_method_arity[key] = argc
+	return argc
+
+
+static func get_cached_method_args_meta(obj: Object, method_name: String) -> Array:
+	if obj == null or not is_instance_valid(obj):
+		return []
+	var key: String = _make_method_cache_key(obj, method_name)
+	if _cached_method_args_meta.has(key):
+		return _cached_method_args_meta[key] as Array
+	for md: Dictionary in obj.get_method_list():
+		if str(md.get("name", "")) == method_name:
+			var args_arr: Array = (md.get("args", []) as Array).duplicate(true)
+			_cached_method_args_meta[key] = args_arr
+			_cached_method_arity[key] = args_arr.size()
+			return args_arr
+	_cached_method_args_meta[key] = []
+	return []
+
+
+static func call_target_prompt_safe(target: Object, player: Node) -> String:
+	if target == null or not is_instance_valid(target) or not target.has_method("get_interaction_prompt"):
+		return ""
+	var argc: int = get_cached_method_arg_count(target, "get_interaction_prompt")
+	if argc >= 1:
+		return str(target.call("get_interaction_prompt", player))
+	return str(target.call("get_interaction_prompt"))
+
+
+static func call_target_bool_safe(target: Object, method_name: String, player: Node) -> bool:
+	if target == null or not is_instance_valid(target) or not target.has_method(method_name):
+		return false
+	var argc: int = get_cached_method_arg_count(target, method_name)
+	if argc >= 1:
+		return bool(target.call(method_name, player))
+	return bool(target.call(method_name))
+
+
+static func read_setting(context: Node, section: String, key: String, default_val: Variant) -> Variant:
+	var sm: Node = get_autoload(context, "SettingsManager")
+	if sm == null:
+		return default_val
+	var getter_name: String = "get_" + key
+	if sm.has_method(getter_name) and get_cached_method_arg_count(sm, getter_name) == 0:
+		var gval: Variant = sm.call(getter_name)
+		if gval != null:
+			return gval
+	if key in sm:
+		var pval: Variant = sm.get(key)
+		if pval != null:
+			return pval
+	if sm.has_method("get_setting"):
+		var argc: int = get_cached_method_arg_count(sm, "get_setting")
+		if argc >= 3:
+			return sm.call("get_setting", section, key, default_val)
+		elif argc == 2:
+			return sm.call("get_setting", section, key)
+		elif argc == 1:
+			return sm.call("get_setting", key)
+	if "settings" in sm:
+		var raw_s: Variant = sm.get("settings")
+		if raw_s is Dictionary:
+			var sd: Dictionary = raw_s as Dictionary
+			if sd.has(section) and sd[section] is Dictionary and (sd[section] as Dictionary).has(key):
+				return (sd[section] as Dictionary)[key]
+			if sd.has(key):
+				return sd[key]
+	return default_val
+
+
+static func get_action_key_badge(context: Node, action_name: String, fallback_key: String) -> String:
+	var sm: Node = get_autoload(context, "SettingsManager")
+	var resolved_action: String = action_name
+	if not InputMap.has_action(resolved_action) and action_name == "reload" and InputMap.has_action("reload_weapon"):
+		resolved_action = "reload_weapon"
+	elif not InputMap.has_action(resolved_action) and action_name == "reload_weapon" and InputMap.has_action("reload"):
+		resolved_action = "reload"
+	if InputMap.has_action(resolved_action):
+		for ev: InputEvent in InputMap.action_get_events(resolved_action):
+			if sm != null and sm.has_method("input_event_to_binding_code") and sm.has_method("format_binding_code_label"):
+				var bcode: String = str(sm.call("input_event_to_binding_code", ev)).strip_edges()
+				if not bcode.is_empty():
+					var blbl: String = str(sm.call("format_binding_code_label", bcode)).strip_edges()
+					if not blbl.is_empty():
+						return "[%s]" % blbl if not blbl.begins_with("[") else blbl
+			if ev is InputEventKey:
+				var ek: InputEventKey = ev as InputEventKey
+				var kc: Key = ek.physical_keycode if ek.physical_keycode != KEY_NONE else ek.keycode
+				if kc != KEY_NONE:
+					var kstr: String = OS.get_keycode_string(kc).strip_edges()
+					if not kstr.is_empty():
+						return "[%s]" % kstr
+			elif ev is InputEventMouseButton:
+				var mb: InputEventMouseButton = ev as InputEventMouseButton
+				if mb.button_index == MOUSE_BUTTON_LEFT:
+					return "[LMB]"
+				elif mb.button_index == MOUSE_BUTTON_RIGHT:
+					return "[RMB]"
+				elif mb.button_index == MOUSE_BUTTON_MIDDLE:
+					return "[MMB]"
+				return "[M%d]" % int(mb.button_index)
+	if sm != null and sm.has_method("get_action_key_label"):
+		var lbl: String = str(sm.call("get_action_key_label", action_name)).strip_edges()
+		if not lbl.is_empty() and lbl != "?":
+			return "[%s]" % lbl if not lbl.begins_with("[") else lbl
+	return "[%s]" % fallback_key
+
+
+static func _is_action_using_default_key(action_name: String, expected_key: Key) -> bool:
+	if not InputMap.has_action(action_name):
+		return true
+	for ev: InputEvent in InputMap.action_get_events(action_name):
+		if ev is InputEventKey:
+			var ek: InputEventKey = ev as InputEventKey
+			var kc: Key = ek.physical_keycode if ek.physical_keycode != KEY_NONE else ek.keycode
+			return kc == expected_key
+		elif ev is InputEventMouseButton:
+			return false
+	return true
+
+
+static func localize_prompt_key_badges(context: Node, raw_prompt: String) -> String:
+	if raw_prompt.is_empty() or not raw_prompt.contains("["):
+		return raw_prompt
+	var rep_e: bool = raw_prompt.contains("[E]") and not _is_action_using_default_key("interact", KEY_E)
+	var rep_f: bool = raw_prompt.contains("[F]") and not _is_action_using_default_key("use_utility", KEY_F)
+	var rep_b: bool = raw_prompt.contains("[B]") and not _is_action_using_default_key("pocket_item", KEY_B)
+	var rep_g: bool = raw_prompt.contains("[G]") and not _is_action_using_default_key("drop_throw", KEY_G)
+	var rep_v: bool = raw_prompt.contains("[V]") and not _is_action_using_default_key("toggle_camera", KEY_V)
+	var rep_r: bool = raw_prompt.contains("[R]") and not _is_action_using_default_key("reload", KEY_R)
+	var rep_ctrl: bool = raw_prompt.contains("[Ctrl]") and not _is_action_using_default_key("crouch", KEY_CTRL)
+	var rep_wasd: bool = raw_prompt.contains("[WASD]") and (
+		not _is_action_using_default_key("move_forward", KEY_W)
+		or not _is_action_using_default_key("move_left", KEY_A)
+		or not _is_action_using_default_key("move_back", KEY_S)
+		or not _is_action_using_default_key("move_right", KEY_D)
+	)
+	if not (rep_e or rep_f or rep_b or rep_g or rep_v or rep_r or rep_ctrl or rep_wasd):
+		return raw_prompt
+
+	# Stage 1: Replace original default tokens with unique placeholder sentinels so cyclic swaps (e.g. E <-> F) never collide!
+	var out: String = raw_prompt
+	if rep_e:
+		out = out.replace("[E]", "\u0001__TOK_E__\u0002")
+	if rep_f:
+		out = out.replace("[F]", "\u0001__TOK_F__\u0002")
+	if rep_b:
+		out = out.replace("[B]", "\u0001__TOK_B__\u0002")
+	if rep_g:
+		out = out.replace("[G]", "\u0001__TOK_G__\u0002")
+	if rep_v:
+		out = out.replace("[V]", "\u0001__TOK_V__\u0002")
+	if rep_r:
+		out = out.replace("[R]", "\u0001__TOK_R__\u0002")
+	if rep_ctrl:
+		out = out.replace("[Ctrl]", "\u0001__TOK_CTRL__\u0002")
+	if rep_wasd:
+		out = out.replace("[WASD]", "\u0001__TOK_WASD__\u0002")
+
+	# Stage 2: Resolve each placeholder sentinel to its live bound key badge in one conflict-free pass
+	if rep_e:
+		out = out.replace("\u0001__TOK_E__\u0002", get_action_key_badge(context, "interact", "E"))
+	if rep_f:
+		out = out.replace("\u0001__TOK_F__\u0002", get_action_key_badge(context, "use_utility", "F"))
+	if rep_b:
+		out = out.replace("\u0001__TOK_B__\u0002", get_action_key_badge(context, "pocket_item", "B"))
+	if rep_g:
+		out = out.replace("\u0001__TOK_G__\u0002", get_action_key_badge(context, "drop_throw", "G"))
+	if rep_v:
+		out = out.replace("\u0001__TOK_V__\u0002", get_action_key_badge(context, "toggle_camera", "V"))
+	if rep_r:
+		out = out.replace("\u0001__TOK_R__\u0002", get_action_key_badge(context, "reload", "R"))
+	if rep_ctrl:
+		out = out.replace("\u0001__TOK_CTRL__\u0002", get_action_key_badge(context, "crouch", "Ctrl"))
+	if rep_wasd:
+		var kw: String = get_action_key_badge(context, "move_forward", "W").trim_prefix("[").trim_suffix("]")
+		var ka: String = get_action_key_badge(context, "move_left", "A").trim_prefix("[").trim_suffix("]")
+		var ks: String = get_action_key_badge(context, "move_back", "S").trim_prefix("[").trim_suffix("]")
+		var kd: String = get_action_key_badge(context, "move_right", "D").trim_prefix("[").trim_suffix("]")
+		out = out.replace("\u0001__TOK_WASD__\u0002", "[%s/%s/%s/%s]" % [kw, ka, ks, kd])
+	return out
+
+
+static func to_bool_safe(val: Variant, fallback: bool = false) -> bool:
+	var t: int = typeof(val)
+	if t == TYPE_BOOL:
+		return val as bool
+	if t == TYPE_INT:
+		return (val as int) != 0
+	if t == TYPE_FLOAT:
+		return not is_zero_approx(val as float)
+	return fallback
+
+
+static func to_float_safe(val: Variant, fallback: float = 0.0) -> float:
+	var t: int = typeof(val)
+	if t == TYPE_FLOAT:
+		return val as float
+	if t == TYPE_INT:
+		return float(val as int)
+	return fallback
+
+
+static func get_view_distance_scale(context: Node) -> float:
+	var val: Variant = read_setting(context, "graphics", "view_distance_scale", 1.0)
+	return clampf(to_float_safe(val, 1.0), 0.35, 2.0)
+
+
+static func apply_visibility_range_recursive(
+	node: Node,
+	end_dist_m: float,
+	fade_margin_m: float = 4.0,
+	base_unscaled_dist_m: float = -1.0
+) -> void:
+	if node == null or not is_instance_valid(node):
+		return
+	if node is GeometryInstance3D:
+		var gi: GeometryInstance3D = node as GeometryInstance3D
+		if end_dist_m > 0.0:
+			var base_meta: float = base_unscaled_dist_m if base_unscaled_dist_m > 0.0 else end_dist_m
+			gi.set_meta("base_visibility_range_end", base_meta)
+			gi.visibility_range_end = end_dist_m
+			gi.visibility_range_end_margin = clampf(fade_margin_m, 0.5, end_dist_m * 0.25)
+			gi.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_SELF
+		else:
+			if gi.has_meta("base_visibility_range_end"):
+				gi.remove_meta("base_visibility_range_end")
+			gi.visibility_range_end = 0.0
+	for ch: Node in node.get_children():
+		apply_visibility_range_recursive(ch, end_dist_m, fade_margin_m, base_unscaled_dist_m)
+
+
 static func get_autoload(context: Node, autoload_name: String) -> Node:
 	if context != null and context.is_inside_tree():
 		var tree: SceneTree = context.get_tree()
@@ -639,19 +901,15 @@ static func play_sfx_3d(
 	var sfx: Node = get_autoload(context, "SfxManager")
 	if sfx == null or not sfx.has_method("play_3d"):
 		return
-	var mlist: Array[Dictionary] = sfx.get_method_list()
-	for md: Dictionary in mlist:
-		if str(md.get("name", "")) == "play_3d":
-			var argc: int = (md.get("args", []) as Array).size()
-			if argc <= 2:
-				sfx.call("play_3d", sfx_id, world_pos)
-			elif argc == 3:
-				sfx.call("play_3d", sfx_id, world_pos, vol_db)
-			elif argc == 4:
-				sfx.call("play_3d", sfx_id, world_pos, vol_db, pitch_jitter)
-			else:
-				sfx.call("play_3d", sfx_id, world_pos, vol_db, pitch_jitter, sync_rpc)
-			return
+	var argc: int = get_cached_method_arg_count(sfx, "play_3d")
+	if argc >= 0 and argc <= 2:
+		sfx.call("play_3d", sfx_id, world_pos)
+	elif argc == 3:
+		sfx.call("play_3d", sfx_id, world_pos, vol_db)
+	elif argc == 4:
+		sfx.call("play_3d", sfx_id, world_pos, vol_db, pitch_jitter)
+	else:
+		sfx.call("play_3d", sfx_id, world_pos, vol_db, pitch_jitter, sync_rpc)
 
 
 static func play_sfx_ui(context: Node, sfx_id: String, vol_db: float = 0.0) -> void:
@@ -956,10 +1214,18 @@ static func has_glass_cutter(context: Node, peer_id: int) -> bool:
 	var store: Node = get_autoload(context, "PlayerProfileStore")
 	if store == null:
 		return false
-	if store.has_method("has_glass_cutter"):
-		return bool(store.call("has_glass_cutter", peer_id))
 	if store.has_method("get_has_glass_cutter"):
 		return bool(store.call("get_has_glass_cutter", peer_id))
+	if store.has_method("has_glass_cutter_tool"):
+		return bool(store.call("has_glass_cutter_tool", peer_id))
+	if store.has_method("has_glass_cutter"):
+		return bool(store.call("has_glass_cutter", peer_id))
+	if store.has_method("has_hotbar_item") and bool(store.call("has_hotbar_item", peer_id, "glass_cutter")):
+		return true
+	if store.has_method("get_profile"):
+		var prof: Variant = store.call("get_profile", peer_id)
+		if prof is Dictionary and (prof as Dictionary).has("has_glass_cutter"):
+			return bool((prof as Dictionary)["has_glass_cutter"])
 	return false
 
 
@@ -969,8 +1235,12 @@ static func has_stethoscope(context: Node, peer_id: int) -> bool:
 		return false
 	if store.has_method("get_has_stethoscope"):
 		return bool(store.call("get_has_stethoscope", peer_id))
+	if store.has_method("has_stethoscope_tool"):
+		return bool(store.call("has_stethoscope_tool", peer_id))
 	if store.has_method("has_stethoscope"):
 		return bool(store.call("has_stethoscope", peer_id))
+	if store.has_method("has_hotbar_item") and bool(store.call("has_hotbar_item", peer_id, "stethoscope")):
+		return true
 	if store.has_method("get_profile"):
 		var prof: Variant = store.call("get_profile", peer_id)
 		if prof is Dictionary and (prof as Dictionary).has("has_stethoscope"):
@@ -1150,6 +1420,9 @@ static func pack_item_into_duffle(context: Node, peer_id: int, item_dict: Dictio
 	var clean_dict: Dictionary = item_dict.duplicate(true)
 	clean_dict["effective_value"] = compute_slot_dict_effective_value(context, clean_dict)
 	if store.has_method("pack_item_into_duffle"):
+		var argc: int = get_cached_method_arg_count(store, "pack_item_into_duffle")
+		if argc >= 3:
+			return bool(store.call("pack_item_into_duffle", peer_id, str(clean_dict.get("item_id", "")), clean_dict))
 		return bool(store.call("pack_item_into_duffle", peer_id, clean_dict))
 	if store.has_method("get_profile"):
 		var prof: Variant = store.call("get_profile", peer_id)

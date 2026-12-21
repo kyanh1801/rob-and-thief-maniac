@@ -381,6 +381,9 @@ static func spawn_muzzle_flash(parent_world: Node, world_pos: Vector3, is_taser:
 	light.light_color = flash_col
 	light.light_energy = 1.6 if is_taser else 2.4
 	light.omni_range = 2.6 if is_taser else 4.2
+	light.distance_fade_enabled = true
+	light.distance_fade_begin = 24.0
+	light.distance_fade_length = 8.0
 	fx.add_child(light)
 
 
@@ -417,10 +420,8 @@ static func spawn_impact_spark(parent_world: Node, hit_pos: Vector3, hit_normal:
 
 
 func _get_method_arg_count(obj: Object, method_name: String) -> int:
-	for md: Dictionary in obj.get_method_list():
-		if String(md.get("name", "")) == method_name:
-			return (md.get("args", []) as Array).size()
-	return 1
+	var arity: Vector2i = NPCBrain3D.get_cached_method_arity(obj, method_name)
+	return arity.y if arity.y >= 0 else 1
 
 
 func _play_sfx_3d(sfx_id: String, pos: Vector3, vol_db: float = -3.0) -> void:

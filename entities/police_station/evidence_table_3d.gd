@@ -173,7 +173,7 @@ func get_confiscated_bundle_count() -> int:
 	return confiscated_bundles.size()
 
 
-func interact(player: Node) -> bool:
+func interact(player: Node = null) -> bool:
 	if player == null:
 		return false
 	var peer_id: int = _extract_peer_id(player)

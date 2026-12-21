@@ -115,11 +115,16 @@ func _physics_process(delta: float) -> void:
 	var throttle_input: float = 0.0
 	var steer_input: float = 0.0
 	var is_local_driver: bool = _is_driver_local_authority()
+	var ui_blocked: bool = _is_ui_blocking_vehicle_input()
 
 	if driver != null and is_instance_valid(driver):
-		if is_local_driver:
+		if is_local_driver and not ui_blocked:
 			throttle_input = Input.get_action_strength("move_forward") - Input.get_action_strength("move_back")
 			steer_input = Input.get_action_strength("move_left") - Input.get_action_strength("move_right")
+		elif is_local_driver and ui_blocked and absf(current_speed) > 0.01:
+			current_speed = move_toward(current_speed, 0.0, brake_deceleration * 1.5 * delta)
+			if absf(current_speed) < 0.05:
+				current_speed = 0.0
 		_sync_driver_transform()
 
 	if driver == null or is_local_driver:
@@ -129,6 +134,51 @@ func _physics_process(delta: float) -> void:
 			if _pose_sync_timer <= 0.0:
 				_pose_sync_timer = 0.05
 				_rpc_sync_car_pose.rpc(global_position, rotation.y, current_speed)
+
+
+static func _read_ui_bool_flag(node: Node, flag_name: String) -> bool:
+	if node == null or not is_instance_valid(node):
+		return false
+	if node.has_method(flag_name) and ModelLoaderHelper.get_cached_method_arg_count(node, flag_name) == 0:
+		return ModelLoaderHelper.to_bool_safe(node.call(flag_name), false)
+	return ModelLoaderHelper.to_bool_safe(node.get(flag_name), false)
+
+
+func _is_ui_blocking_vehicle_input() -> bool:
+	if driver != null and is_instance_valid(driver) and driver.has_method("_is_ui_blocking_gameplay_input"):
+		if ModelLoaderHelper.to_bool_safe(driver.call("_is_ui_blocking_gameplay_input"), false):
+			return true
+	if not is_inside_tree() or get_tree() == null:
+		return false
+	var vp: Viewport = get_viewport()
+	if vp != null:
+		var focus_owner: Control = vp.gui_get_focus_owner()
+		if focus_owner is LineEdit or focus_owner is TextEdit:
+			return true
+	var mg: Node = get_tree().get_first_node_in_group("minigame_overlay_host")
+	if _read_ui_bool_flag(mg, "is_minigame_active"):
+		return true
+	if _read_ui_bool_flag(get_tree().get_first_node_in_group("night_summary_ui"), "is_open"):
+		return true
+	if _read_ui_bool_flag(get_tree().get_first_node_in_group("hideout_terminals_ui"), "is_open"):
+		return true
+	var pause_ui: Node = get_tree().get_first_node_in_group("pause_menu_ui")
+	if _read_ui_bool_flag(pause_ui, "is_open") or _read_ui_bool_flag(pause_ui, "is_settings_open"):
+		return true
+	for s_ui: Node in get_tree().get_nodes_in_group("settings_ui"):
+		if s_ui == null or not is_instance_valid(s_ui):
+			continue
+		if _read_ui_bool_flag(s_ui, "is_open"):
+			return true
+		if not ("is_open" in s_ui):
+			if s_ui is CanvasItem and (s_ui as CanvasItem).is_visible_in_tree():
+				return true
+			if s_ui is CanvasLayer and (s_ui as CanvasLayer).visible:
+				return true
+	var hud: Node = get_tree().get_first_node_in_group("hud")
+	if _read_ui_bool_flag(hud, "_chat_open") or _read_ui_bool_flag(hud, "is_pause_menu_open"):
+		return true
+	return false
 
 
 @rpc("any_peer", "call_remote", "unreliable_ordered")
@@ -628,20 +678,18 @@ func interact(player: Node) -> bool:
 func _open_hotwire_minigame_on_host(mg: Node, player: Node, peer_id: int) -> bool:
 	for fn_name: String in ["open_hotwire_minigame", "open_hotwire", "start_hotwire_minigame"]:
 		if mg.has_method(fn_name):
-			for md: Dictionary in mg.get_method_list():
-				if String(md.get("name", "")) == fn_name:
-					var args_meta: Array = md.get("args", []) as Array
-					if args_meta.size() >= 2:
-						var arg1: Dictionary = args_meta[1] as Dictionary
-						if int(arg1.get("type", 0)) == TYPE_INT or String(arg1.get("name", "")).contains("peer"):
-							mg.call(fn_name, self, peer_id)
-						else:
-							mg.call(fn_name, self, player)
-					elif args_meta.size() == 1:
-						mg.call(fn_name, self)
-					else:
-						mg.call(fn_name)
-					return true
+			var args_meta: Array = ModelLoaderHelper.get_cached_method_args_meta(mg, fn_name)
+			if args_meta.size() >= 2:
+				var arg1: Dictionary = args_meta[1] as Dictionary
+				if int(arg1.get("type", 0)) == TYPE_INT or String(arg1.get("name", "")).contains("peer"):
+					mg.call(fn_name, self, peer_id)
+				else:
+					mg.call(fn_name, self, player)
+			elif args_meta.size() == 1:
+				mg.call(fn_name, self)
+			else:
+				mg.call(fn_name)
+			return true
 	return false
 
 
@@ -1144,24 +1192,17 @@ func _apply_authoritative_bumper_impact_on_npc(
 	)
 
 	if npc.has_method("apply_vehicle_impact"):
-		var called_vi: bool = false
-		for md: Dictionary in npc.get_method_list():
-			if str(md.get("name", "")) == "apply_vehicle_impact":
-				var argc: int = (md.get("args", []) as Array).size()
-				if argc >= 4:
-					npc.call("apply_vehicle_impact", impulse, damage, by_pid, self)
-				elif argc == 3:
-					npc.call("apply_vehicle_impact", impulse, damage, by_pid)
-				elif argc == 2:
-					npc.call("apply_vehicle_impact", impulse, damage)
-				elif argc == 1:
-					npc.call("apply_vehicle_impact", impulse)
-				else:
-					npc.call("apply_vehicle_impact")
-				called_vi = true
-				break
-		if not called_vi:
+		var argc: int = ModelLoaderHelper.get_cached_method_arg_count(npc, "apply_vehicle_impact")
+		if argc >= 4:
+			npc.call("apply_vehicle_impact", impulse, damage, by_pid, self)
+		elif argc == 3 or argc < 0:
 			npc.call("apply_vehicle_impact", impulse, damage, by_pid)
+		elif argc == 2:
+			npc.call("apply_vehicle_impact", impulse, damage)
+		elif argc == 1:
+			npc.call("apply_vehicle_impact", impulse)
+		else:
+			npc.call("apply_vehicle_impact")
 	else:
 		if spd_mag >= 10.5 and npc.has_method("apply_lethal_damage"):
 			npc.call("apply_lethal_damage", maxf(damage, 115.0), impulse, by_pid)
@@ -1484,6 +1525,9 @@ func _ensure_nodes() -> void:
 			_brake_tail_omni.light_specular = 0.32
 			_brake_tail_omni.omni_range = 2.6
 			_brake_tail_omni.shadow_enabled = false
+			_brake_tail_omni.distance_fade_enabled = true
+			_brake_tail_omni.distance_fade_begin = 24.0
+			_brake_tail_omni.distance_fade_length = 8.0
 			_brake_tail_omni.visible = false
 			visual_root.add_child(_brake_tail_omni)
 
@@ -1546,6 +1590,9 @@ func _ensure_nodes() -> void:
 			spot_l.spot_angle = 31.0
 			spot_l.spot_attenuation = 1.25
 			spot_l.shadow_enabled = false
+			spot_l.distance_fade_enabled = true
+			spot_l.distance_fade_begin = 30.0
+			spot_l.distance_fade_length = 10.0
 			spot_l.visible = false
 			visual_root.add_child(spot_l)
 		if h_side < 0:

@@ -139,8 +139,8 @@ func unlock_and_open(peer_id: int = 0, method: String = "station_clear") -> void
 		police_station.call("on_jail_cell_opened", method, peer_id)
 
 
-func interact(player: Node) -> bool:
-	if is_broken:
+func interact(player: Node = null) -> bool:
+	if is_broken or player == null:
 		return false
 	var peer_id: int = _extract_peer_id(player)
 	if _is_peer_jailed(peer_id):
@@ -166,8 +166,8 @@ func interact(player: Node) -> bool:
 	return true
 
 
-func use_utility(player: Node) -> bool:
-	if is_broken or not is_locked:
+func use_utility(player: Node = null) -> bool:
+	if is_broken or not is_locked or player == null:
 		return false
 	var peer_id: int = _extract_peer_id(player)
 	if _is_peer_jailed(peer_id):

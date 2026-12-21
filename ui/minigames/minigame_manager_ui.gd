@@ -127,8 +127,43 @@ func get_active_minigame_control() -> Control:
 	return null
 
 
+func _is_pause_or_settings_open_above() -> bool:
+	if get_tree() == null:
+		return false
+	for grp: String in ["settings_ui", "pause_menu"]:
+		for n: Node in get_tree().get_nodes_in_group(grp):
+			if n != null and is_instance_valid(n) and "is_open" in n and bool(n.get("is_open")):
+				return true
+	return false
+
+
+func _input(event: InputEvent) -> void:
+	if not is_minigame_active() or not (event is InputEventKey):
+		return
+	if _is_pause_or_settings_open_above():
+		return
+	var active_ctrl: Control = get_active_minigame_control()
+	if active_ctrl != null and active_ctrl.has_method("handle_key_input"):
+		if bool(active_ctrl.call("handle_key_input", event)):
+			if get_viewport() != null:
+				get_viewport().set_input_as_handled()
+			return
+	var kev: InputEventKey = event as InputEventKey
+	if kev.pressed and not kev.echo:
+		var kc: Key = kev.keycode if kev.keycode != KEY_NONE else kev.physical_keycode
+		if kc == KEY_ESCAPE:
+			cancel_active_minigame()
+			if get_viewport() != null:
+				get_viewport().set_input_as_handled()
+			return
+		if kc == KEY_ENTER or kc == KEY_KP_ENTER:
+			if get_viewport() != null:
+				get_viewport().set_input_as_handled()
+			return
+
+
 func _unhandled_input(event: InputEvent) -> void:
-	if not is_minigame_active():
+	if not is_minigame_active() or _is_pause_or_settings_open_above():
 		return
 	var active_ctrl: Control = get_active_minigame_control()
 	if active_ctrl != null and active_ctrl.has_method("handle_key_input"):
@@ -137,12 +172,22 @@ func _unhandled_input(event: InputEvent) -> void:
 			return
 	if event is InputEventKey:
 		var kev: InputEventKey = event as InputEventKey
-		if kev.pressed and not kev.echo and kev.keycode == KEY_ESCAPE:
-			cancel_active_minigame()
-			get_viewport().set_input_as_handled()
+		var kc: Key = kev.keycode if kev.keycode != KEY_NONE else kev.physical_keycode
+		if kev.pressed and not kev.echo:
+			if kc == KEY_ESCAPE:
+				cancel_active_minigame()
+				get_viewport().set_input_as_handled()
+			elif kc == KEY_ENTER or kc == KEY_KP_ENTER:
+				get_viewport().set_input_as_handled()
 
 
 func _activate_modal(id: String, on_complete: Callable, on_cancel: Callable) -> void:
+	if get_tree() != null:
+		var hud_n: Node = get_tree().get_first_node_in_group("hud")
+		if hud_n != null and "_chat_open" in hud_n and bool(hud_n.get("_chat_open")) and hud_n.has_method("_set_chat_focus"):
+			hud_n.call("_set_chat_focus", false)
+	if get_viewport() != null:
+		get_viewport().gui_release_focus()
 	for c: Control in [lockpick_ui, safe_crack_ui, hotwire_ui, pos_swiper_ui, repair_bench_ui, glass_cut_ui, cyber_decoder_ui]:
 		if c != null:
 			c.visible = false
@@ -166,10 +211,39 @@ func close_all_minigames(succeeded: bool = false) -> void:
 	visible = false
 	active_minigame_id = ""
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
-	if DisplayServer.get_name() != "headless":
+	if DisplayServer.get_name() != "headless" and not _is_other_blocking_modal_open():
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 	if not prev_id.is_empty():
 		minigame_closed.emit(prev_id, succeeded)
+
+
+func _is_other_blocking_modal_open() -> bool:
+	if get_tree() == null:
+		return false
+	for grp: String in ["settings_ui", "pause_menu", "hideout_terminals_ui", "night_summary_ui"]:
+		for n: Node in get_tree().get_nodes_in_group(grp):
+			if n == null or n == self or not is_instance_valid(n):
+				continue
+			if "is_open" in n and bool(n.get("is_open")):
+				return true
+			if n is CanvasItem and (n as CanvasItem).visible and not ("is_open" in n):
+				return true
+	var hud_n: Node = get_tree().get_first_node_in_group("hud")
+	if hud_n != null and "_chat_open" in hud_n and bool(hud_n.get("_chat_open")):
+		return true
+	return false
+
+
+static func _invoke_callback_safe(cb: Callable, arg0: Variant = null, arg1: Variant = null) -> void:
+	if not cb.is_valid():
+		return
+	var argc: int = cb.get_argument_count()
+	if argc >= 2:
+		cb.call(arg0, arg1)
+	elif argc == 1:
+		cb.call(arg0)
+	else:
+		cb.call()
 
 
 func cancel_active_minigame() -> void:
@@ -179,8 +253,7 @@ func cancel_active_minigame() -> void:
 	_pending_on_complete = Callable()
 	_pending_on_cancel = Callable()
 	close_all_minigames(false)
-	if cb.is_valid():
-		cb.call()
+	_invoke_callback_safe(cb, false)
 
 
 # --- Public Launchers & Aliases for Gameplay Entities & Headless Tests ---
@@ -267,7 +340,8 @@ func open_pos_card_swiper(
 	elif typeof(card_or_target) == TYPE_STRING:
 		resolved_card_id = String(card_or_target)
 	var auto_econ: bool = not on_complete.is_valid()
-	pos_swiper_ui.call("open_session", resolved_card_id, peer_id, slot_index, hidden_balance_override, auto_econ)
+	if pos_swiper_ui != null and pos_swiper_ui.has_method("open_pos_session"):
+		pos_swiper_ui.call("open_pos_session", resolved_card_id, peer_id, slot_index, hidden_balance_override, auto_econ)
 	return pos_swiper_ui
 
 
@@ -377,24 +451,22 @@ func _on_lockpick_completed(target_door: Object, peer_id: int) -> void:
 	_pending_on_cancel = Callable()
 	close_all_minigames(true)
 	if cb.is_valid():
-		cb.call()
+		_invoke_callback_safe(cb, peer_id, target_door)
 		return
 	if target_door != null and is_instance_valid(target_door):
 		if target_door.has_method("complete_lockpick_from_minigame"):
 			target_door.call("complete_lockpick_from_minigame", peer_id)
 		elif target_door.has_method("try_lockpick"):
 			target_door.call("try_lockpick", peer_id)
-		elif target_door.has_method("unlock_door"):
-			target_door.call("unlock_door", peer_id)
 
 
-func _on_safe_crack_completed(_target_safe: Object, _peer_id: int) -> void:
+func _on_safe_crack_completed(target_safe: Object, peer_id: int) -> void:
 	var cb: Callable = _pending_on_complete
 	_pending_on_complete = Callable()
 	_pending_on_cancel = Callable()
 	close_all_minigames(true)
 	if cb.is_valid():
-		cb.call()
+		_invoke_callback_safe(cb, peer_id, target_safe)
 
 
 func _on_hotwire_completed(target_car: Object, peer_id: int) -> void:
@@ -403,7 +475,7 @@ func _on_hotwire_completed(target_car: Object, peer_id: int) -> void:
 	_pending_on_cancel = Callable()
 	close_all_minigames(true)
 	if cb.is_valid():
-		cb.call()
+		_invoke_callback_safe(cb, peer_id, target_car)
 		return
 	if target_car != null and is_instance_valid(target_car):
 		if target_car.has_method("complete_hotwire_from_minigame"):
@@ -422,9 +494,10 @@ func _on_pos_finished(success: bool, charged_amount: int, _card_id: String, peer
 	_pending_on_cancel = Callable()
 	close_all_minigames(success)
 	if cb.is_valid():
-		if cb.get_argument_count() >= 2:
+		var argc: int = cb.get_argument_count()
+		if argc >= 2:
 			cb.call(success, charged_amount)
-		elif cb.get_argument_count() == 1:
+		elif argc == 1:
 			cb.call(charged_amount)
 		else:
 			cb.call()
