@@ -27,6 +27,8 @@ signal sleep_bait_eaten(dog: GuardDog3D, bait: Node3D, sleep_duration: float)
 signal dog_knocked_out(dog: GuardDog3D, duration: float)
 signal dog_eliminated(dog: GuardDog3D, weapon_id: String)
 signal vehicle_impact_received(dog: GuardDog3D, impulse: Vector3, damage: float, by_peer_id: int)
+signal combat_stagger_applied(dog: GuardDog3D, duration: float, slow_ratio: float)
+signal shove_impact_received(dog: GuardDog3D, shove_dir: Vector3, attacker_peer_id: int, from_behind: bool)
 
 @export var npc_display_name_vi: String = "Chó Nghiệp Vụ Biệt Thự"
 @export var model_glb_path: String = "res://assets/models/characters/guard_dog.glb"
@@ -133,6 +135,13 @@ var _cached_open_yard_player: Node3D = null
 var _far_lod_pose_timer: float = 0.0
 var _visual_pose_settled: bool = false
 var _last_settled_pos: Vector3 = Vector3.INF
+var _combat_stagger_timer: float = 0.0
+var _combat_stagger_duration: float = 0.85
+var _combat_stagger_slow_ratio: float = 0.0
+var _stumble_lean_roll: float = 1.0
+var _last_stagger_kb_msec: int = -9999
+var _ko_stars_root: Node3D = null
+var _ko_stars_phase: float = 0.0
 
 
 func _get_stagger_phase(span: float) -> float:
@@ -191,6 +200,10 @@ func _ready() -> void:
 	sync_hitboxes_to_visuals()
 
 
+func _exit_tree() -> void:
+	_free_ko_dizzy_stars()
+
+
 func set_patrol_waypoints(points: PackedVector3Array) -> void:
 	patrol_waypoints = points
 	_build_default_waypoints()
@@ -224,10 +237,15 @@ func _ensure_structure() -> void:
 		nav_agent.height = 0.90
 		add_child(nav_agent)
 
-	# 3. HeadHitbox (Layer 4 NPC_Hitbox)
+	# 3. HeadHitbox (Layer 4 NPC_Hitbox — Season 5 0.24m crisp dog head sphere)
 	var existing_head: Node = get_node_or_null("HeadHitbox")
 	if existing_head is NPCHitbox3D:
 		head_hitbox = existing_head as NPCHitbox3D
+		var eh_col := head_hitbox.get_node_or_null("CollisionShape3D") as CollisionShape3D
+		if eh_col != null and eh_col.shape is SphereShape3D:
+			var eh_sph: SphereShape3D = eh_col.shape as SphereShape3D
+			if eh_sph.radius < 0.235 or eh_sph.radius > 0.255:
+				eh_sph.radius = 0.24
 	else:
 		head_hitbox = NPCHitbox3D.new()
 		head_hitbox.name = "HeadHitbox"
@@ -235,26 +253,44 @@ func _ensure_structure() -> void:
 		var h_col := CollisionShape3D.new()
 		h_col.name = "CollisionShape3D"
 		var h_sphere := SphereShape3D.new()
-		h_sphere.radius = 0.19
+		h_sphere.radius = 0.24
 		h_col.shape = h_sphere
 		head_hitbox.add_child(h_col)
 		add_child(head_hitbox)
 	head_hitbox.is_head = true
 	head_hitbox.custom_hit_owner = self
 
-	# 4. BodyHitbox (Layer 4 NPC_Hitbox)
+	# 4. BodyHitbox (Layer 4 NPC_Hitbox — Season 5 0.34m x 0.96m horizontal capsule for running-dog combat)
 	var existing_body: Node = get_node_or_null("BodyHitbox")
 	if existing_body is NPCHitbox3D:
 		body_hitbox = existing_body as NPCHitbox3D
+		var eb_col := body_hitbox.get_node_or_null("CollisionShape3D") as CollisionShape3D
+		if eb_col != null:
+			if eb_col.shape is CapsuleShape3D:
+				var eb_cap: CapsuleShape3D = eb_col.shape as CapsuleShape3D
+				if eb_cap.radius < 0.33 or eb_cap.radius > 0.36:
+					eb_cap.radius = 0.34
+				if eb_cap.height < 0.94 or eb_cap.height > 1.00:
+					eb_cap.height = 0.96
+				if absf(absf(eb_col.rotation.x) - PI * 0.5) > 0.05:
+					eb_col.rotation.x = PI * 0.5
+			else:
+				var new_cap := CapsuleShape3D.new()
+				new_cap.radius = 0.34
+				new_cap.height = 0.96
+				eb_col.shape = new_cap
+				eb_col.rotation.x = PI * 0.5
 	else:
 		body_hitbox = NPCHitbox3D.new()
 		body_hitbox.name = "BodyHitbox"
 		body_hitbox.position = Vector3(0.0, 0.44, 0.02)
 		var b_col := CollisionShape3D.new()
 		b_col.name = "CollisionShape3D"
-		var b_box := BoxShape3D.new()
-		b_box.size = Vector3(0.36, 0.42, 0.76)
-		b_col.shape = b_box
+		b_col.rotation.x = PI * 0.5
+		var b_cap := CapsuleShape3D.new()
+		b_cap.radius = 0.34
+		b_cap.height = 0.96
+		b_col.shape = b_cap
 		body_hitbox.add_child(b_col)
 		add_child(body_hitbox)
 	body_hitbox.is_head = false
@@ -729,6 +765,10 @@ func _physics_process(delta: float) -> void:
 	if _hit_stagger_timer > 0.0:
 		_hit_stagger_timer = maxf(0.0, _hit_stagger_timer - delta)
 		_hit_stagger_vel = _hit_stagger_vel.move_toward(Vector3.ZERO, 16.0 * delta)
+	if _combat_stagger_timer > 0.0:
+		_combat_stagger_timer = maxf(0.0, _combat_stagger_timer - delta)
+		if _combat_stagger_timer <= 0.0:
+			_combat_stagger_slow_ratio = 0.0
 
 	if not is_network_authority():
 		var cur_pos: Vector3 = _safe_world_pos()
@@ -740,6 +780,7 @@ func _physics_process(delta: float) -> void:
 			_animate_sleep_glyphs(delta)
 		_update_procedural_dog_pose(delta, _client_horiz_speed)
 		_update_suspicion_billboard()
+		_update_ko_dizzy_stars(delta)
 		sync_hitboxes_to_visuals()
 		return
 
@@ -793,6 +834,8 @@ func _physics_process(delta: float) -> void:
 			elif is_incapacitated():
 				var tween_busy_ko: bool = (_downed_settle_tween != null and _downed_settle_tween.is_valid() and _downed_settle_tween.is_running())
 				if _visual_pose_settled and not tween_busy_ko and velocity.length_squared() <= 0.0001:
+					if _get_min_observer_distance_sq() <= 484.0:
+						_update_ko_dizzy_stars(delta)
 					_broadcast_dog_net_tick(delta)
 					return
 				_apply_gravity_and_friction(delta)
@@ -813,7 +856,7 @@ func _physics_process(delta: float) -> void:
 
 	var horiz_spd: float = Vector2(velocity.x, velocity.z).length()
 	var skip_far_pose: bool = false
-	if Engine.is_in_physics_frame() and state == State.PATROL and _hit_flinch_timer <= 0.0:
+	if Engine.is_in_physics_frame() and state == State.PATROL and _hit_flinch_timer <= 0.0 and _combat_stagger_timer <= 0.0:
 		if _get_min_observer_distance_sq() > _get_far_lod_threshold_sq():
 			_far_lod_pose_timer -= delta
 			if _far_lod_pose_timer > 0.0:
@@ -827,6 +870,7 @@ func _physics_process(delta: float) -> void:
 		_update_procedural_dog_pose(delta, horiz_spd)
 		sync_hitboxes_to_visuals()
 	_update_suspicion_billboard()
+	_update_ko_dizzy_stars(delta)
 	_broadcast_dog_net_tick(delta)
 
 
@@ -1348,7 +1392,7 @@ func take_weapon_hit(hit_info: Dictionary = {}) -> Dictionary:
 	if hit_pos_var is Vector3 and head_hitbox != null:
 		var hp_vec: Vector3 = hit_pos_var as Vector3
 		var head_wpos: Vector3 = head_hitbox.global_position if head_hitbox.is_inside_tree() else (_safe_world_pos() + head_hitbox.position)
-		if hp_vec.distance_to(head_wpos) <= 0.25:
+		if hp_vec.distance_to(head_wpos) <= 0.30:
 			return head_hitbox.take_weapon_hit(hit_info)
 	if body_hitbox != null:
 		return body_hitbox.take_weapon_hit(hit_info)
@@ -1520,14 +1564,42 @@ func receive_hitbox_weapon_hit(
 	headshot_oneshot: bool,
 	raw_damage: float
 ) -> Dictionary:
+	var is_ranged_hit: bool = (
+		bool(hit_info.get("is_ranged", false))
+		or weapon_id in ["silenced_pistol", "ak47", "barrett_50cal"]
+	)
+	var is_heavy_swing: bool = (
+		not is_ranged_hit
+		and bool(hit_info.get("is_heavy_swing", hit_info.get("heavy_swing", hit_info.get("is_charged_heavy", false))))
+	)
+	var is_backstab: bool = false
+	if not is_ranged_hit:
+		if hit_info.has("is_backstab") or hit_info.has("backstab"):
+			is_backstab = bool(hit_info.get("is_backstab", hit_info.get("backstab", false)))
+		elif hit_info.get("attacker_pos", null) is Vector3:
+			is_backstab = is_unaware_for_backstab(hit_info["attacker_pos"] as Vector3)
+
 	if not bool(hit_info.get("_from_network_rpc", false)) and should_forward_client_action_to_host():
 		if _can_send_rpc():
-			_rpc_apply_client_weapon_hit.rpc_id(1, weapon_id, effective_is_head, attacker_peer_id, impulse, shot_id)
+			var client_raw_dmg: float = float(hit_info["damage"]) if hit_info.has("damage") else -1.0
+			_rpc_apply_client_weapon_hit.rpc_id(
+				1,
+				weapon_id,
+				effective_is_head,
+				attacker_peer_id,
+				impulse,
+				shot_id,
+				is_backstab,
+				is_heavy_swing,
+				client_raw_dmg
+			)
 		return {
 			"handled": true,
 			"forwarded_to_host": true,
 			"weapon_id": weapon_id,
 			"is_head": effective_is_head,
+			"is_backstab": is_backstab,
+			"is_heavy_swing": is_heavy_swing,
 		}
 
 	if shot_id >= 0 and _recent_shot_ids.has(shot_id):
@@ -1558,7 +1630,16 @@ func receive_hitbox_weapon_hit(
 		}
 
 	var was_already_ko: bool = (state == State.KNOCKED_OUT)
+	if was_already_ko:
+		is_backstab = false
 	_hit_flinch_timer = 0.18
+
+	var combat_mult: float = 1.0
+	if not is_ranged_hit:
+		if hit_info.has("damage_multiplier"):
+			combat_mult = maxf(float(hit_info["damage_multiplier"]), 0.1)
+		else:
+			combat_mult = (1.40 if is_heavy_swing else 1.0) * (1.60 if is_backstab else 1.0)
 
 	match weapon_id:
 		"hammer":
@@ -1574,17 +1655,18 @@ func receive_hitbox_weapon_hit(
 			else:
 				apply_lethal_damage(50.0, impulse, attacker_peer_id, weapon_id)
 		"axe":
-			apply_lethal_damage(maxf(raw_damage, 75.0), impulse, attacker_peer_id, weapon_id)
+			apply_lethal_damage(maxf(raw_damage, 75.0 * combat_mult), impulse, attacker_peer_id, weapon_id)
 		"knife":
-			apply_lethal_damage(68.0 if effective_is_head else 34.0, impulse, attacker_peer_id, weapon_id)
+			apply_lethal_damage((68.0 if effective_is_head else 34.0) * combat_mult, impulse, attacker_peer_id, weapon_id)
 		"fists":
-			apply_non_lethal_stun_damage(34.0 if effective_is_head else 25.0, impulse, attacker_peer_id, weapon_id)
+			apply_non_lethal_stun_damage((34.0 if effective_is_head else 25.0) * combat_mult, impulse, attacker_peer_id, weapon_id)
 		"bat", "pan", "crowbar":
-			if knockout_on_standing or state == State.ASLEEP_BAITED:
+			var unspotted_dog: bool = (is_backstab and state != State.BARK_CHASE)
+			if knockout_on_standing or state == State.ASLEEP_BAITED or unspotted_dog:
 				knockout_dog(impulse, ko_duration_seconds, attacker_peer_id, weapon_id)
 			else:
-				var base_blunt: float = maxf(raw_damage, 50.0)
-				apply_non_lethal_stun_damage(maxf(base_blunt, 62.5) if effective_is_head else base_blunt, impulse, attacker_peer_id, weapon_id)
+				var base_blunt: float = maxf(raw_damage, 50.0 * combat_mult)
+				apply_non_lethal_stun_damage(maxf(base_blunt, 62.5 * combat_mult) if effective_is_head else base_blunt, impulse, attacker_peer_id, weapon_id)
 		_:
 			if knockout_on_standing and lethal_on_knocked_out:
 				if was_already_ko:
@@ -1595,16 +1677,29 @@ func receive_hitbox_weapon_hit(
 				if effective_is_head and headshot_oneshot:
 					eliminate_dog(impulse, attacker_peer_id, weapon_id)
 				else:
-					apply_lethal_damage(raw_damage, impulse, attacker_peer_id, weapon_id)
+					var scaled_raw: float = raw_damage if hit_info.has("damage") else (raw_damage * combat_mult)
+					apply_lethal_damage(scaled_raw, impulse, attacker_peer_id, weapon_id)
 			elif knockout_on_standing:
 				knockout_dog(impulse, ko_duration_seconds, attacker_peer_id, weapon_id)
 			else:
-				apply_non_lethal_stun_damage(raw_damage * (1.25 if effective_is_head else 1.0), impulse, attacker_peer_id, weapon_id)
+				var stun_base: float = raw_damage if hit_info.has("damage") else (raw_damage * combat_mult)
+				apply_non_lethal_stun_damage(stun_base * (1.25 if effective_is_head else 1.0), impulse, attacker_peer_id, weapon_id)
+
+	if not is_incapacitated() and (is_heavy_swing or is_backstab):
+		apply_combat_stagger(
+			1.18 if is_heavy_swing else 1.00,
+			0.72 if is_heavy_swing else 0.65,
+			impulse * 0.55,
+			0.0
+		)
 
 	return {
 		"handled": true,
 		"weapon_id": weapon_id,
 		"is_head": effective_is_head,
+		"is_backstab": is_backstab,
+		"is_heavy_swing": is_heavy_swing,
+		"staggered": is_combat_staggered(),
 		"state": state,
 		"hp": hp,
 		"ko_hp": ko_hp,
@@ -1631,9 +1726,15 @@ func apply_non_lethal_stun_damage(
 	if ko_hp <= 0.0:
 		knockout_dog(impulse, ko_duration_seconds, attacker_peer_id, weapon_id)
 	else:
-		_apply_dog_hit_stagger(impulse * 0.42)
 		if state == State.ASLEEP_BAITED:
 			sleep_timer = 0.0
+			_set_state(State.PATROL)
+		apply_combat_stagger(
+			0.95 if stun_amount >= 50.0 else 0.75,
+			0.65 if stun_amount >= 50.0 else 0.54,
+			impulse * 0.45,
+			0.0
+		)
 		_aggro_attacker_peer(attacker_peer_id)
 
 
@@ -1650,9 +1751,15 @@ func apply_lethal_damage(
 	if hp <= 0.0:
 		eliminate_dog(impulse, attacker_peer_id, weapon_id)
 	else:
-		_apply_dog_hit_stagger(impulse * 0.48)
 		if state == State.ASLEEP_BAITED:
 			sleep_timer = 0.0
+			_set_state(State.PATROL)
+		apply_combat_stagger(
+			1.02 if dmg_amount >= 50.0 else 0.78,
+			0.68 if dmg_amount >= 50.0 else 0.55,
+			impulse * 0.48,
+			0.0
+		)
 		_aggro_attacker_peer(attacker_peer_id)
 
 
@@ -1673,10 +1780,14 @@ func knockout_dog(
 	_downed_wall_bounced = false
 	_hit_stagger_timer = 0.0
 	_hit_stagger_vel = Vector3.ZERO
+	_combat_stagger_timer = 0.0
+	_combat_stagger_slow_ratio = 0.0
 	if impulse.length_squared() > 0.001:
 		_last_downed_impulse = impulse
 	_play_sfx_3d("hit_ko_thud", _safe_world_pos(), -1.5)
 	_set_state(State.KNOCKED_OUT)
+	_ensure_ko_dizzy_stars()
+	_update_ko_dizzy_stars(0.0)
 	_apply_impulse(impulse)
 	_trigger_dog_downed_settle_bounce()
 	_sync_major_dog_state(weapon_id)
@@ -1700,6 +1811,9 @@ func eliminate_dog(
 	_downed_wall_bounced = false
 	_hit_stagger_timer = 0.0
 	_hit_stagger_vel = Vector3.ZERO
+	_combat_stagger_timer = 0.0
+	_combat_stagger_slow_ratio = 0.0
+	_free_ko_dizzy_stars()
 	if impulse.length_squared() > 0.001:
 		_last_downed_impulse = impulse
 	_play_sfx_3d("hit_blade", _safe_world_pos(), -1.5)
@@ -1762,6 +1876,215 @@ func get_sniff_suspicion_ratio() -> float:
 
 func get_suspicion_ratio() -> float:
 	return get_sniff_suspicion_ratio()
+
+
+func is_combat_staggered() -> bool:
+	return _combat_stagger_timer > 0.0 and not is_incapacitated()
+
+
+func get_combat_stagger_speed_multiplier() -> float:
+	if _combat_stagger_timer <= 0.0 or is_incapacitated():
+		return 1.0
+	var fade: float = clampf(_combat_stagger_timer / maxf(_combat_stagger_duration, 0.15), 0.35, 1.0)
+	return clampf(1.0 - (_combat_stagger_slow_ratio * fade), 0.22, 1.0)
+
+
+func is_unaware_for_backstab(attacker_pos: Vector3 = Vector3.INF, _weapon_id: String = "") -> bool:
+	if state in [State.BARK_CHASE, State.KNOCKED_OUT, State.ELIMINATED] or current_target_player != null or sniff_suspicion >= 0.85:
+		return false
+	if state == State.ASLEEP_BAITED:
+		return true
+	var self_pos: Vector3 = _safe_world_pos()
+	var dog_fwd: Vector3 = Vector3.FORWARD
+	if visual_root != null:
+		var b: Basis = visual_root.global_transform.basis if visual_root.is_inside_tree() else (transform.basis * visual_root.transform.basis)
+		var f := Vector3(-b.z.x, 0.0, -b.z.z)
+		if f.length_squared() > 0.0004:
+			dog_fwd = f.normalized()
+	if attacker_pos != Vector3.INF:
+		var to_att := Vector3(attacker_pos.x - self_pos.x, 0.0, attacker_pos.z - self_pos.z)
+		if to_att.length_squared() > 0.0004:
+			var to_att_dir: Vector3 = to_att.normalized()
+			if dog_fwd.dot(to_att_dir) <= 0.08:
+				return true
+			if sniff_suspicion < 0.65 and dog_fwd.dot(to_att_dir) < cos(deg_to_rad(vision_fov_deg * 0.5)):
+				return true
+			return false
+	return sniff_suspicion < 0.55
+
+
+func can_be_backstabbed(attacker_pos: Vector3 = Vector3.INF, weapon_id: String = "") -> bool:
+	return is_unaware_for_backstab(attacker_pos, weapon_id)
+
+
+func apply_combat_stagger(
+	duration: float = 0.85,
+	slow_ratio: float = 0.60,
+	knockback_dir: Vector3 = Vector3.ZERO,
+	_interrupt_call_sec: float = 0.0
+) -> Dictionary:
+	if state in [State.KNOCKED_OUT, State.ELIMINATED]:
+		return {"handled": false, "incapacitated": true}
+	if state == State.ASLEEP_BAITED:
+		sleep_timer = 0.0
+		_set_state(State.PATROL)
+	_visual_pose_settled = false
+	var eff_dur: float = clampf(duration, 0.15, 2.50)
+	var eff_slow: float = clampf(slow_ratio, 0.25, 0.85)
+	_combat_stagger_timer = maxf(_combat_stagger_timer, eff_dur)
+	_combat_stagger_duration = maxf(_combat_stagger_duration, eff_dur)
+	_combat_stagger_slow_ratio = maxf(_combat_stagger_slow_ratio, eff_slow)
+	_hit_flinch_timer = maxf(_hit_flinch_timer, 0.24)
+	bite_cooldown_timer = maxf(bite_cooldown_timer, minf(eff_dur * 0.55, 0.65))
+
+	var flat_kb := Vector3(knockback_dir.x, 0.0, knockback_dir.z)
+	if flat_kb.length_squared() > 0.0004:
+		_apply_dog_hit_stagger(flat_kb)
+		if visual_root != null:
+			var b: Basis = visual_root.global_transform.basis if visual_root.is_inside_tree() else (transform.basis * visual_root.transform.basis)
+			var right := Vector3(b.x.x, 0.0, b.x.z)
+			_stumble_lean_roll = -1.0 if (right.length_squared() > 0.0004 and right.normalized().dot(flat_kb.normalized()) > 0.0) else 1.0
+	else:
+		_stumble_lean_roll = -_stumble_lean_roll
+
+	if _can_send_rpc() and multiplayer.is_server():
+		_rpc_sync_dog_combat_stagger.rpc(eff_dur, eff_slow, flat_kb)
+
+	combat_stagger_applied.emit(self, eff_dur, eff_slow)
+	return {
+		"handled": true,
+		"staggered": true,
+		"duration": eff_dur,
+		"slow_ratio": eff_slow,
+		"call_interrupted": false,
+	}
+
+
+func receive_shove_impact(
+	shove_dir: Vector3,
+	attacker_peer_id: int = 1,
+	from_behind: bool = false
+) -> Dictionary:
+	if state in [State.KNOCKED_OUT, State.ELIMINATED]:
+		_apply_impulse(shove_dir * 2.0)
+		return {"handled": true, "already_incapacitated": true, "state": state}
+
+	if should_forward_client_action_to_host():
+		if _can_send_rpc():
+			_rpc_request_dog_shove_impact.rpc_id(1, shove_dir, attacker_peer_id, from_behind)
+		return {"handled": true, "forwarded_to_host": true}
+
+	var flat_dir := Vector3(shove_dir.x, 0.0, shove_dir.z)
+	if flat_dir.length_squared() < 0.0004:
+		flat_dir = Vector3.BACK
+	else:
+		flat_dir = flat_dir.normalized()
+
+	var eff_behind: bool = from_behind
+	if not eff_behind and visual_root != null:
+		var b: Basis = visual_root.global_transform.basis if visual_root.is_inside_tree() else (transform.basis * visual_root.transform.basis)
+		var dog_fwd := Vector3(-b.z.x, 0.0, -b.z.z)
+		if dog_fwd.length_squared() > 0.0004 and dog_fwd.normalized().dot(flat_dir) >= 0.15:
+			eff_behind = true
+
+	var pos: Vector3 = _safe_world_pos()
+	if state == State.ASLEEP_BAITED:
+		sleep_timer = 0.0
+		_set_state(State.PATROL)
+
+	_play_sfx_3d("shove_thud", pos, -1.0)
+	_play_sfx_3d("dog_growl", pos, -2.0)
+
+	var stag_dur: float = 1.45 if eff_behind else 1.15
+	var slow_r: float = 0.75 if eff_behind else 0.70
+	var kb_mag: float = 1.25 if eff_behind else 1.10
+	apply_combat_stagger(stag_dur, slow_r, flat_dir * kb_mag, 0.0)
+	ko_hp = maxf(1.0, ko_hp - (16.0 if eff_behind else 11.0))
+	_aggro_attacker_peer(attacker_peer_id)
+
+	shove_impact_received.emit(self, flat_dir, attacker_peer_id, eff_behind)
+	return {
+		"handled": true,
+		"staggered": true,
+		"from_behind": eff_behind,
+		"stagger_duration": stag_dur,
+		"slow_ratio": slow_r,
+		"call_interrupted": false,
+		"state": state,
+		"knocked_out": is_knocked_out(),
+	}
+
+
+func apply_shove_impact(
+	shove_dir: Vector3,
+	attacker_peer_id: int = 1,
+	from_behind: bool = false
+) -> Dictionary:
+	return receive_shove_impact(shove_dir, attacker_peer_id, from_behind)
+
+
+func are_ko_dizzy_stars_visible() -> bool:
+	return _ko_stars_root != null and is_instance_valid(_ko_stars_root) and _ko_stars_root.visible
+
+
+func _ensure_ko_dizzy_stars() -> void:
+	if _ko_stars_root != null and is_instance_valid(_ko_stars_root):
+		return
+	_ko_stars_root = Node3D.new()
+	_ko_stars_root.name = "KODizzyStars"
+	_ko_stars_root.position = Vector3(0.0, 0.46, 0.0)
+	_ko_stars_root.visible = false
+	add_child(_ko_stars_root)
+
+	var star_mat := StandardMaterial3D.new()
+	star_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	star_mat.albedo_color = Color(1.0, 0.88, 0.24, 0.92)
+	star_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	star_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+
+	var star_box := BoxMesh.new()
+	star_box.size = Vector3(0.050, 0.050, 0.015)
+
+	for i: int in range(3):
+		var star_mi := MeshInstance3D.new()
+		star_mi.name = "KOStar%d" % i
+		star_mi.mesh = star_box
+		star_mi.material_override = star_mat
+		star_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		star_mi.visibility_range_end = 22.0
+		star_mi.visibility_range_end_margin = 2.0
+		star_mi.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_SELF
+		var ang: float = float(i) * (TAU / 3.0)
+		star_mi.position = Vector3(cos(ang) * 0.19, sin(ang * 2.0) * 0.018, sin(ang) * 0.19)
+		star_mi.rotation = Vector3(deg_to_rad(25.0), ang, deg_to_rad(45.0))
+		_ko_stars_root.add_child(star_mi)
+
+
+func _update_ko_dizzy_stars(delta: float) -> void:
+	var show_stars: bool = (state == State.KNOCKED_OUT and not is_hidden_in_cover)
+	if not show_stars:
+		if _ko_stars_root != null and is_instance_valid(_ko_stars_root):
+			_ko_stars_root.visible = false
+		return
+	_ensure_ko_dizzy_stars()
+	if _ko_stars_root == null or not is_instance_valid(_ko_stars_root):
+		return
+	_ko_stars_root.visible = true
+	if head_hitbox != null and head_hitbox.is_inside_tree() and is_inside_tree():
+		var local_hd: Vector3 = to_local(head_hitbox.global_position)
+		_ko_stars_root.position = Vector3(local_hd.x, maxf(local_hd.y + 0.24, 0.34), local_hd.z)
+	else:
+		_ko_stars_root.position = Vector3(0.0, 0.46, 0.0)
+	_ko_stars_phase = fmod(_ko_stars_phase + maxf(delta, 0.0) * 3.1, TAU)
+	_ko_stars_root.rotation.y = _ko_stars_phase
+
+
+func _free_ko_dizzy_stars() -> void:
+	if _ko_stars_root != null and is_instance_valid(_ko_stars_root):
+		if _ko_stars_root.get_parent() != null:
+			_ko_stars_root.get_parent().remove_child(_ko_stars_root)
+		_ko_stars_root.free()
+	_ko_stars_root = null
 
 
 ## Ping Highlight, Procedural 4-Leg Trot + Tail Wag, Curled Sleep & Hitbox Sync
@@ -1908,11 +2231,17 @@ func _update_procedural_dog_pose(delta: float, horiz_spd: float) -> void:
 	if _tail != null:
 		_tail.rotation = _get_rest_rot(_tail) + Vector3(0.0, 0.0, sin(_tail_phase) * deg_to_rad(wag_amp_deg))
 
-	# 3. Head Sniff Pitch, Hit-Flinch & Jaw Bark/Bite/Chomp Snap
+	# 3. Head Sniff Pitch, Hit-Flinch, Combat Stumble Lean & Jaw Bark/Bite/Chomp Snap
 	var flinch_pitch: float = deg_to_rad(-18.0) * sin(clampf(_hit_flinch_timer / 0.18, 0.0, 1.0) * PI)
+	var stumble_w: float = clampf(_combat_stagger_timer / maxf(_combat_stagger_duration, 0.20), 0.0, 1.0) if _combat_stagger_timer > 0.0 else 0.0
+	var stumble_osc: float = sin((1.0 - stumble_w) * PI * 2.4) * 0.35 + 0.65
+	var stumble_roll: float = deg_to_rad(13.0) * _stumble_lean_roll * stumble_w * stumble_osc
+	var stumble_pitch: float = deg_to_rad(-10.0) * stumble_w * stumble_osc
+	if visual_root != null:
+		visual_root.rotation.z = stumble_roll * 0.65
 	if _dog_torso != null:
 		var bob_pitch: float = sin(_trot_phase * 2.0) * deg_to_rad(2.2) * clampf(horiz_spd / 4.5, 0.0, 1.0)
-		_dog_torso.rotation = _get_rest_rot(_dog_torso) + Vector3(bob_pitch + flinch_pitch * 0.5, 0.0, 0.0)
+		_dog_torso.rotation = _get_rest_rot(_dog_torso) + Vector3(bob_pitch + flinch_pitch * 0.5 + stumble_pitch, 0.0, stumble_roll)
 
 	if _dog_head != null:
 		var head_pitch_deg: float = 0.0
@@ -2049,12 +2378,22 @@ func _apply_dog_hit_stagger(stagger_impulse: Vector3) -> void:
 	var flat: Vector3 = Vector3(stagger_impulse.x, 0.0, stagger_impulse.z)
 	if flat.length_squared() <= 0.0004:
 		return
-	if flat.length() > 3.4:
-		flat = flat.normalized() * 3.4
-	_hit_stagger_vel = flat
+	if flat.length() > 1.25:
+		flat = flat.normalized() * 1.25
+	var now_ms: int = Time.get_ticks_msec()
+	if (now_ms - _last_stagger_kb_msec) < 65:
+		if flat.length_squared() > _hit_stagger_vel.length_squared():
+			_hit_stagger_vel = flat
+	else:
+		_last_stagger_kb_msec = now_ms
+		_hit_stagger_vel = flat
 	_hit_stagger_timer = 0.22
-	velocity.x += flat.x * 0.65
-	velocity.z += flat.z * 0.65
+	var cur_h := Vector3(velocity.x, 0.0, velocity.z)
+	var blended_h: Vector3 = cur_h * 0.30 + _hit_stagger_vel
+	if blended_h.length() > 1.55:
+		blended_h = blended_h.normalized() * 1.55
+	velocity.x = blended_h.x
+	velocity.z = blended_h.z
 
 
 func _clamp_floorless_elevation() -> void:
@@ -2129,9 +2468,19 @@ func _move_toward_point(target_pos: Vector3, move_spd: float, delta: float) -> f
 		return raw_direct_dist
 
 	var desired_dir: Vector3 = _compute_steered_dir(eff_target, flat_delta / direct_dist, delta)
-	var stag_damp: float = 0.45 if _hit_stagger_timer > 0.0 else 1.0
+	var stag_damp: float = (
+		get_combat_stagger_speed_multiplier()
+		if _combat_stagger_timer > 0.0
+		else (0.45 if _hit_stagger_timer > 0.0 else 1.0)
+	)
 	velocity.x = desired_dir.x * move_spd * stag_damp + _hit_stagger_vel.x
 	velocity.z = desired_dir.z * move_spd * stag_damp + _hit_stagger_vel.z
+	if _combat_stagger_timer > 0.0 or _hit_stagger_timer > 0.0:
+		var dog_stag_h := Vector2(velocity.x, velocity.z)
+		if dog_stag_h.length() > 1.55:
+			dog_stag_h = dog_stag_h.normalized() * 1.55
+			velocity.x = dog_stag_h.x
+			velocity.z = dog_stag_h.y
 
 	if visual_root != null and not is_incapacitated() and desired_dir.length_squared() > 0.001:
 		var target_yaw: float = atan2(-desired_dir.x, -desired_dir.z) - rotation.y
@@ -2289,6 +2638,9 @@ func _set_state(new_state: State) -> void:
 	state = new_state
 	_visual_pose_settled = false
 	_cached_open_yard_player = null
+	if new_state == State.KNOCKED_OUT:
+		_ensure_ko_dizzy_stars()
+	_update_ko_dizzy_stars(0.0)
 	_update_sleep_visuals()
 	_update_suspicion_billboard()
 	state_changed.emit(prev, int(new_state))
@@ -2406,20 +2758,59 @@ func _rpc_apply_client_weapon_hit(
 	is_headshot: bool,
 	attacker_peer_id: int,
 	impulse: Vector3,
-	shot_id: int
+	shot_id: int,
+	is_backstab: bool = false,
+	is_heavy_swing: bool = false,
+	raw_damage: float = -1.0
 ) -> void:
 	if not is_network_authority():
 		return
 	var box: NPCHitbox3D = head_hitbox if is_headshot else body_hitbox
 	if box != null:
-		box.take_weapon_hit({
+		var hinfo: Dictionary = {
 			"weapon_id": weapon_id,
 			"is_headshot": is_headshot,
 			"peer_id": attacker_peer_id,
 			"impulse": impulse,
 			"shot_id": shot_id,
+			"is_backstab": is_backstab,
+			"is_heavy_swing": is_heavy_swing,
 			"_from_network_rpc": true,
-		})
+		}
+		if raw_damage > 0.0:
+			hinfo["damage"] = raw_damage
+		box.take_weapon_hit(hinfo)
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _rpc_request_dog_shove_impact(
+	shove_dir: Vector3,
+	requester_peer_id: int,
+	from_behind: bool
+) -> void:
+	if not is_network_authority() or state in [State.KNOCKED_OUT, State.ELIMINATED]:
+		return
+	var sender: int = multiplayer.get_remote_sender_id() if multiplayer != null else requester_peer_id
+	var pid: int = sender if sender > 0 else requester_peer_id
+	for p: Node3D in _get_all_player_nodes():
+		var p_pid: int = int(p.get("peer_id")) if ("peer_id" in p and p.get("peer_id") != null) else 1
+		if p_pid == pid and is_inside_tree() and p.global_position.distance_to(global_position) > 6.5:
+			return
+	receive_shove_impact(shove_dir, pid, from_behind)
+
+
+@rpc("authority", "call_remote", "unreliable")
+func _rpc_sync_dog_combat_stagger(
+	duration: float,
+	slow_ratio: float,
+	knockback_dir: Vector3
+) -> void:
+	_combat_stagger_timer = maxf(_combat_stagger_timer, clampf(duration, 0.15, 2.50))
+	_combat_stagger_duration = maxf(_combat_stagger_duration, _combat_stagger_timer)
+	_combat_stagger_slow_ratio = maxf(_combat_stagger_slow_ratio, clampf(slow_ratio, 0.25, 0.85))
+	_hit_flinch_timer = maxf(_hit_flinch_timer, 0.22)
+	if knockback_dir.length_squared() > 0.0004:
+		_stumble_lean_roll = -_stumble_lean_roll
 
 
 @rpc("any_peer", "call_remote", "reliable")

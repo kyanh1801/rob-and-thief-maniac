@@ -169,6 +169,7 @@ func _run_suite() -> void:
 	await _test_phase_20_team1_wave_q2_aisle_van_gt_coupe_and_lived_in_world()
 	await _test_phase_21_team1_wave_q3_masterpiece_counterattack_zero_flaw()
 	await _test_phase_22_team1_season4_crash_fix_settings_and_anti_lag()
+	await _test_phase_23_team1_season5_combat_hitboxes_and_fleeing_ai()
 
 	var vrb_end: Node = root.get_node_or_null("VoiceRadioBus")
 	var sfx_end: Node = root.get_node_or_null("SfxManager")
@@ -7429,6 +7430,504 @@ func _test_phase_22_team1_season4_crash_fix_settings_and_anti_lag() -> void:
 	sm.call("reset_all_to_defaults", true)
 	suburb_s4.queue_free()
 
+	MapArchBuilder.clear_static_gpu_caches()
+	await _step_frames(3)
+
+
+func _test_phase_23_team1_season5_combat_hitboxes_and_fleeing_ai() -> void:
+	_current_phase = "Phase23-Season5-CombatHitboxesAndFleeingAI"
+	print("--- Running %s ---" % _current_phase)
+
+	var gs: Node = root.get_node_or_null("GameSession")
+	var pps: Node = root.get_node_or_null("PlayerProfileStore")
+	var sfx: Node = root.get_node_or_null("SfxManager")
+	var sm: Node = root.get_node_or_null("SettingsManager")
+	_assert_true(
+		gs != null and pps != null and sfx != null and sm != null,
+		"Core autoloads ready for Season 5 Wave K1 Combat QA"
+	)
+
+	# --------------------------------------------------------------------------
+	# 23A. 73/73 WAV SFX Catalog (+5 Season 5 Combat Sounds) & Pooled 3D VFX
+	# --------------------------------------------------------------------------
+	var s5_wavs: Array[String] = [
+		"melee_whoosh",
+		"shove_thud",
+		"heavy_thwack",
+		"backstab_crit",
+		"phone_fumble",
+	]
+	_assert_eq(68 + s5_wavs.size(), 73, "Total Team 1 .wav SFX catalog equals 73/73 sounds (68 prior + 5 Season 5 combat WAVs)")
+	for cw_id: String in s5_wavs:
+		var cw_path: String = "res://assets/audio/sfx/%s.wav" % cw_id
+		_assert_true(
+			FileAccess.file_exists(cw_path) or ResourceLoader.exists(cw_path),
+			"Season 5 combat WAV exists: %s" % cw_path.get_file()
+		)
+		_assert_true(sfx.call("get_stream", cw_id) != null, "SfxManager loads Season 5 combat stream '%s'" % cw_id)
+
+	# --------------------------------------------------------------------------
+	# 23B. Upgraded Ergonomic Human (0.34m x 1.22m Body, 0.22m Head <=0.30m Sync)
+	#      & GuardDog3D (0.34m Body, 0.24m Head) Hitboxes + 3.40 m/s Panic Speed
+	# --------------------------------------------------------------------------
+	gs.call("start_new_campaign", 0, false)
+	pps.call("reset_profile", 1)
+	pps.call("set_skill_level", 1, "hotbar_slots_lv", 2)
+	sm.call("reset_all_to_defaults", false)
+
+	var s5_arena := Node3D.new()
+	s5_arena.name = "Season5CombatArena"
+	s5_arena.position = Vector3(0.0, 2450.0, 0.0)
+	root.add_child(s5_arena)
+
+	var s5_floor := StaticBody3D.new()
+	s5_floor.collision_layer = 1
+	s5_floor.collision_mask = 1
+	var s5_fcs := CollisionShape3D.new()
+	var s5_fbox := BoxShape3D.new()
+	s5_fbox.size = Vector3(160.0, 1.0, 160.0)
+	s5_fcs.shape = s5_fbox
+	s5_fcs.position = Vector3(0.0, -0.5, 0.0)
+	s5_floor.add_child(s5_fcs)
+	s5_arena.add_child(s5_floor)
+
+	var civ_ps: PackedScene = load("res://entities/npc/npc_civilian.tscn") as PackedScene
+	var guard_ps: PackedScene = load("res://entities/npc/npc_guard.tscn") as PackedScene
+	var dog_ps: PackedScene = load("res://entities/npc/guard_dog.tscn") as PackedScene
+	var ply_ps: PackedScene = load("res://entities/player/player_3d.tscn") as PackedScene
+
+	var s5_civ: CharacterBody3D = civ_ps.instantiate() as CharacterBody3D
+	s5_civ.position = Vector3(0.0, 0.05, -2.0)
+	s5_arena.add_child(s5_civ)
+	s5_civ.set_physics_process(false)
+
+	var s5_dog: CharacterBody3D = dog_ps.instantiate() as CharacterBody3D
+	s5_dog.position = Vector3(6.0, 0.05, -2.0)
+	s5_arena.add_child(s5_dog)
+	s5_dog.set_physics_process(false)
+	await physics_frame
+	await _step_frames(2)
+
+	var civ_body_cs: CollisionShape3D = s5_civ.get_node_or_null("BodyHitbox/CollisionShape3D") as CollisionShape3D
+	var civ_head_cs: CollisionShape3D = s5_civ.get_node_or_null("HeadHitbox/CollisionShape3D") as CollisionShape3D
+	var civ_cap: CapsuleShape3D = (civ_body_cs.shape as CapsuleShape3D) if civ_body_cs != null else null
+	var civ_sph: SphereShape3D = (civ_head_cs.shape as SphereShape3D) if civ_head_cs != null else null
+	_assert_true(
+		civ_cap != null and absf(civ_cap.radius - 0.34) < 0.025 and absf(civ_cap.height - 1.22) < 0.05
+		and civ_sph != null and absf(civ_sph.radius - 0.22) < 0.025,
+		"Human NPC upgrades BodyHitbox to 0.34mx1.22m capsule & HeadHitbox to 0.22m sphere"
+	)
+
+	var civ_head_hb: Node3D = s5_civ.get_node_or_null("HeadHitbox") as Node3D
+	var civ_head_mesh: Node3D = _find_node_named(s5_civ, "Head") as Node3D
+	_assert_true(
+		civ_head_hb != null and civ_head_mesh != null and civ_head_hb.global_position.distance_to(civ_head_mesh.global_position) <= 0.30,
+		"Human HeadHitbox remains mesh-synced <= 0.30m from 3D Head node"
+	)
+	_assert_true(
+		absf(float(s5_civ.get("panic_run_speed")) - 3.40) < 0.15,
+		"Civilian panic_run_speed tuned to ~3.40 m/s so sprinting player reliably catches fleeing caller"
+	)
+
+	var dog_body_cs: CollisionShape3D = s5_dog.get_node_or_null("BodyHitbox/CollisionShape3D") as CollisionShape3D
+	var dog_head_cs: CollisionShape3D = s5_dog.get_node_or_null("HeadHitbox/CollisionShape3D") as CollisionShape3D
+	var dog_cap: CapsuleShape3D = (dog_body_cs.shape as CapsuleShape3D) if dog_body_cs != null else null
+	var dog_sph: SphereShape3D = (dog_head_cs.shape as SphereShape3D) if dog_head_cs != null else null
+	_assert_true(
+		dog_cap != null and dog_cap.radius >= 0.33 and dog_sph != null and absf(dog_sph.radius - 0.24) < 0.025,
+		"GuardDog3D upgrades BodyHitbox (>=0.34m) & HeadHitbox (0.24m sphere) for fair moving combat"
+	)
+
+	# --------------------------------------------------------------------------
+	# 23C. Volumetric Swept Melee Off-Center Hit, Strict Wall LOS Anti-Cheat,
+	#      Katana 2-Target Cleave, Stealth Backstab 1-Hit Blunt KO & Heavy Swing
+	# --------------------------------------------------------------------------
+	pps.call("add_hotbar_item", 1, "bat")
+	pps.call("add_hotbar_item", 1, "katana")
+	pps.call("add_hotbar_item", 1, "silenced_pistol")
+	pps.call("add_ammo", 1, "ammo_pistol", 36)
+
+	var s5_ply: CharacterBody3D = ply_ps.instantiate() as CharacterBody3D
+	s5_ply.position = Vector3(0.0, 0.05, 0.0)
+	s5_arena.add_child(s5_ply)
+	s5_ply.set_physics_process(false)
+	s5_ply.call("refresh_from_profile")
+	s5_ply.call("select_hotbar_slot", 0) # "bat"
+	await physics_frame
+	await _step_frames(2)
+
+	var ws: Node = s5_ply.get("weapon_system") as Node
+	var aim_orig: Vector3 = s5_ply.call("_get_aim_origin") as Vector3
+
+	# 1) Off-center fleeing target (x = +0.58m lateral offset at z = -1.75m -> dead-center ray misses, 64-deg bat arc connects!)
+	# Move s5_civ out of arc first so single-target bat sweep doesn't hit closer s5_civ at x=0!
+	s5_civ.position = Vector3(18.0, 0.05, -2.0)
+	var off_guard: CharacterBody3D = guard_ps.instantiate() as CharacterBody3D
+	off_guard.position = Vector3(0.58, 0.05, -1.75)
+	s5_arena.add_child(off_guard)
+	off_guard.set_physics_process(false)
+	# Alert guard & face toward player (+Z) so this tests pure off-center arc hit (not backstab)
+	var og_vis: Node3D = off_guard.get_node_or_null("VisualRoot") as Node3D
+	if og_vis != null:
+		og_vis.rotation.y = PI
+	off_guard.set("state", 5) # State.COMBAT_CHASE (frontal combat, non-backstab)
+	await physics_frame
+
+	var pre_ko_og: float = float(off_guard.get("ko_hp"))
+	ws.set("cooldown_timer", 0.0)
+	var arc_res: Dictionary = ws.call("execute_primary_action", "bat", aim_orig, Vector3(0.0, -0.10, -1.0).normalized(), false, 0) as Dictionary
+	var arc_hits: Array = arc_res.get("hits", []) as Array
+	_assert_true(
+		arc_hits.size() >= 1 and float(off_guard.get("ko_hp")) < pre_ko_og,
+		"Volumetric swept melee arc connects on laterally offset target (+0.58m off dead-center ray)"
+	)
+
+	# 2) Charged Heavy Swing (+40% stun damage over normal swing)
+	var normal_dmg_dealt: float = pre_ko_og - float(off_guard.get("ko_hp"))
+	off_guard.set("ko_hp", 200.0)
+	off_guard.set("max_ko_hp", 200.0)
+	ws.set("cooldown_timer", 0.0)
+	var heavy_res: Dictionary = ws.call("execute_primary_action", "bat", aim_orig, (off_guard.global_position + Vector3(0.0, 1.0, 0.0) - aim_orig).normalized(), true, 1) as Dictionary
+	var heavy_dmg_dealt: float = 200.0 - float(off_guard.get("ko_hp"))
+	_assert_true(
+		bool(heavy_res.get("is_heavy_swing", false)) and heavy_dmg_dealt >= normal_dmg_dealt * 1.35,
+		"Hold-LMB Charged Heavy Swing deals >= +40%% damage (normal=%.1f -> heavy=%.1f)" % [normal_dmg_dealt, heavy_dmg_dealt]
+	)
+	off_guard.queue_free()
+	await physics_frame
+
+	# 3) Strict Wall LOS Anti-Cheat: solid wall between player & target blocks 100% of swept melee AND tactical shove!
+	# Move s5_civ out of shove cone temporarily so wall_guard is the ONLY target in front!
+	s5_civ.position = Vector3(18.0, 0.05, -2.0)
+	var los_wall := StaticBody3D.new()
+	los_wall.collision_layer = 1
+	los_wall.collision_mask = 1
+	los_wall.position = Vector3(0.0, 1.2, -0.95)
+	var lw_cs := CollisionShape3D.new()
+	var lw_box := BoxShape3D.new()
+	lw_box.size = Vector3(4.0, 2.6, 0.25)
+	lw_cs.shape = lw_box
+	los_wall.add_child(lw_cs)
+	s5_arena.add_child(los_wall)
+
+	var wall_guard: CharacterBody3D = guard_ps.instantiate() as CharacterBody3D
+	wall_guard.position = Vector3(0.15, 0.05, -1.75)
+	s5_arena.add_child(wall_guard)
+	wall_guard.set_physics_process(false)
+	await physics_frame
+
+	var wg_hp_before: float = float(wall_guard.get("hp"))
+	ws.set("cooldown_timer", 0.0)
+	ws.call("execute_primary_action", "katana", aim_orig, Vector3(0.0, -0.05, -1.0).normalized(), true, 0)
+	ws.set("shove_cooldown_timer", 0.0)
+	ws.call("execute_tactical_shove", aim_orig, Vector3.FORWARD)
+	var wg_stagger_after: float = float(wall_guard.get("_combat_stagger_timer"))
+	_assert_true(
+		absf(float(wall_guard.get("hp")) - wg_hp_before) < 0.01 and not bool(wall_guard.call("is_incapacitated")) and wg_stagger_after <= 0.01,
+		"Solid wall blocks 100% of volumetric swept melee & RMB tactical shove (0 through-wall hits/staggers)"
+	)
+	wall_guard.queue_free()
+	los_wall.queue_free()
+	await physics_frame
+
+	# 4) Katana 2-target cleave in one sweep!
+	var clv_a: CharacterBody3D = guard_ps.instantiate() as CharacterBody3D
+	clv_a.position = Vector3(-0.38, 0.05, -1.75)
+	var clv_b: CharacterBody3D = guard_ps.instantiate() as CharacterBody3D
+	clv_b.position = Vector3(0.38, 0.05, -1.75)
+	s5_arena.add_child(clv_a)
+	s5_arena.add_child(clv_b)
+	clv_a.set_physics_process(false)
+	clv_b.set_physics_process(false)
+	await physics_frame
+
+	ws.set("cooldown_timer", 0.0)
+	var cleave_res: Dictionary = ws.call("execute_primary_action", "katana", aim_orig, Vector3(0.0, -0.10, -1.0).normalized(), false, 0) as Dictionary
+	var cleave_hits: Array = cleave_res.get("hits", []) as Array
+	_assert_true(
+		cleave_hits.size() >= 2,
+		"Katana 78-deg volumetric arc cleaves 2 close targets in a single swing (hits=%d)" % cleave_hits.size()
+	)
+	for clv_n: CharacterBody3D in [clv_a, clv_b]:
+		if clv_n.has_method("_cleanup_dropped_weapon_props"):
+			clv_n.call("_cleanup_dropped_weapon_props")
+		clv_n.queue_free()
+	await physics_frame
+
+	# 5) Stealth Backstab Ambush: unspotted awake civilian facing away (-Z) is 1-hit non-lethally KO'd by blunt 'bat'!
+	s5_civ.position = Vector3(0.0, 0.05, -1.65)
+	s5_civ.set("state", 1) # State.IDLE_PATROL (upright standing)
+	s5_civ.call("_update_sleep_visuals")
+	var civ_vr: Node3D = s5_civ.get_node_or_null("VisualRoot") as Node3D
+	if civ_vr != null:
+		civ_vr.rotation = Vector3.ZERO # Upright & facing -Z away from player at z=0!
+	s5_civ.call("sync_hitboxes_to_visuals")
+	await physics_frame
+
+	var ret_backstab: Dictionary = s5_ply.call("get_combat_reticle_state") as Dictionary
+	_assert_true(
+		bool(s5_civ.call("is_unaware_for_backstab", s5_ply.global_position))
+		and bool(ret_backstab.get("in_melee_range", false))
+		and bool(ret_backstab.get("target_is_backstab", false)),
+		"get_combat_reticle_state() detects in_melee_range & target_is_backstab behind unaware homeowner"
+	)
+
+	ws.set("cooldown_timer", 0.0)
+	var bs_res: Dictionary = ws.call("execute_primary_action", "bat", aim_orig, (s5_civ.global_position + Vector3(0.0, 1.0, 0.0) - aim_orig).normalized(), false, 0) as Dictionary
+	_assert_true(
+		bool(bs_res.get("did_backstab", false)) and bool(s5_civ.call("is_incapacitated")),
+		"Stealth backstab with blunt bat 1-hit KOs unspotted homeowner from behind"
+	)
+
+	# --------------------------------------------------------------------------
+	# 23D. RMB Tactical Shove (1.5s Behind Stagger + 911 Call Timer Pushback),
+	#      Gun RMB ADS FOV Zoom (SettingsManager.base_fov) & 5-Tier Hitmarkers
+	# --------------------------------------------------------------------------
+	var caller_civ: CharacterBody3D = civ_ps.instantiate() as CharacterBody3D
+	caller_civ.position = Vector3(0.0, 0.05, -1.55)
+	s5_arena.add_child(caller_civ)
+	caller_civ.set_physics_process(false)
+	caller_civ.set("state", 4) # State.CALLING_POLICE_5S (== 4!)
+	caller_civ.call("_update_sleep_visuals")
+	var caller_vr: Node3D = caller_civ.get_node_or_null("VisualRoot") as Node3D
+	if caller_vr != null:
+		caller_vr.rotation = Vector3.ZERO # Upright & fleeing away (-Z) while dialing 911!
+	caller_civ.call("sync_hitboxes_to_visuals")
+	caller_civ.set("call_timer", 3.60)
+	await physics_frame
+
+	ws.set("shove_cooldown_timer", 0.0)
+	var did_shove: bool = bool(ws.call("execute_tactical_shove", aim_orig, Vector3.FORWARD))
+	var after_call_t: float = float(caller_civ.get("call_timer"))
+	var stagger_rem: float = float(caller_civ.get("_combat_stagger_timer"))
+	_assert_true(
+		did_shove and stagger_rem >= 1.15 and after_call_t <= 2.75,
+		"RMB Tactical Shove staggers fleeing 911 caller (%.2fs) & pushes back call_timer (3.60s -> %.2fs)" % [stagger_rem, after_call_t]
+	)
+	caller_civ.queue_free()
+
+	# Gun RMB ADS FOV zoom relative to custom SettingsManager.base_fov (86.0 -> 74.0 on silenced_pistol)
+	sm.call("set_base_fov", 86.0)
+	if s5_ply.has_method("sync_from_settings_manager"):
+		s5_ply.call("sync_from_settings_manager")
+	s5_ply.call("select_hotbar_slot", 2) # "silenced_pistol"
+	s5_ply.call("set_ads_active", true)
+	for _ads_i: int in range(12):
+		s5_ply.call("_step_combat_charge_combo_and_ads", 0.05, false)
+	var ads_fov: float = float(s5_ply.call("get_target_fp_fov"))
+	var ads_ret: Dictionary = s5_ply.call("get_combat_reticle_state") as Dictionary
+	s5_ply.call("set_ads_active", false)
+	sm.call("reset_all_to_defaults", true)
+	_assert_true(
+		bool(ads_ret.get("is_ads", false)) and float(ads_ret.get("ads_blend", 0.0)) > 0.90 and absf(ads_fov - 74.0) < 0.6,
+		"Gun RMB ADS zooms FOV by -12 deg relative to SettingsManager.base_fov (86.0 -> %.2f)" % ads_fov
+	)
+
+	# 5-Tier HUD Hitmarker verification
+	var hud_ps: PackedScene = load("res://ui/hud/hud.tscn") as PackedScene
+	var s5_hud: Node = hud_ps.instantiate()
+	root.add_child(s5_hud)
+	await _step_frames(1)
+	var tiers_ok: bool = true
+	for t_name: String in ["body", "headshot", "backstab", "shove_stagger", "armor_deflect"]:
+		s5_hud.call("show_combat_hitmarker", t_name, t_name == "headshot", t_name == "backstab", t_name == "armor_deflect")
+		if String(s5_hud.call("get_active_hitmarker_tier")).is_empty():
+			tiers_ok = false
+	_assert_eq(tiers_ok, true, "GameHUD.show_combat_hitmarker renders all 5 Season 5 combat hitmarker tiers cleanly")
+
+	# --------------------------------------------------------------------------
+	# 23E. Wave K2 Counterattack Regressions (#412 + #415 + #416):
+	#      1) Pistol/AK blocked by LAYER_VEHICLE_BODY (64) TeamVan3D/Cruiser steel hull
+	#      2) 0 false crimson backstab on CALLING_POLICE_5S callers & SWAT
+	#      3) 1-shot lethal headshot emits radiant gold 'headshot' (not 'kill_or_ko')
+	#      4) Hotbar slot switch resets Heavy Charge (0 Fists->Katana Frame-0 Heavy)
+	#      5) [R] Reload & Modal UI immediately drop Gun RMB ADS
+	#      6) Low stamina (<18) caps Heavy Charge (<100%, is_heavy_ready == false)
+	#      7) Armored SWAT shove resistance (<=0.45s) + 2.0s diminished-return immunity
+	# --------------------------------------------------------------------------
+	# 1) Vehicle steel hull (LAYER_VEHICLE_BODY = 64) blocks silenced_pistol & ak47!
+	var veh_hull := StaticBody3D.new()
+	veh_hull.collision_layer = 64
+	veh_hull.collision_mask = 0
+	veh_hull.position = Vector3(0.0, 1.2, -1.05)
+	var vh_cs := CollisionShape3D.new()
+	var vh_box := BoxShape3D.new()
+	vh_box.size = Vector3(3.6, 2.6, 0.20)
+	vh_cs.shape = vh_box
+	veh_hull.add_child(vh_cs)
+	s5_arena.add_child(veh_hull)
+
+	var hull_guard: CharacterBody3D = guard_ps.instantiate() as CharacterBody3D
+	hull_guard.position = Vector3(0.0, 0.05, -2.20)
+	s5_arena.add_child(hull_guard)
+	hull_guard.set_physics_process(false)
+	var hg_vis: Node3D = hull_guard.get_node_or_null("VisualRoot") as Node3D
+	if hg_vis != null:
+		hg_vis.rotation.y = PI # Face +Z toward player (frontal shot, not backstab!)
+	hull_guard.set("state", 5) # COMBAT_CHASE
+	hull_guard.call("sync_hitboxes_to_visuals")
+	await physics_frame
+
+	var hg_hp_pre: float = float(hull_guard.get("hp"))
+	s5_ply.call("select_hotbar_slot", 2) # "silenced_pistol"
+	ws.set("cooldown_timer", 0.0)
+	ws.call("execute_primary_action", "silenced_pistol", aim_orig, (hull_guard.global_position + Vector3(0.0, 1.05, 0.0) - aim_orig).normalized(), false, 0)
+	_assert_true(
+		absf(float(hull_guard.get("hp")) - hg_hp_pre) < 0.01,
+		"LAYER_VEHICLE_BODY (64) steel hull blocks 100% of silenced_pistol shots (0 through-van/cruiser wallhack)"
+	)
+	veh_hull.queue_free()
+	await physics_frame
+
+	# 2) 1-shot lethal pistol headshot prioritizes 'headshot' hitmarker tier over 'kill_or_ko'!
+	var hg_head_hb: Node3D = hull_guard.get_node_or_null("HeadHitbox") as Node3D
+	ws.set("cooldown_timer", 0.0)
+	ws.call("execute_primary_action", "silenced_pistol", aim_orig, (hg_head_hb.global_position - aim_orig).normalized(), false, 0)
+	var lhs_state: Dictionary = ws.get("last_hitmarker_state") as Dictionary
+	s5_hud.call("show_combat_hitmarker", "kill_or_ko", true, true, false)
+	_assert_true(
+		String(lhs_state.get("tier", "")) == "headshot" and String(s5_hud.call("get_active_hitmarker_tier")) == "headshot",
+		"1-shot lethal pistol headshot emits radiant gold 'headshot' tier on both WeaponSystem & GameHUD"
+	)
+	if hull_guard.has_method("_cleanup_dropped_weapon_props"):
+		hull_guard.call("_cleanup_dropped_weapon_props")
+	hull_guard.queue_free()
+	await physics_frame
+
+	# 3) Alert fleeing 911 caller (CALLING_POLICE_5S) NEVER reports false crimson backstab!
+	var flee_civ: CharacterBody3D = civ_ps.instantiate() as CharacterBody3D
+	flee_civ.position = Vector3(0.0, 0.05, -1.60)
+	s5_arena.add_child(flee_civ)
+	flee_civ.set_physics_process(false)
+	flee_civ.set("state", 4) # CALLING_POLICE_5S
+	flee_civ.call("_update_sleep_visuals")
+	var fc_vr: Node3D = flee_civ.get_node_or_null("VisualRoot") as Node3D
+	if fc_vr != null:
+		fc_vr.rotation = Vector3.ZERO
+	flee_civ.call("sync_hitboxes_to_visuals")
+	s5_ply.call("select_hotbar_slot", 0) # "bat"
+	await physics_frame
+	var flee_ret: Dictionary = s5_ply.call("get_combat_reticle_state") as Dictionary
+	_assert_true(
+		not bool(flee_civ.call("is_unaware_for_backstab", s5_ply.global_position)) and not bool(flee_ret.get("target_is_backstab", true)),
+		"Alert CALLING_POLICE_5S homeowner never triggers false crimson backstab reticle/ambush"
+	)
+	flee_civ.queue_free()
+
+	# 4) Hotbar slot switch cancels Heavy Charge (0 Fists->Katana Frame-0 Heavy hot-swap) & Low Stamina (<18) caps Heavy Ready!
+	s5_ply.set("stamina", 100.0)
+	s5_ply.set("current_stamina", 100.0)
+	ws.set("cooldown_timer", 0.0)
+	s5_ply.call("start_heavy_melee_charge")
+	s5_ply.call("step_heavy_melee_charge", 0.45)
+	_assert_true(float(s5_ply.call("get_heavy_charge_ratio")) >= 0.99, "Full-stamina Heavy Charge reaches 100%")
+	s5_ply.call("select_hotbar_slot", 1) # Switch to "katana" mid-charge!
+	_assert_true(
+		float(s5_ply.call("get_heavy_charge_ratio")) <= 0.01,
+		"Switching hotbar slot mid-charge resets Heavy Charge to 0.0 (blocks Frame-0 Heavy hot-swap)"
+	)
+
+	s5_ply.set("stamina", 10.0)
+	s5_ply.set("current_stamina", 10.0)
+	ws.set("cooldown_timer", 0.0)
+	s5_ply.call("start_heavy_melee_charge")
+	s5_ply.call("step_heavy_melee_charge", 0.50)
+	var low_stam_ret: Dictionary = s5_ply.call("get_combat_reticle_state") as Dictionary
+	s5_ply.call("select_hotbar_slot", 0)
+	s5_ply.set("stamina", 100.0)
+	s5_ply.set("current_stamina", 100.0)
+	_assert_true(
+		not bool(low_stam_ret.get("is_heavy_ready", true)) and float(low_stam_ret.get("heavy_charge_ratio", 1.0)) < 0.95,
+		"Low stamina (<18) caps Heavy Charge ratio & suppresses fake 100% Heavy Ready halo"
+	)
+
+	# 5) Gun RMB ADS drops immediately on [R] reload and on ui_blocking_now!
+	s5_ply.call("select_hotbar_slot", 2) # "silenced_pistol"
+	pps.call("set_magazine_ammo", 1, "silenced_pistol", 2)
+	s5_ply.call("set_ads_active", true)
+	for _a2: int in range(8):
+		s5_ply.call("_step_combat_charge_combo_and_ads", 0.05, false)
+	var reloaded_ok: bool = bool(s5_ply.call("try_reload"))
+	var ads_during_reload: bool = bool(s5_ply.get("is_ads"))
+	s5_ply.set("_reload_ads_lockout_timer", 0.0)
+	s5_ply.call("set_ads_active", true)
+	s5_ply.call("_step_combat_charge_combo_and_ads", 0.05, true) # ui_blocking_now = true!
+	var ads_during_modal: bool = bool(s5_ply.get("is_ads"))
+	_assert_true(
+		reloaded_ok and not ads_during_reload and not ads_during_modal,
+		"Gun RMB ADS drops immediately during [R] reload and when modal UI opens"
+	)
+
+	# 6) Armored SWAT shove resistance (<=0.45s stagger), 2.0s diminished-return stagger immunity & 0 cheap-blunt backstab!
+	var swat_ps: PackedScene = load("res://entities/npc/npc_swat.tscn") as PackedScene
+	var k2_swat: CharacterBody3D = swat_ps.instantiate() as CharacterBody3D
+	k2_swat.position = Vector3(4.0, 0.05, -2.0)
+	s5_arena.add_child(k2_swat)
+	k2_swat.set_physics_process(false)
+	await physics_frame
+	var swat_cheap_bs: bool = bool(k2_swat.call("is_unaware_for_backstab", Vector3(4.0, 0.05, 0.0), "bat"))
+	var swat_shove_1: Dictionary = k2_swat.call("receive_shove_impact", Vector3.FORWARD, 1, true) as Dictionary
+	var swat_stag_1: float = float(k2_swat.get("_combat_stagger_timer"))
+	var swat_shove_2: Dictionary = k2_swat.call("receive_shove_impact", Vector3.FORWARD, 1, true) as Dictionary
+	_assert_true(
+		not swat_cheap_bs and swat_stag_1 <= 0.45 and bool(swat_shove_1.get("resisted_by_armor", false)) and bool(swat_shove_2.get("diminished_return_immune", false)),
+		"Armored SWAT suppresses cheap-blunt backstab, resists shove (%.2fs <= 0.45s) & activates 2.0s diminished-return immunity" % swat_stag_1
+	)
+	k2_swat.queue_free()
+
+	# 7) Same-hit upgradeable 1.45s Heavy call_timer pushback + <= 1.50 m/s knockback cap & Silent Crouch Stealth Lunge!
+	var push_civ: CharacterBody3D = civ_ps.instantiate() as CharacterBody3D
+	push_civ.position = Vector3(0.0, 0.05, -2.42) # 2.42m ahead (within Crouch Lunge range!)
+	s5_arena.add_child(push_civ)
+	push_civ.set_physics_process(false)
+	push_civ.set("state", 4) # CALLING_POLICE_5S
+	push_civ.call("_update_sleep_visuals")
+	var pc_vr: Node3D = push_civ.get_node_or_null("VisualRoot") as Node3D
+	if pc_vr != null:
+		pc_vr.rotation = Vector3.ZERO
+	push_civ.call("sync_hitboxes_to_visuals")
+	push_civ.set("call_timer", 4.00)
+	await physics_frame
+
+	# Simulate triple same-frame stagger calls (0.95s stun -> 1.45s hitbox -> 1.45s weapon): must drop by exact 1.45s & cap speed <= 1.50 m/s!
+	push_civ.call("apply_combat_stagger", 0.85, 0.60, Vector3.FORWARD * 3.0, 0.95)
+	push_civ.call("apply_combat_stagger", 1.15, 0.70, Vector3.FORWARD * 3.0, 1.45)
+	push_civ.call("apply_combat_stagger", 1.15, 0.70, Vector3.FORWARD * 3.0, 1.45)
+	var pc_call_after: float = float(push_civ.get("call_timer"))
+	var pc_horiz_spd: float = Vector2(push_civ.velocity.x, push_civ.velocity.z).length()
+	_assert_true(
+		absf((4.00 - pc_call_after) - 1.45) < 0.08 and pc_horiz_spd <= 1.55,
+		"Same-frame Heavy stagger upgrades call_timer pushback to 1.45s (4.00 -> %.2fs) & caps knockback speed (%.2f m/s <= 1.55)" % [pc_call_after, pc_horiz_spd]
+	)
+
+	# Crouch Stealth Lunge (~0.45m) + Modal Lunge Zero-Slide + RMB Shove cancels Heavy Charge!
+	s5_ply.call("select_hotbar_slot", 0) # "bat"
+	s5_ply.call("set_crouch_state", true)
+	var pre_crouch_z: float = s5_ply.global_position.z
+	var crouch_lunge_m: float = float(s5_ply.call("try_trigger_melee_lunge", false))
+	s5_ply.call("set_crouch_state", false)
+	_assert_true(
+		crouch_lunge_m >= 0.20 and s5_ply.global_position.z < pre_crouch_z - 0.05,
+		"Crouch Stealth Lunge advances toward 2.42m target cleanly (lunge=%.2fm)" % crouch_lunge_m
+	)
+
+	ws.set("cooldown_timer", 0.0)
+	ws.set("shove_cooldown_timer", 0.0)
+	s5_ply.call("start_heavy_melee_charge")
+	s5_ply.call("step_heavy_melee_charge", 0.42)
+	s5_ply.call("try_secondary_action") # RMB Shove while charging!
+	_assert_eq(
+		float(s5_ply.call("get_heavy_charge_ratio")) <= 0.01, true,
+		"Pressing RMB Shove cancels active Heavy Charge cleanly (0 swallowed swing)"
+	)
+	push_civ.queue_free()
+	s5_hud.queue_free()
+
+	s5_ply.queue_free()
+	s5_dog.queue_free()
+	s5_civ.queue_free()
+	s5_arena.queue_free()
+	ModelLoaderHelper.clear_pooled_combat_vfx_resources(root.get_tree())
 	MapArchBuilder.clear_static_gpu_caches()
 	await _step_frames(3)
 

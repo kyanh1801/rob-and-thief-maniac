@@ -58,6 +58,8 @@ signal missing_vip_loot_noticed(npc: NPCBrain3D, item_id: String, pedestal_pos: 
 signal hourly_routine_started(npc: NPCBrain3D, hour: int, target_pos: Vector3)
 signal hourly_routine_completed(npc: NPCBrain3D, hour: int)
 signal vehicle_impact_received(npc: NPCBrain3D, impulse: Vector3, damage: float, by_peer_id: int)
+signal combat_stagger_applied(npc: NPCBrain3D, duration: float, slow_ratio: float, call_pushback: float)
+signal shove_impact_received(npc: NPCBrain3D, shove_dir: Vector3, attacker_peer_id: int, from_behind: bool)
 
 @export var role: NPCRole = NPCRole.CIVILIAN
 @export var npc_display_name_vi: String = "Dân Thường"
@@ -76,7 +78,7 @@ signal vehicle_impact_received(npc: NPCBrain3D, impulse: Vector3, damage: float,
 @export var hearing_sensitivity: float = 1.0
 @export var noise_wake_threshold: float = 0.5
 @export var patrol_speed: float = 2.4
-@export var panic_run_speed: float = 4.5
+@export var panic_run_speed: float = 3.40
 @export var chase_speed: float = 4.65
 @export var arrest_range: float = 1.65
 @export var handcuff_windup_duration: float = 1.8
@@ -153,6 +155,17 @@ var _last_ragdoll_impulse: Vector3 = Vector3.ZERO
 var _ragdoll_settle_tween: Tween = null
 var _hit_stagger_timer: float = 0.0
 var _hit_stagger_vel: Vector3 = Vector3.ZERO
+var _combat_stagger_timer: float = 0.0
+var _combat_stagger_duration: float = 0.0
+var _combat_stagger_slow_ratio: float = 0.0
+var _stumble_lean_dir_local: Vector2 = Vector2.ZERO
+var _last_call_interrupt_msec: int = -9999
+var _last_call_interrupt_requested: float = 0.0
+var _last_stagger_kb_msec: int = -9999
+var _swat_shove_dr_timer: float = 0.0
+var _call_fumble_flash_timer: float = 0.0
+var _ko_stars_root: Node3D = null
+var _ko_stars_phase: float = 0.0
 var _ragdoll_wall_bounced: bool = false
 var _dropped_weapon_spawned: bool = false
 var _dropped_weapon_prop: RigidBody3D = null
@@ -213,6 +226,11 @@ var _resolved_waypoints: Array[Vector3] = []
 var _waypoint_index: int = 0
 var _panic_target_pos: Vector3 = Vector3.ZERO
 var _panic_retarget_timer: float = 0.0
+var _panic_vel_horiz: Vector3 = Vector3.ZERO
+var _panic_move_dir: Vector3 = Vector3.FORWARD
+var _panic_turn_slow_timer: float = 0.0
+var _panic_hesitate_timer: float = 0.0
+var _panic_glance_cooldown: float = 0.0
 var _spawn_origin: Vector3 = Vector3.ZERO
 var _recent_shot_ids: Array[int] = []
 var _ping_overlay_material: StandardMaterial3D = null
@@ -377,6 +395,7 @@ func _ready() -> void:
 
 func _exit_tree() -> void:
 	_cleanup_dropped_weapon_props()
+	_free_ko_dizzy_stars()
 
 
 func _apply_role_defaults() -> void:
@@ -394,6 +413,8 @@ func _apply_role_defaults() -> void:
 				vision_fov_deg = 68.0
 			pursuit_give_up_seconds = 6.5 if is_equal_approx(pursuit_give_up_seconds, 6.5) else pursuit_give_up_seconds
 			patrol_speed = 2.35
+			if is_equal_approx(panic_run_speed, 4.5) or panic_run_speed > 3.60:
+				panic_run_speed = 3.40
 			chase_speed = 4.20
 			add_to_group("npc_civilian")
 		NPCRole.GUARD:
@@ -411,6 +432,8 @@ func _apply_role_defaults() -> void:
 				vision_fov_deg = 72.0
 			pursuit_give_up_seconds = 6.5 if is_equal_approx(pursuit_give_up_seconds, 6.5) else pursuit_give_up_seconds
 			patrol_speed = 2.80
+			if is_equal_approx(panic_run_speed, 4.6) or is_equal_approx(panic_run_speed, 4.5) or panic_run_speed > 3.90:
+				panic_run_speed = 3.70
 			chase_speed = 4.65
 			add_to_group("npc_guard")
 		NPCRole.POLICE:
@@ -493,17 +516,17 @@ func _ensure_structure() -> void:
 		nav_agent.height = 1.72
 		add_child(nav_agent)
 
-	# 3. HeadHitbox (Layer 4 NPC_Hitbox, tight 0.20m sphere locked 1:1 to 3D Head mesh)
+	# 3. HeadHitbox (Layer 4 NPC_Hitbox, crisp 0.22m sphere locked 1:1 to 3D Head mesh)
 	var existing_head: Node = get_node_or_null("HeadHitbox")
 	if existing_head is NPCHitbox3D:
 		head_hitbox = existing_head as NPCHitbox3D
 		var exist_hcs: CollisionShape3D = head_hitbox.get_node_or_null("CollisionShape3D") as CollisionShape3D
 		if exist_hcs != null and exist_hcs.shape is SphereShape3D:
 			var hs: SphereShape3D = exist_hcs.shape as SphereShape3D
-			if hs.radius > 0.21:
-				var tight_hs := SphereShape3D.new()
-				tight_hs.radius = 0.20
-				exist_hcs.shape = tight_hs
+			if hs.radius < 0.215 or hs.radius > 0.235:
+				var crisp_hs := SphereShape3D.new()
+				crisp_hs.radius = 0.22
+				exist_hcs.shape = crisp_hs
 	else:
 		head_hitbox = NPCHitbox3D.new()
 		head_hitbox.name = "HeadHitbox"
@@ -511,25 +534,25 @@ func _ensure_structure() -> void:
 		var head_shape := CollisionShape3D.new()
 		head_shape.name = "CollisionShape3D"
 		var sphere := SphereShape3D.new()
-		sphere.radius = 0.20
+		sphere.radius = 0.22
 		head_shape.shape = sphere
 		head_hitbox.add_child(head_shape)
 		add_child(head_hitbox)
 	head_hitbox.is_head = true
 	head_hitbox.npc_brain = self
 
-	# 4. BodyHitbox (Layer 4 NPC_Hitbox, tight 0.26x1.05m capsule locked 1:1 to 3D Torso mesh)
+	# 4. BodyHitbox (Layer 4 NPC_Hitbox, ergonomic full-shoulder 0.34x1.22m capsule locked 1:1 to 3D Torso mesh)
 	var existing_body: Node = get_node_or_null("BodyHitbox")
 	if existing_body is NPCHitbox3D:
 		body_hitbox = existing_body as NPCHitbox3D
 		var exist_bcs: CollisionShape3D = body_hitbox.get_node_or_null("CollisionShape3D") as CollisionShape3D
 		if exist_bcs != null and exist_bcs.shape is CapsuleShape3D:
 			var bc: CapsuleShape3D = exist_bcs.shape as CapsuleShape3D
-			if bc.radius > 0.27 or bc.height > 1.08:
-				var tight_bc := CapsuleShape3D.new()
-				tight_bc.radius = 0.26
-				tight_bc.height = 1.05
-				exist_bcs.shape = tight_bc
+			if bc.radius < 0.33 or bc.radius > 0.36 or bc.height < 1.20 or bc.height > 1.26:
+				var ergo_bc := CapsuleShape3D.new()
+				ergo_bc.radius = 0.34
+				ergo_bc.height = 1.22
+				exist_bcs.shape = ergo_bc
 	else:
 		body_hitbox = NPCHitbox3D.new()
 		body_hitbox.name = "BodyHitbox"
@@ -537,8 +560,8 @@ func _ensure_structure() -> void:
 		var body_shape := CollisionShape3D.new()
 		body_shape.name = "CollisionShape3D"
 		var torso_cap := CapsuleShape3D.new()
-		torso_cap.radius = 0.26
-		torso_cap.height = 1.05
+		torso_cap.radius = 0.34
+		torso_cap.height = 1.22
 		body_shape.shape = torso_cap
 		body_hitbox.add_child(body_shape)
 		add_child(body_hitbox)
@@ -1405,6 +1428,8 @@ func _physics_process(delta: float) -> void:
 		attack_cooldown_timer = maxf(0.0, attack_cooldown_timer - delta)
 	if _vehicle_impact_cooldown > 0.0:
 		_vehicle_impact_cooldown = maxf(0.0, _vehicle_impact_cooldown - delta)
+	if _swat_shove_dr_timer > 0.0:
+		_swat_shove_dr_timer = maxf(0.0, _swat_shove_dr_timer - delta)
 	if _melee_swing_timer > 0.0:
 		_melee_swing_timer = maxf(0.0, _melee_swing_timer - delta)
 	if _recoil_kick_timer > 0.0:
@@ -1414,8 +1439,27 @@ func _physics_process(delta: float) -> void:
 	if _hit_stagger_timer > 0.0:
 		_hit_stagger_timer = maxf(0.0, _hit_stagger_timer - delta)
 		_hit_stagger_vel = _hit_stagger_vel.move_toward(Vector3.ZERO, 16.0 * delta)
+	if _combat_stagger_timer > 0.0:
+		_combat_stagger_timer = maxf(0.0, _combat_stagger_timer - delta)
+		if _combat_stagger_timer <= 0.0:
+			_combat_stagger_slow_ratio = 0.0
+			_stumble_lean_dir_local = Vector2.ZERO
+			if visual_root != null and not is_incapacitated() and state != State.SLEEPING:
+				visual_root.rotation.x = 0.0
+				visual_root.rotation.z = 0.0
+	if _call_fumble_flash_timer > 0.0:
+		_call_fumble_flash_timer = maxf(0.0, _call_fumble_flash_timer - delta)
+		if _call_fumble_flash_timer <= 0.0 and state == State.CALLING_POLICE_5S:
+			_update_call_billboard()
+	if _panic_turn_slow_timer > 0.0:
+		_panic_turn_slow_timer = maxf(0.0, _panic_turn_slow_timer - delta)
+	if _panic_hesitate_timer > 0.0:
+		_panic_hesitate_timer = maxf(0.0, _panic_hesitate_timer - delta)
+	if _panic_glance_cooldown > 0.0:
+		_panic_glance_cooldown = maxf(0.0, _panic_glance_cooldown - delta)
 
 	if is_being_carried:
+		_update_ko_dizzy_stars(delta)
 		if carrier_node != null and is_instance_valid(carrier_node):
 			var forward_dir: Vector3 = -carrier_node.global_transform.basis.z.normalized()
 			global_position = carrier_node.global_position + Vector3(0.0, 0.72, 0.0) + forward_dir * 0.88
@@ -1481,6 +1525,7 @@ func _physics_process(delta: float) -> void:
 				if ko_recovery_timer <= 0.0:
 					_recover_from_knockout()
 			if is_incapacitated():
+				_update_ko_dizzy_stars(delta)
 				var tween_busy: bool = (_ragdoll_settle_tween != null and _ragdoll_settle_tween.is_valid() and _ragdoll_settle_tween.is_running())
 				if _visual_pose_settled and not tween_busy and velocity.length_squared() <= 0.0001:
 					_broadcast_npc_net_tick(delta)
@@ -1491,6 +1536,7 @@ func _physics_process(delta: float) -> void:
 					_visual_pose_settled = true
 				_last_settled_pos = cur_ko_pos
 		State.ZIP_TIED, State.ELIMINATED:
+			_update_ko_dizzy_stars(delta)
 			var tween_busy_dead: bool = (_ragdoll_settle_tween != null and _ragdoll_settle_tween.is_valid() and _ragdoll_settle_tween.is_running())
 			if _visual_pose_settled and not tween_busy_dead and velocity.length_squared() <= 0.0001:
 				_broadcast_npc_net_tick(delta)
@@ -1616,9 +1662,17 @@ func _move_toward_point(target_pos: Vector3, move_spd: float, delta: float) -> f
 		return raw_direct_dist
 
 	var desired_dir: Vector3 = _compute_nav_and_steered_dir(eff_target, flat_delta / direct_dist, delta)
-	var stagger_damp: float = 0.42 if _hit_stagger_timer > 0.0 else 1.0
+	var stagger_damp: float = get_combat_stagger_speed_multiplier()
+	if _hit_stagger_timer > 0.0:
+		stagger_damp = minf(stagger_damp, 0.42)
 	velocity.x = desired_dir.x * move_spd * stagger_damp + _hit_stagger_vel.x
 	velocity.z = desired_dir.z * move_spd * stagger_damp + _hit_stagger_vel.z
+	if _combat_stagger_timer > 0.0 or _hit_stagger_timer > 0.0:
+		var stag_h := Vector2(velocity.x, velocity.z)
+		if stag_h.length() > 1.50:
+			stag_h = stag_h.normalized() * 1.50
+			velocity.x = stag_h.x
+			velocity.z = stag_h.y
 
 	if visual_root != null and not is_incapacitated() and desired_dir.length_squared() > 0.001:
 		var target_yaw: float = atan2(-desired_dir.x, -desired_dir.z) - rotation.y
@@ -2317,6 +2371,9 @@ func try_trigger_police_call(reason_is_lethal: bool, target_body: NPCBrain3D = n
 	pending_report_self_wakeup = false
 	pending_report_intruder = (target_body == null)
 	call_timer = 0.0
+	_panic_vel_horiz = Vector3.ZERO
+	_panic_turn_slow_timer = 0.0
+	_panic_hesitate_timer = 0.0
 	_pick_next_erratic_panic_point()
 	_set_state(State.CALLING_POLICE_5S)
 	_update_call_billboard()
@@ -2340,11 +2397,82 @@ func _process_calling_police_5s(delta: float) -> void:
 					break
 
 	_panic_retarget_timer -= delta
-	var dist: float = _move_toward_point(_panic_target_pos, panic_run_speed, delta)
-	if dist <= 0.65 or _panic_retarget_timer <= 0.0:
+	var dist_to_panic_pt: float = Vector2(_panic_target_pos.x - _safe_world_pos().x, _panic_target_pos.z - _safe_world_pos().z).length()
+	if dist_to_panic_pt <= 0.72 or _panic_retarget_timer <= 0.0:
 		_pick_next_erratic_panic_point()
 
+	_move_panic_flee_human(delta)
 	advance_police_call(delta)
+
+
+func _move_panic_flee_human(delta: float) -> void:
+	var dt: float = maxf(delta, 0.0)
+	var self_pos: Vector3 = _safe_world_pos()
+	var eff_target: Vector3 = _reroute_target_around_team_van(_panic_target_pos)
+	var flat_delta := Vector3(eff_target.x - self_pos.x, 0.0, eff_target.z - self_pos.z)
+	var direct_dist: float = flat_delta.length()
+
+	var desired_dir: Vector3 = _panic_move_dir
+	if direct_dist > 0.14:
+		desired_dir = _compute_nav_and_steered_dir(eff_target, flat_delta / direct_dist, dt)
+	if desired_dir.length_squared() > 0.0004:
+		desired_dir = desired_dir.normalized()
+	else:
+		desired_dir = Vector3.FORWARD
+
+	# Detect sharp >75° panic corners -> trigger human deceleration + 0.22s glance-back hesitation!
+	if _panic_move_dir.length_squared() > 0.0004 and _panic_move_dir.dot(desired_dir) < cos(deg_to_rad(75.0)):
+		_panic_turn_slow_timer = maxf(_panic_turn_slow_timer, 0.36)
+		if _panic_glance_cooldown <= 0.0:
+			_panic_hesitate_timer = 0.22
+			_panic_glance_cooldown = 2.15
+	_panic_move_dir = _panic_move_dir.slerp(desired_dir, minf(1.0, 6.2 * dt)).normalized()
+
+	var eff_spd: float = panic_run_speed * get_combat_stagger_speed_multiplier()
+	if _hit_stagger_timer > 0.0:
+		eff_spd *= 0.38
+	if _panic_hesitate_timer > 0.0:
+		eff_spd *= 0.24
+	elif _panic_turn_slow_timer > 0.0:
+		var corner_ratio: float = clampf(_panic_turn_slow_timer / 0.36, 0.0, 1.0)
+		eff_spd *= lerpf(1.0, 0.46, corner_ratio)
+
+	var target_vel_h: Vector3 = _panic_move_dir * eff_spd
+	var accel_rate: float = 5.6 if target_vel_h.length_squared() >= _panic_vel_horiz.length_squared() else 9.0
+	_panic_vel_horiz = _panic_vel_horiz.lerp(target_vel_h, minf(1.0, accel_rate * dt))
+
+	velocity.x = _panic_vel_horiz.x + _hit_stagger_vel.x
+	velocity.z = _panic_vel_horiz.z + _hit_stagger_vel.z
+	if _combat_stagger_timer > 0.0 or _hit_stagger_timer > 0.0:
+		var panic_stag_h := Vector2(velocity.x, velocity.z)
+		if panic_stag_h.length() > 1.50:
+			panic_stag_h = panic_stag_h.normalized() * 1.50
+			velocity.x = panic_stag_h.x
+			velocity.z = panic_stag_h.y
+	if not is_on_floor():
+		velocity.y -= 18.0 * dt
+	elif velocity.y < 0.0:
+		velocity.y = 0.0
+
+	if visual_root != null and not is_incapacitated() and _panic_move_dir.length_squared() > 0.001:
+		var target_yaw: float = atan2(-_panic_move_dir.x, -_panic_move_dir.z) - rotation.y
+		var yaw_rate: float = 6.8 if _panic_turn_slow_timer > 0.0 else 8.4
+		visual_root.rotation.y = lerp_angle(visual_root.rotation.y, target_yaw, minf(1.0, yaw_rate * dt))
+
+	if is_inside_tree():
+		move_and_slide()
+		if is_on_wall():
+			_wall_rub_frames += 1
+		else:
+			_wall_rub_frames = 0
+		_stuck_check_timer += dt
+		if _stuck_check_timer >= 0.38:
+			var moved_d: float = Vector2(global_position.x - _stuck_anchor_pos.x, global_position.z - _stuck_anchor_pos.z).length()
+			_stuck_anchor_pos = global_position
+			_stuck_check_timer = 0.0
+			if _panic_hesitate_timer <= 0.0 and _combat_stagger_timer <= 0.0 and (moved_d < 0.14 or _wall_rub_frames >= 4):
+				_wall_rub_frames = 0
+				_pick_next_erratic_panic_point()
 
 
 func advance_police_call(delta: float) -> void:
@@ -2362,9 +2490,88 @@ func get_call_progress_ratio() -> float:
 	return clampf(call_timer / call_duration_seconds, 0.0, 1.0)
 
 
+func _resolve_nearest_panic_threat_pos() -> Vector3:
+	if current_target_player != null and is_instance_valid(current_target_player):
+		if not _is_player_jailed(current_target_player):
+			return current_target_player.global_position if current_target_player.is_inside_tree() else current_target_player.position
+	var self_pos: Vector3 = _safe_world_pos()
+	var best_pos: Vector3 = Vector3.INF
+	var best_d: float = 18.0
+	for p: Node3D in _get_all_player_nodes():
+		if _is_player_jailed(p):
+			continue
+		var p_pos: Vector3 = p.global_position if p.is_inside_tree() else p.position
+		var d: float = self_pos.distance_to(p_pos)
+		if d < best_d:
+			best_d = d
+			best_pos = p_pos
+	if best_pos != Vector3.INF:
+		return best_pos
+	if has_threat_pos:
+		return last_known_threat_pos
+	return Vector3.INF
+
+
 func _pick_next_erratic_panic_point() -> void:
-	_panic_retarget_timer = _rng.randf_range(0.65, 1.35)
-	_panic_target_pos = _pick_unobstructed_escape_point()
+	_panic_retarget_timer = _rng.randf_range(1.40, 2.25)
+	var origin: Vector3 = _safe_world_pos()
+	var threat_pos: Vector3 = _resolve_nearest_panic_threat_pos()
+	var has_threat: bool = (threat_pos != Vector3.INF)
+	var to_threat_dir: Vector3 = Vector3.ZERO
+	if has_threat:
+		var raw_to_t := Vector3(threat_pos.x - origin.x, 0.0, threat_pos.z - origin.z)
+		if raw_to_t.length_squared() > 0.001:
+			to_threat_dir = raw_to_t.normalized()
+		else:
+			has_threat = false
+
+	if not is_inside_tree() or get_world_3d() == null or get_world_3d().direct_space_state == null:
+		var away_fallback: Vector3 = -to_threat_dir if has_threat else Vector3(_rng.randf_range(-1.0, 1.0), 0.0, _rng.randf_range(-1.0, 1.0)).normalized()
+		if away_fallback.length_squared() < 0.001:
+			away_fallback = Vector3.FORWARD
+		_panic_target_pos = origin + away_fallback * 3.4
+		return
+
+	var space: PhysicsDirectSpaceState3D = get_world_3d().direct_space_state
+	var probe_origin: Vector3 = origin + Vector3(0.0, 0.85, 0.0)
+	var excl: Array[RID] = [get_rid()]
+	var best_pt: Vector3 = origin
+	var best_score: float = -999.0
+	var base_yaw: float = _rng.randf_range(0.0, TAU / 12.0)
+
+	for i: int in range(12):
+		var yaw: float = base_yaw + float(i) * (TAU / 12.0)
+		var dir := Vector3(sin(yaw), 0.0, cos(yaw))
+		var hit: Dictionary = _cast_steer_ray(space, probe_origin, dir, 5.2, MASK_VISION_AND_COVER, excl)
+		var free_d: float = 5.2 if hit.is_empty() else maxf(0.0, probe_origin.distance_to(hit["position"] as Vector3) - 0.58)
+		if free_d < 1.05:
+			continue
+		var score: float = minf(free_d, 4.6)
+		if has_threat:
+			var toward_threat_dot: float = dir.dot(to_threat_dir)
+			# Never sprint into or orbit through the player's nose; strongly favor away/corridor escape vectors!
+			if toward_threat_dot > 0.28:
+				score -= 6.5 * toward_threat_dot
+			else:
+				score += (-toward_threat_dot) * 2.65
+		if _panic_move_dir.length_squared() > 0.001:
+			score += _panic_move_dir.dot(dir) * 1.10
+		if score > best_score:
+			best_score = score
+			best_pt = origin + dir * clampf(free_d * 0.85, 2.1, 4.4)
+
+	if best_score <= -900.0:
+		_panic_target_pos = _pick_unobstructed_escape_point()
+		return
+
+	var new_vec := Vector3(best_pt.x - origin.x, 0.0, best_pt.z - origin.z)
+	if new_vec.length_squared() > 0.04 and _panic_move_dir.length_squared() > 0.001:
+		if _panic_move_dir.dot(new_vec.normalized()) < cos(deg_to_rad(75.0)):
+			_panic_turn_slow_timer = maxf(_panic_turn_slow_timer, 0.36)
+			if _panic_glance_cooldown <= 0.0:
+				_panic_hesitate_timer = 0.22
+				_panic_glance_cooldown = 2.15
+	_panic_target_pos = best_pt
 
 
 func _cancel_police_call(emit_cancel_sig: bool = true) -> void:
@@ -2432,8 +2639,12 @@ func _update_call_billboard() -> void:
 		ratio = get_call_progress_ratio()
 		if call_label_3d != null:
 			var remain: float = maxf(0.0, call_duration_seconds - call_timer)
-			call_label_3d.modulate = Color(1.0, 0.28, 0.20, 1.0)
-			call_label_3d.text = "GỌI CẢNH SÁT %.1fs" % remain
+			if _call_fumble_flash_timer > 0.0:
+				call_label_3d.modulate = Color(1.0, 0.82, 0.20, 1.0)
+				call_label_3d.text = "TUỘT ĐIỆN THOẠI! %.1fs" % remain
+			else:
+				call_label_3d.modulate = Color(1.0, 0.28, 0.20, 1.0)
+				call_label_3d.text = "GỌI CẢNH SÁT %.1fs" % remain
 	elif show_cuff:
 		ratio = get_handcuff_progress_ratio()
 		if call_label_3d != null:
@@ -2913,10 +3124,238 @@ func _emit_vehicle_impact_noise(pos: Vector3, radius: float, source_peer_id: int
 		nb.call("emit_noise", pos, radius, "vehicle_impact", source_peer_id)
 
 
+func is_combat_staggered() -> bool:
+	return _combat_stagger_timer > 0.0 and not is_incapacitated()
+
+
+func get_combat_stagger_speed_multiplier() -> float:
+	if _combat_stagger_timer <= 0.0 or is_incapacitated():
+		return 1.0
+	var fade: float = clampf(_combat_stagger_timer / maxf(_combat_stagger_duration, 0.15), 0.35, 1.0)
+	return clampf(1.0 - (_combat_stagger_slow_ratio * fade), 0.20, 1.0)
+
+
+func is_unaware_for_backstab(attacker_pos: Vector3 = Vector3.INF, weapon_id: String = "") -> bool:
+	if is_incapacitated():
+		return false
+	if immune_to_cheap_melee_ko and (weapon_id.is_empty() or weapon_id in ["fists", "bat", "pan", "crowbar"]):
+		return false
+	if state in [State.CALLING_POLICE_5S, State.COMBAT_CHASE] or current_target_player != null or suspicion_level >= 0.85:
+		return false
+	if state == State.SLEEPING:
+		return true
+	var self_pos: Vector3 = _safe_world_pos()
+	var npc_fwd: Vector3 = Vector3.FORWARD
+	if visual_root != null:
+		var b: Basis = visual_root.global_transform.basis if visual_root.is_inside_tree() else (transform.basis * visual_root.transform.basis)
+		var f := Vector3(-b.z.x, 0.0, -b.z.z)
+		if f.length_squared() > 0.0004:
+			npc_fwd = f.normalized()
+	if attacker_pos != Vector3.INF:
+		var to_att := Vector3(attacker_pos.x - self_pos.x, 0.0, attacker_pos.z - self_pos.z)
+		if to_att.length_squared() > 0.0004:
+			var to_att_dir: Vector3 = to_att.normalized()
+			if npc_fwd.dot(to_att_dir) <= 0.08:
+				return true
+			if suspicion_level < 0.65 and npc_fwd.dot(to_att_dir) < cos(deg_to_rad(vision_fov_deg * 0.5)):
+				return true
+			return false
+	return suspicion_level < 0.55
+
+
+func can_be_backstabbed(attacker_pos: Vector3 = Vector3.INF, weapon_id: String = "") -> bool:
+	return is_unaware_for_backstab(attacker_pos, weapon_id)
+
+
+func apply_combat_stagger(
+	duration: float = 0.85,
+	slow_ratio: float = 0.60,
+	knockback_dir: Vector3 = Vector3.ZERO,
+	interrupt_call_sec: float = 1.05
+) -> Dictionary:
+	if is_incapacitated():
+		return {"handled": false, "incapacitated": true}
+	_visual_pose_settled = false
+	cancel_handcuff_windup()
+
+	var eff_dur: float = clampf(duration, 0.15, 2.50)
+	var eff_slow: float = clampf(slow_ratio, 0.25, 0.85)
+	_combat_stagger_timer = maxf(_combat_stagger_timer, eff_dur)
+	_combat_stagger_duration = maxf(_combat_stagger_duration, eff_dur)
+	_combat_stagger_slow_ratio = maxf(_combat_stagger_slow_ratio, eff_slow)
+	_hit_flinch_timer = maxf(_hit_flinch_timer, 0.24)
+
+	var flat_kb := Vector3(knockback_dir.x, 0.0, knockback_dir.z)
+	if flat_kb.length_squared() > 0.0004:
+		_apply_standing_hit_stagger(flat_kb)
+		_panic_vel_horiz *= 0.30
+		if visual_root != null:
+			var b: Basis = visual_root.global_transform.basis if visual_root.is_inside_tree() else (transform.basis * visual_root.transform.basis)
+			var fwd := Vector3(-b.z.x, 0.0, -b.z.z).normalized()
+			var right := Vector3(b.x.x, 0.0, b.x.z).normalized()
+			var kb_n: Vector3 = flat_kb.normalized()
+			_stumble_lean_dir_local = Vector2(
+				clampf(-kb_n.dot(fwd), -1.0, 1.0),
+				clampf(-kb_n.dot(right), -1.0, 1.0)
+			)
+	else:
+		_stumble_lean_dir_local = Vector2(0.85, 0.35 * _hit_flinch_roll_sign)
+
+	var call_interrupted: bool = false
+	var applied_pushback: float = 0.0
+	var now_msec: int = Time.get_ticks_msec()
+	if state == State.CALLING_POLICE_5S and interrupt_call_sec > 0.0:
+		if (now_msec - _last_call_interrupt_msec) >= 60:
+			_last_call_interrupt_msec = now_msec
+			_last_call_interrupt_requested = interrupt_call_sec
+			var prev_call_t: float = call_timer
+			call_timer = maxf(0.0, call_timer - interrupt_call_sec)
+			applied_pushback = maxf(0.0, prev_call_t - call_timer)
+			call_interrupted = true
+			_call_fumble_flash_timer = 0.42
+			_update_call_billboard()
+			var fumble_pos: Vector3 = _safe_world_pos() + Vector3(0.0, 1.25, 0.0)
+			_play_sfx_3d("phone_fumble", fumble_pos, -1.2)
+			var fx_p: Node = _get_projectile_container()
+			if fx_p != null and fx_p.is_inside_tree():
+				NPCProjectile3D.spawn_impact_spark(fx_p, fumble_pos, Vector3.UP, true)
+		else:
+			# Same-hit upgrade window (<60ms): top up remaining Heavy/Shove pushback without double-pushing!
+			call_interrupted = true
+			if interrupt_call_sec > _last_call_interrupt_requested + 0.001:
+				var extra_push: float = interrupt_call_sec - _last_call_interrupt_requested
+				_last_call_interrupt_requested = interrupt_call_sec
+				var prev_call_t2: float = call_timer
+				call_timer = maxf(0.0, call_timer - extra_push)
+				applied_pushback = maxf(0.0, prev_call_t2 - call_timer)
+				_update_call_billboard()
+
+	if _can_send_rpc() and multiplayer.is_server():
+		_rpc_sync_combat_stagger.rpc(eff_dur, eff_slow, flat_kb, call_timer, call_interrupted)
+
+	combat_stagger_applied.emit(self, eff_dur, eff_slow, applied_pushback)
+	return {
+		"handled": true,
+		"staggered": true,
+		"duration": eff_dur,
+		"slow_ratio": eff_slow,
+		"call_interrupted": call_interrupted,
+		"call_timer": call_timer,
+	}
+
+
+func receive_shove_impact(
+	shove_dir: Vector3,
+	attacker_peer_id: int = 1,
+	from_behind: bool = false
+) -> Dictionary:
+	if is_being_carried:
+		return {"handled": false, "being_carried": true}
+	if is_incapacitated():
+		apply_ragdoll_impulse(shove_dir * 2.2)
+		return {"handled": true, "already_incapacitated": true, "state": state}
+
+	if should_forward_client_action_to_host():
+		if _can_send_rpc():
+			_rpc_request_shove_impact.rpc_id(1, shove_dir, attacker_peer_id, from_behind)
+		return {"handled": true, "forwarded_to_host": true}
+
+	var flat_dir := Vector3(shove_dir.x, 0.0, shove_dir.z)
+	if flat_dir.length_squared() < 0.0004:
+		flat_dir = Vector3.BACK
+	else:
+		flat_dir = flat_dir.normalized()
+
+	var eff_behind: bool = from_behind
+	if not eff_behind and visual_root != null:
+		var b: Basis = visual_root.global_transform.basis if visual_root.is_inside_tree() else (transform.basis * visual_root.transform.basis)
+		var npc_fwd := Vector3(-b.z.x, 0.0, -b.z.z)
+		if npc_fwd.length_squared() > 0.0004 and npc_fwd.normalized().dot(flat_dir) >= 0.15:
+			eff_behind = true
+
+	var pos: Vector3 = _safe_world_pos()
+	_abort_hourly_household_routine()
+	if state == State.SLEEPING:
+		wake_up_permanently(pos, "shove")
+
+	# Armored SWAT shove resistance: 0.40s brief flinch + 2.0s diminished-return stagger immunity!
+	if immune_to_cheap_melee_ko:
+		_play_sfx_3d("armor_deflect", pos, -2.0)
+		_play_sfx_3d("shove_thud", pos, -3.5)
+		trigger_hit_flinch(pos + Vector3(0.0, 1.05, 0.0), false, true)
+		if state != State.COMBAT_CHASE and not is_incapacitated():
+			_react_to_non_fatal_attack(attacker_peer_id)
+		if _swat_shove_dr_timer > 0.0:
+			shove_impact_received.emit(self, flat_dir, attacker_peer_id, eff_behind)
+			return {
+				"handled": true,
+				"staggered": false,
+				"resisted_by_armor": true,
+				"diminished_return_immune": true,
+				"from_behind": eff_behind,
+				"stagger_duration": 0.0,
+				"slow_ratio": 0.0,
+				"call_interrupted": false,
+				"call_timer": call_timer,
+				"state": state,
+				"knocked_out": false,
+			}
+		_swat_shove_dr_timer = 2.0
+		apply_combat_stagger(0.40, 0.35, flat_dir * 0.70, 0.0)
+		shove_impact_received.emit(self, flat_dir, attacker_peer_id, eff_behind)
+		return {
+			"handled": true,
+			"staggered": true,
+			"resisted_by_armor": true,
+			"diminished_return_immune": false,
+			"from_behind": eff_behind,
+			"stagger_duration": 0.40,
+			"slow_ratio": 0.35,
+			"call_interrupted": false,
+			"call_timer": call_timer,
+			"state": state,
+			"knocked_out": false,
+		}
+
+	_play_sfx_3d("shove_thud", pos, -1.0)
+	trigger_hit_flinch(pos + Vector3(0.0, 1.05, 0.0), false, has_riot_helmet)
+
+	var stag_dur: float = 1.50 if eff_behind else 1.20
+	var slow_r: float = 0.75 if eff_behind else 0.70
+	var call_push: float = 1.45 if eff_behind else 1.30
+	var kb_mag: float = 1.15 if eff_behind else 1.05
+	var stag_res: Dictionary = apply_combat_stagger(stag_dur, slow_r, flat_dir * kb_mag, call_push)
+
+	var chip_stun: float = 18.0 if eff_behind else 12.0
+	ko_hp = maxf(1.0, ko_hp - chip_stun)
+	if state not in [State.CALLING_POLICE_5S, State.COMBAT_CHASE] and not is_incapacitated():
+		_react_to_non_fatal_attack(attacker_peer_id)
+
+	shove_impact_received.emit(self, flat_dir, attacker_peer_id, eff_behind)
+	return {
+		"handled": true,
+		"staggered": true,
+		"resisted_by_armor": false,
+		"from_behind": eff_behind,
+		"stagger_duration": stag_dur,
+		"slow_ratio": slow_r,
+		"call_interrupted": bool(stag_res.get("call_interrupted", false)),
+		"call_timer": call_timer,
+		"state": state,
+		"knocked_out": is_knocked_out(),
+	}
+
+
+func apply_shove_impact(shove_dir: Vector3, attacker_peer_id: int = 1, from_behind: bool = false) -> Dictionary:
+	return receive_shove_impact(shove_dir, attacker_peer_id, from_behind)
+
+
 func on_cheap_melee_deflected(impulse: Vector3, attacker_peer_id: int) -> void:
 	_check_station_attack_escalation(false)
 	_play_sfx_3d("armor_deflect", _safe_world_pos(), -3.0)
-	_apply_standing_hit_stagger(impulse * 0.22)
+	if _swat_shove_dr_timer <= 0.0:
+		_swat_shove_dr_timer = 2.0
+		apply_combat_stagger(0.35, 0.30, impulse * 0.18, 0.0)
 	if not is_incapacitated():
 		_react_to_non_fatal_attack(attacker_peer_id)
 
@@ -2950,7 +3389,13 @@ func apply_non_lethal_stun_damage(
 	if ko_hp <= 0.0:
 		knockout_npc(impulse, ko_duration_seconds, attacker_peer_id, weapon_id)
 	else:
-		_apply_standing_hit_stagger(impulse * 0.42)
+		var heavy_hit: bool = (stun_amount >= 62.0 or weapon_id in ["hammer", "bat", "pan", "crowbar"])
+		apply_combat_stagger(
+			1.05 if heavy_hit else 0.78,
+			0.68 if heavy_hit else 0.55,
+			impulse * 0.55,
+			1.25 if heavy_hit else 0.95
+		)
 		_react_to_non_fatal_attack(attacker_peer_id)
 
 
@@ -2970,7 +3415,13 @@ func apply_lethal_damage(
 	if hp <= 0.0:
 		eliminate_npc(impulse, attacker_peer_id, weapon_id)
 	else:
-		_apply_standing_hit_stagger(impulse * 0.48)
+		var heavy_lethal: bool = (dmg_amount >= 65.0 or weapon_id in ["axe", "katana", "ak47", "silenced_pistol"])
+		apply_combat_stagger(
+			1.10 if heavy_lethal else 0.80,
+			0.70 if heavy_lethal else 0.56,
+			impulse * 0.58,
+			1.35 if heavy_lethal else 1.00
+		)
 		if not is_incapacitated():
 			_react_to_non_fatal_attack(attacker_peer_id)
 
@@ -2989,6 +3440,10 @@ func knockout_npc(
 		_cancel_police_call(true)
 
 	has_woken_permanently = true
+	_combat_stagger_timer = 0.0
+	_combat_stagger_slow_ratio = 0.0
+	_call_fumble_flash_timer = 0.0
+	_free_ko_dizzy_stars()
 	_was_ever_knocked_out = true
 	ko_hp = 0.0
 	if state == State.ZIP_TIED:
@@ -3000,6 +3455,9 @@ func knockout_npc(
 	_ragdoll_wall_bounced = false
 	_hit_stagger_timer = 0.0
 	_hit_stagger_vel = Vector3.ZERO
+	_combat_stagger_timer = 0.0
+	_combat_stagger_slow_ratio = 0.0
+	_call_fumble_flash_timer = 0.0
 	ko_recovery_timer = maxf(duration, 0.1)
 	is_heavy_carryable = true
 	add_to_group("carryable_corpse")
@@ -3007,6 +3465,8 @@ func knockout_npc(
 	_set_ragdoll_pose(true, impulse)
 	apply_ragdoll_impulse(impulse)
 	_spawn_dropped_weapon_props(impulse)
+	_ensure_ko_dizzy_stars()
+	_update_ko_dizzy_stars(0.0)
 	_update_physics_layers_for_state()
 	_sync_major_state_to_peers(weapon_id)
 	npc_knocked_out.emit(self, ko_recovery_timer)
@@ -3024,6 +3484,10 @@ func apply_ac_sleep_gas(duration: float = 60.0) -> bool:
 		_cancel_police_call(true)
 
 	was_gassed_silently = true
+	_combat_stagger_timer = 0.0
+	_combat_stagger_slow_ratio = 0.0
+	_call_fumble_flash_timer = 0.0
+	_free_ko_dizzy_stars()
 	_was_ever_knocked_out = true
 	has_woken_permanently = true
 	_investigating_open_door = null
@@ -3045,6 +3509,8 @@ func apply_ac_sleep_gas(duration: float = 60.0) -> bool:
 	_play_sfx_3d("gas_hiss", _safe_world_pos(), -6.5)
 	_set_state(State.KNOCKED_OUT)
 	_set_ragdoll_pose(true, Vector3(0.18, 0.0, 0.35))
+	_ensure_ko_dizzy_stars()
+	_update_ko_dizzy_stars(0.0)
 	_update_physics_layers_for_state()
 	_sync_major_state_to_peers("ac_sleep_gas")
 	npc_knocked_out.emit(self, ko_recovery_timer)
@@ -3073,6 +3539,10 @@ func eliminate_npc(
 	_ragdoll_wall_bounced = false
 	_hit_stagger_timer = 0.0
 	_hit_stagger_vel = Vector3.ZERO
+	_combat_stagger_timer = 0.0
+	_combat_stagger_slow_ratio = 0.0
+	_call_fumble_flash_timer = 0.0
+	_free_ko_dizzy_stars()
 	_was_ever_knocked_out = true
 	hp = 0.0
 	ko_hp = 0.0
@@ -3236,11 +3706,70 @@ func hide_body_in_cover(peer_id: int, cover_pos: Vector3 = Vector3.INF) -> bool:
 	return true
 
 
+func are_ko_dizzy_stars_visible() -> bool:
+	return _ko_stars_root != null and is_instance_valid(_ko_stars_root) and _ko_stars_root.visible
+
+
+func _ensure_ko_dizzy_stars() -> void:
+	if _ko_stars_root != null and is_instance_valid(_ko_stars_root):
+		return
+	_ko_stars_root = Node3D.new()
+	_ko_stars_root.name = "KODizzyStars"
+	add_child(_ko_stars_root)
+
+	var star_mat := StandardMaterial3D.new()
+	star_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	star_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	star_mat.albedo_color = Color(1.0, 0.86, 0.22, 0.92)
+
+	var diamond_mesh := BoxMesh.new()
+	diamond_mesh.size = Vector3(0.052, 0.052, 0.052)
+
+	for i: int in range(3):
+		var ang: float = float(i) * (TAU / 3.0)
+		var star_mi := MeshInstance3D.new()
+		star_mi.name = "KOStar_%d" % i
+		star_mi.mesh = diamond_mesh
+		star_mi.material_override = star_mat
+		star_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		star_mi.visibility_range_end = 22.0
+		star_mi.visibility_range_end_margin = 2.0
+		star_mi.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_SELF
+		star_mi.position = Vector3(cos(ang) * 0.22, (float(i % 2) - 0.5) * 0.03, sin(ang) * 0.22)
+		star_mi.rotation = Vector3(deg_to_rad(45.0), ang, deg_to_rad(35.0))
+		_ko_stars_root.add_child(star_mi)
+
+
+func _update_ko_dizzy_stars(delta: float) -> void:
+	if _ko_stars_root == null or not is_instance_valid(_ko_stars_root):
+		return
+	var should_show: bool = (state == State.KNOCKED_OUT and not is_hidden_in_cover and not is_being_carried)
+	_ko_stars_root.visible = should_show
+	if not should_show:
+		return
+	if head_hitbox != null and head_hitbox.is_inside_tree() and is_inside_tree():
+		_ko_stars_root.global_position = head_hitbox.global_position + Vector3(0.0, 0.27 + sin(_ko_stars_phase * 2.0) * 0.02, 0.0)
+	else:
+		_ko_stars_root.position = Vector3(0.0, 0.45, -0.85)
+	if delta > 0.0 and (not Engine.is_in_physics_frame() or _get_min_observer_distance_sq() <= 529.0):
+		_ko_stars_phase = fmod(_ko_stars_phase + delta * 2.8, TAU)
+		_ko_stars_root.rotation.y = _ko_stars_phase
+
+
+func _free_ko_dizzy_stars() -> void:
+	if _ko_stars_root != null and is_instance_valid(_ko_stars_root):
+		if _ko_stars_root.get_parent() != null:
+			_ko_stars_root.get_parent().remove_child(_ko_stars_root)
+		_ko_stars_root.free()
+	_ko_stars_root = null
+
+
 func set_hidden_in_cover(hidden: bool) -> void:
 	_visual_pose_settled = false
 	is_hidden_in_cover = hidden
 	if visual_root != null:
 		visual_root.scale = Vector3(0.75, 0.75, 0.75) if hidden else Vector3.ONE
+	_update_ko_dizzy_stars(0.0)
 
 
 func interact(player: Node = null) -> bool:
@@ -3345,13 +3874,23 @@ func _apply_standing_hit_stagger(stagger_impulse: Vector3) -> void:
 	var flat: Vector3 = Vector3(stagger_impulse.x, 0.0, stagger_impulse.z)
 	if flat.length_squared() <= 0.0004:
 		return
-	if flat.length() > 3.6:
-		flat = flat.normalized() * 3.6
-	_hit_stagger_vel = flat
-	_hit_stagger_timer = 0.24
+	if flat.length() > 1.15:
+		flat = flat.normalized() * 1.15
+	var now_ms: int = Time.get_ticks_msec()
+	if (now_ms - _last_stagger_kb_msec) < 65:
+		if flat.length_squared() > _hit_stagger_vel.length_squared():
+			_hit_stagger_vel = flat
+	else:
+		_last_stagger_kb_msec = now_ms
+		_hit_stagger_vel = flat
+	_hit_stagger_timer = 0.22
 	_hit_flinch_roll_sign = 1.0 if (flat.x + flat.z) >= 0.0 else -1.0
-	velocity.x += flat.x * 0.65
-	velocity.z += flat.z * 0.65
+	var cur_h := Vector3(velocity.x, 0.0, velocity.z)
+	var blended_h: Vector3 = cur_h * 0.30 + _hit_stagger_vel
+	if blended_h.length() > 1.45:
+		blended_h = blended_h.normalized() * 1.45
+	velocity.x = blended_h.x
+	velocity.z = blended_h.z
 
 
 func get_dropped_weapon_prop() -> RigidBody3D:
@@ -3587,7 +4126,7 @@ func _clamp_ragdoll_head_clear_of_walls() -> void:
 	else:
 		head_dir = head_dir.normalized()
 
-	var probe_dist: float = 1.72
+	var probe_dist: float = 1.76
 	var origin: Vector3 = global_position + Vector3(0.0, 0.35, 0.0)
 	var wall_mask: int = LAYER_WORLD_WALL | LAYER_DOOR_BREAKABLE | LAYER_VEHICLE_BODY
 	var excl: Array[RID] = [get_rid()]
@@ -3766,17 +4305,30 @@ func _update_procedural_limb_poses(delta: float, horiz_spd: float) -> void:
 			_head_node.rotation = Vector3.ZERO
 		return
 
-	# 1. Hit-flinch & physical stagger upper-body / head recoil + shoulder twist
+	# 1. Hit-flinch, visible VisualRoot combat stumble lean & panic glance-back hesitation
 	var flinch_ratio: float = clampf(_hit_flinch_timer / 0.22, 0.0, 1.0)
 	var flinch_curve: float = sin(flinch_ratio * PI)
+	var stumble_ratio: float = clampf(_combat_stagger_timer / maxf(_combat_stagger_duration, 0.20), 0.0, 1.0) if _combat_stagger_timer > 0.0 else 0.0
+	if visual_root != null:
+		if stumble_ratio > 0.001:
+			var wobble: float = sin(_combat_stagger_timer * 14.0) * 0.22 * stumble_ratio
+			visual_root.rotation.x = deg_to_rad(11.5) * _stumble_lean_dir_local.x * stumble_ratio
+			visual_root.rotation.z = deg_to_rad(9.5) * (_stumble_lean_dir_local.y + wobble) * stumble_ratio
+		else:
+			visual_root.rotation.x = 0.0
+			visual_root.rotation.z = 0.0
 	if _torso_node != null:
-		_torso_node.rotation.x = deg_to_rad(-17.0) * flinch_curve
+		_torso_node.rotation.x = deg_to_rad(-17.0) * flinch_curve + deg_to_rad(10.0) * stumble_ratio
 		_torso_node.rotation.y = deg_to_rad(11.0 * _hit_flinch_roll_sign) * flinch_curve
 		_torso_node.rotation.z = deg_to_rad(7.5 * _hit_flinch_roll_sign) * flinch_curve
 	if _head_node != null:
 		var head_deg: float = -30.0 if _hit_flinch_head else -19.0
 		_head_node.rotation.x = deg_to_rad(head_deg) * flinch_curve
 		_head_node.rotation.z = deg_to_rad(9.0 * _hit_flinch_roll_sign) * flinch_curve
+		if state == State.CALLING_POLICE_5S and _panic_hesitate_timer > 0.0:
+			_head_node.rotation.y = deg_to_rad(52.0 * _hit_flinch_roll_sign)
+		else:
+			_head_node.rotation.y = 0.0
 
 	# 2. Walk / Sprint leg stride cycle
 	if horiz_spd > 0.08:
@@ -4097,6 +4649,9 @@ func _set_state(new_state: State) -> void:
 	state = new_state
 	_visual_pose_settled = false
 	_cached_visible_player = null
+	if new_state == State.KNOCKED_OUT:
+		_ensure_ko_dizzy_stars()
+	_update_ko_dizzy_stars(0.0)
 	_update_physics_layers_for_state()
 	_update_sleep_visuals()
 	_update_call_billboard()
@@ -4159,10 +4714,23 @@ func request_weapon_hit_on_host(
 	is_headshot: bool,
 	attacker_peer_id: int,
 	impulse: Vector3,
-	shot_id: int
+	shot_id: int,
+	is_backstab: bool = false,
+	is_heavy_swing: bool = false,
+	raw_damage: float = -1.0
 ) -> void:
 	if _can_send_rpc():
-		_rpc_apply_client_weapon_hit.rpc_id(1, weapon_id, is_headshot, attacker_peer_id, impulse, shot_id)
+		_rpc_apply_client_weapon_hit.rpc_id(
+			1,
+			weapon_id,
+			is_headshot,
+			attacker_peer_id,
+			impulse,
+			shot_id,
+			is_backstab,
+			is_heavy_swing,
+			raw_damage
+		)
 
 
 @rpc("any_peer", "call_remote", "reliable")
@@ -4171,20 +4739,65 @@ func _rpc_apply_client_weapon_hit(
 	is_headshot: bool,
 	attacker_peer_id: int,
 	impulse: Vector3,
-	shot_id: int
+	shot_id: int,
+	is_backstab: bool = false,
+	is_heavy_swing: bool = false,
+	raw_damage: float = -1.0
 ) -> void:
 	if not is_network_authority():
 		return
 	var box: NPCHitbox3D = head_hitbox if is_headshot else body_hitbox
 	if box != null:
-		box.take_weapon_hit({
+		var hinfo: Dictionary = {
 			"weapon_id": weapon_id,
 			"is_headshot": is_headshot,
 			"peer_id": attacker_peer_id,
 			"impulse": impulse,
 			"shot_id": shot_id,
+			"is_backstab": is_backstab,
+			"is_heavy_swing": is_heavy_swing,
 			"_from_network_rpc": true,
-		})
+		}
+		if raw_damage > 0.0:
+			hinfo["damage"] = raw_damage
+		box.take_weapon_hit(hinfo)
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _rpc_request_shove_impact(
+	shove_dir: Vector3,
+	requester_peer_id: int,
+	from_behind: bool
+) -> void:
+	if not is_network_authority() or is_incapacitated():
+		return
+	var sender: int = multiplayer.get_remote_sender_id() if multiplayer != null else requester_peer_id
+	var pid: int = sender if sender > 0 else requester_peer_id
+	var ply: Node3D = _find_player_by_peer_id(pid)
+	if ply != null and is_inside_tree() and ply.global_position.distance_to(global_position) > 6.5:
+		return
+	receive_shove_impact(shove_dir, pid, from_behind)
+
+
+@rpc("authority", "call_remote", "unreliable")
+func _rpc_sync_combat_stagger(
+	duration: float,
+	slow_ratio: float,
+	knockback_dir: Vector3,
+	synced_call_timer: float,
+	was_call_interrupted: bool
+) -> void:
+	_combat_stagger_timer = maxf(_combat_stagger_timer, clampf(duration, 0.15, 2.50))
+	_combat_stagger_duration = maxf(_combat_stagger_duration, _combat_stagger_timer)
+	_combat_stagger_slow_ratio = maxf(_combat_stagger_slow_ratio, clampf(slow_ratio, 0.25, 0.85))
+	_hit_flinch_timer = maxf(_hit_flinch_timer, 0.22)
+	if knockback_dir.length_squared() > 0.0004:
+		_stumble_lean_dir_local = Vector2(0.85, 0.35)
+	if state == State.CALLING_POLICE_5S:
+		call_timer = synced_call_timer
+		if was_call_interrupted:
+			_call_fumble_flash_timer = 0.42
+		_update_call_billboard()
 
 
 @rpc("any_peer", "call_remote", "reliable")

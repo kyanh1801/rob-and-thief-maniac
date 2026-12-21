@@ -8,11 +8,11 @@ radius = 0.26
 height = 1.24
 
 [sub_resource type="SphereShape3D" id="SphereShape3D_head_hit"]
-radius = 0.2
+radius = 0.22
 
 [sub_resource type="CapsuleShape3D" id="CapsuleShape3D_torso_hit"]
-radius = 0.26
-height = 1.05
+radius = 0.34
+height = 1.22
 
 [sub_resource type="StandardMaterial3D" id="StandardMaterial3D_bar_bg"]
 transparency = 1

@@ -7,6 +7,7 @@ extends Node3D
 signal weapon_fired(weapon_id: String, hit_count: int)
 signal weapon_reloaded(weapon_id: String, mag_count: int, reserve_count: int)
 signal npc_hit_confirmed(hitbox: Node, is_headshot: bool, is_kill_or_ko: bool, was_blocked: bool, hit_pos: Vector3)
+signal melee_shove_performed(hit_targets: Array, origin: Vector3, dir: Vector3)
 signal target_pinged(target: Node, duration: float)
 signal hacker_action_performed(action_type: String, target: Node, payout: int)
 
@@ -109,11 +110,36 @@ const FALLBACK_WEAPONS: Dictionary = {
 	},
 }
 
+const SHOVE_RANGE_M: float = 2.45
+const SHOVE_CONE_DEG: float = 75.0
+const SHOVE_COOLDOWN_SEC: float = 0.65
+const SHOVE_STAMINA_COST: float = 14.0
+const HEAVY_DAMAGE_MULT: float = 1.40
+const HEAVY_ARC_MULT: float = 1.25
+const BACKSTAB_DAMAGE_MULT: float = 1.60
+const BULLET_MOVING_ASSIST_RADIUS: float = 0.09
+
+const MELEE_SWEEP_PROFILES: Dictionary = {
+	"fists": {"arc_deg": 36.0, "sphere_rad": 0.24, "max_cleave": 1, "stagger_dur": 0.65, "slow_ratio": 0.50, "call_interrupt": 0.90},
+	"knife": {"arc_deg": 40.0, "sphere_rad": 0.25, "max_cleave": 1, "stagger_dur": 0.72, "slow_ratio": 0.54, "call_interrupt": 0.95},
+	"bat": {"arc_deg": 64.0, "sphere_rad": 0.35, "max_cleave": 1, "stagger_dur": 0.98, "slow_ratio": 0.62, "call_interrupt": 1.18},
+	"pan": {"arc_deg": 64.0, "sphere_rad": 0.35, "max_cleave": 1, "stagger_dur": 1.00, "slow_ratio": 0.64, "call_interrupt": 1.22},
+	"crowbar": {"arc_deg": 64.0, "sphere_rad": 0.35, "max_cleave": 1, "stagger_dur": 0.98, "slow_ratio": 0.62, "call_interrupt": 1.18},
+	"hammer": {"arc_deg": 68.0, "sphere_rad": 0.38, "max_cleave": 1, "stagger_dur": 1.22, "slow_ratio": 0.72, "call_interrupt": 1.45},
+	"axe": {"arc_deg": 68.0, "sphere_rad": 0.38, "max_cleave": 1, "stagger_dur": 1.15, "slow_ratio": 0.68, "call_interrupt": 1.35},
+	"katana": {"arc_deg": 78.0, "sphere_rad": 0.40, "max_cleave": 2, "stagger_dur": 1.08, "slow_ratio": 0.65, "call_interrupt": 1.30},
+}
+
 var owner_player: Node3D = null
 var cooldown_timer: float = 0.0
+var shove_cooldown_timer: float = 0.0
 var last_hitmarker_state: Dictionary = {}
 var impact_spark_spawn_count: int = 0
+var slash_trail_spawn_count: int = 0
 var _fallback_local_mag: Dictionary = {}
+var _sweep_sphere_shape: SphereShape3D = null
+var _slash_trail_pool: Array = []
+var _slash_ribbon_mesh: ArrayMesh = null
 
 static var _next_shot_id: int = 100
 
@@ -122,11 +148,53 @@ func _ready() -> void:
 	add_to_group("weapon_system")
 	if owner_player == null and get_parent() is Node3D:
 		owner_player = get_parent() as Node3D
+	_sweep_sphere_shape = SphereShape3D.new()
+	_sweep_sphere_shape.radius = 0.35
+
+
+func _exit_tree() -> void:
+	for fx_var: Variant in _slash_trail_pool:
+		if fx_var is _MeleeSlashTrailFX3D and is_instance_valid(fx_var):
+			var tr: _MeleeSlashTrailFX3D = fx_var as _MeleeSlashTrailFX3D
+			tr.clear_gpu_refs()
+			if tr.get_parent() != self:
+				tr.queue_free()
+	_slash_trail_pool.clear()
+	_slash_ribbon_mesh = null
+	_sweep_sphere_shape = null
 
 
 func _process(delta: float) -> void:
 	if cooldown_timer > 0.0:
 		cooldown_timer = maxf(0.0, cooldown_timer - delta)
+	if shove_cooldown_timer > 0.0:
+		shove_cooldown_timer = maxf(0.0, shove_cooldown_timer - delta)
+
+
+func is_melee_weapon_id(item_id: String) -> bool:
+	if item_id.is_empty() or item_id == "fists":
+		return true
+	if not is_known_weapon(item_id):
+		return false
+	return not bool(get_weapon_stats(item_id).get("is_ranged", false))
+
+
+func get_melee_sweep_profile(weapon_id: String, is_heavy_swing: bool = false) -> Dictionary:
+	var wid: String = weapon_id if MELEE_SWEEP_PROFILES.has(weapon_id) else "fists"
+	var prof: Dictionary = (MELEE_SWEEP_PROFILES[wid] as Dictionary).duplicate()
+	var stats: Dictionary = get_weapon_stats(wid)
+	var range_m: float = float(stats.get("range_m", 2.25))
+	if is_heavy_swing:
+		prof["arc_deg"] = minf(float(prof["arc_deg"]) * HEAVY_ARC_MULT, 108.0)
+		prof["sphere_rad"] = float(prof["sphere_rad"]) + 0.05
+		prof["stagger_dur"] = float(prof["stagger_dur"]) * 1.28
+		prof["slow_ratio"] = minf(float(prof["slow_ratio"]) + 0.12, 0.82)
+		prof["call_interrupt"] = maxf(float(prof["call_interrupt"]) * 1.20, 1.45)
+		if wid in ["katana", "bat", "crowbar", "axe", "hammer", "pan"]:
+			prof["max_cleave"] = 2
+		range_m += 0.20
+	prof["range_m"] = range_m
+	return prof
 
 
 func is_weapon_automatic(weapon_id: String) -> bool:
@@ -298,7 +366,13 @@ func build_weapon_hit_info(
 	return info
 
 
-func execute_primary_action(active_item_id: String, origin: Vector3, dir: Vector3) -> Dictionary:
+func execute_primary_action(
+	active_item_id: String,
+	origin: Vector3,
+	dir: Vector3,
+	is_heavy_swing: bool = false,
+	combo_step: int = 0
+) -> Dictionary:
 	if cooldown_timer > 0.0:
 		return {"ok": false, "reason": "cooldown"}
 
@@ -354,24 +428,45 @@ func execute_primary_action(active_item_id: String, origin: Vector3, dir: Vector
 			cooldown_timer = 0.25
 			return {"ok": false, "reason": "no_ammo"}
 
-	cooldown_timer = float(stats.get("cooldown_sec", 0.45))
+	var base_cd: float = float(stats.get("cooldown_sec", 0.45))
+	cooldown_timer = base_cd * (1.22 if (not is_ranged and is_heavy_swing) else 1.0)
 	var range_m: float = float(stats.get("range_m", 2.25))
-	var noise_rad: float = float(stats.get("noise_radius", 3.0))
+	var noise_rad: float = float(stats.get("noise_radius", 3.0)) * (1.25 if (not is_ranged and is_heavy_swing) else 1.0)
 	var peer_id: int = _get_owner_peer_id()
 
-	# Slight natural spread when hip-firing AK-47 rapid bursts at long range
+	# Slight natural spread when hip-firing AK-47 / Pistol rapid bursts at long range (tightened during RMB ADS; Pistol ADS is dead-accurate 0.0 spread!)
 	var fire_dir: Vector3 = dir.normalized()
+	if fire_dir.length_squared() < 0.0001:
+		fire_dir = Vector3.FORWARD
+	var ads_blend_val: float = 0.0
+	if is_ranged and owner_player != null and "_ads_blend" in owner_player:
+		ads_blend_val = clampf(float(owner_player.get("_ads_blend")), 0.0, 1.0)
+	var ads_mult: float = lerpf(1.0, 0.25, ads_blend_val)
 	if weapon_id == "ak47":
-		fire_dir = (fire_dir + Vector3(randf_range(-0.012, 0.012), randf_range(-0.010, 0.014), randf_range(-0.012, 0.012))).normalized()
+		var sp: float = 0.012 * ads_mult
+		fire_dir = (fire_dir + Vector3(randf_range(-sp, sp), randf_range(-sp * 0.85, sp * 1.15), randf_range(-sp, sp))).normalized()
+	elif weapon_id == "silenced_pistol":
+		var sp_p: float = 0.0018 * maxf(0.0, 1.0 - ads_blend_val * 1.25)
+		if sp_p > 0.00001:
+			fire_dir = (fire_dir + Vector3(randf_range(-sp_p, sp_p), randf_range(-sp_p, sp_p), randf_range(-sp_p, sp_p))).normalized()
 
 	if noise_rad > 0.0:
 		ModelLoaderHelper.emit_world_noise(self, origin, noise_rad, "weapon_" + weapon_id, peer_id)
 
 	if owner_player != null and owner_player.has_method("play_viewmodel_attack_anim"):
-		owner_player.call("play_viewmodel_attack_anim", weapon_id, is_ranged)
+		var anim_argc: int = ModelLoaderHelper.get_cached_method_arg_count(owner_player, "play_viewmodel_attack_anim")
+		if anim_argc >= 4:
+			owner_player.call("play_viewmodel_attack_anim", weapon_id, is_ranged, is_heavy_swing, combo_step)
+		else:
+			owner_player.call("play_viewmodel_attack_anim", weapon_id, is_ranged)
 
 	var hits: Array[Dictionary] = []
-	if int(stats.get("wall_penetration_count", 0)) > 0 or weapon_id == "barrett_50cal":
+	var did_backstab: bool = false
+	if not is_ranged:
+		var sweep_out: Dictionary = _fire_melee_arc_sweep(weapon_id, origin, fire_dir, range_m, is_heavy_swing, combo_step)
+		hits = sweep_out.get("hits", []) as Array[Dictionary]
+		did_backstab = bool(sweep_out.get("did_backstab", false))
+	elif int(stats.get("wall_penetration_count", 0)) > 0 or weapon_id == "barrett_50cal":
 		hits = fire_barrett_ray(origin, fire_dir, range_m)
 	else:
 		hits = _fire_standard_weapon_ray(weapon_id, origin, fire_dir, range_m)
@@ -383,16 +478,838 @@ func execute_primary_action(active_item_id: String, origin: Vector3, dir: Vector
 			end_pos = last_h["position"]
 
 	var muzzle_origin: Vector3 = _get_muzzle_world_pos()
-	_play_local_and_remote_attack_fx(weapon_id, is_ranged, muzzle_origin, end_pos, not hits.is_empty())
+	_play_local_and_remote_attack_fx(weapon_id, is_ranged, muzzle_origin, end_pos, not hits.is_empty(), is_heavy_swing, combo_step, did_backstab, fire_dir)
+
+	if not is_ranged and not hits.is_empty() and owner_player != null and owner_player.has_method("trigger_visual_hitstop"):
+		owner_player.call("trigger_visual_hitstop", 0.042 if is_heavy_swing else 0.038, 1.35 if (is_heavy_swing or did_backstab) else 1.0)
 
 	weapon_fired.emit(weapon_id, hits.size())
-	return {"ok": true, "weapon_id": weapon_id, "hits": hits}
+	return {
+		"ok": true,
+		"weapon_id": weapon_id,
+		"hits": hits,
+		"is_heavy_swing": is_heavy_swing,
+		"did_backstab": did_backstab,
+		"combo_step": combo_step,
+	}
 
 
 func execute_secondary_action(active_item_id: String, origin: Vector3, dir: Vector3) -> bool:
 	if active_item_id == "hacker_deck":
 		return use_hacker_deck_secondary_fake_alarm(origin, dir)
+	if is_melee_weapon_id(active_item_id):
+		return execute_tactical_shove(origin, dir)
 	return false
+
+
+## Season 5: Strict Wall / Closed-Door / Vehicle LOS Anti-Cheat for Volumetric Melee, Shove & Bullet Assist
+func has_unobstructed_combat_los(origin: Vector3, target_pt: Vector3, target_actor: Node = null) -> bool:
+	var world: World3D = _resolve_world_3d()
+	if world == null:
+		return true
+	if origin.distance_squared_to(target_pt) <= 0.0025:
+		return true
+	var excluded: Array[RID] = []
+	if owner_player is CollisionObject3D:
+		excluded.append((owner_player as CollisionObject3D).get_rid())
+	if target_actor is CollisionObject3D:
+		excluded.append((target_actor as CollisionObject3D).get_rid())
+	var occluder_mask: int = LAYER_WORLD_WALL | LAYER_DOOR_BREAKABLE | LAYER_VEHICLE_BODY
+	var q := PhysicsRayQueryParameters3D.create(origin, target_pt, occluder_mask)
+	q.collide_with_bodies = true
+	q.collide_with_areas = false
+	q.exclude = excluded
+	var hit: Dictionary = world.direct_space_state.intersect_ray(q)
+	if hit.is_empty():
+		return true
+	# If hit is an open BreakableDoor3D panel edge < 4cm before target_pt, allow only if hit position is beyond target_pt
+	var hit_pt: Vector3 = hit.get("position", origin) as Vector3
+	return origin.distance_to(hit_pt) >= origin.distance_to(target_pt) - 0.04
+
+
+func _get_actor_torso_los_point(actor: Node) -> Vector3:
+	if actor is Node3D:
+		var a3d: Node3D = actor as Node3D
+		var base_p: Vector3 = a3d.global_position if a3d.is_inside_tree() else a3d.position
+		if actor.is_in_group("guard_dog"):
+			return base_p + Vector3(0.0, 0.34, 0.0)
+		if "state" in actor and int(actor.get("state")) == 0:
+			return base_p + Vector3(0.0, 0.56, 0.0)
+		return base_p + Vector3(0.0, 0.92, 0.0)
+	return origin_fallback_pt()
+
+
+func origin_fallback_pt() -> Vector3:
+	return global_position if is_inside_tree() else position
+
+
+func has_unobstructed_actor_los(origin: Vector3, hit_pt: Vector3, target_actor: Node = null) -> bool:
+	if not has_unobstructed_combat_los(origin, hit_pt, target_actor):
+		return false
+	if target_actor is Node3D:
+		var torso_pt: Vector3 = _get_actor_torso_los_point(target_actor)
+		if not has_unobstructed_combat_los(origin, torso_pt, target_actor):
+			return false
+	return true
+
+
+func _resolve_target_horizontal_forward(t3d: Node3D) -> Vector3:
+	if t3d.has_method("get_facing_direction") and ModelLoaderHelper.get_cached_method_arg_count(t3d, "get_facing_direction") == 0:
+		var fd_v: Variant = t3d.call("get_facing_direction")
+		if fd_v is Vector3:
+			var fd_xz := Vector3((fd_v as Vector3).x, 0.0, (fd_v as Vector3).z)
+			if fd_xz.length_squared() > 0.0004:
+				return fd_xz.normalized()
+	var basis_src: Node3D = t3d
+	var vroot: Node = t3d.get_node_or_null("VisualRoot")
+	if vroot is Node3D:
+		basis_src = vroot as Node3D
+	elif "visual_root" in t3d and t3d.get("visual_root") is Node3D:
+		basis_src = t3d.get("visual_root") as Node3D
+	var t_basis: Basis = basis_src.global_transform.basis if basis_src.is_inside_tree() else basis_src.transform.basis
+	var t_fwd := Vector3(-t_basis.z.x, 0.0, -t_basis.z.z)
+	if t_fwd.length_squared() < 0.0004:
+		t_fwd = Vector3(t_basis.y.x, 0.0, t_basis.y.z)
+	if t_fwd.length_squared() < 0.0004:
+		return Vector3.FORWARD
+	return t_fwd.normalized()
+
+
+func _is_attacker_behind_target(target_brain: Node) -> bool:
+	if target_brain == null or not (target_brain is Node3D) or not is_instance_valid(target_brain):
+		return false
+	if owner_player == null or not is_instance_valid(owner_player):
+		return false
+	var t3d: Node3D = target_brain as Node3D
+	var t_pos: Vector3 = t3d.global_position if t3d.is_inside_tree() else t3d.position
+	var a_pos: Vector3 = owner_player.global_position if owner_player.is_inside_tree() else owner_player.position
+	var to_attacker := Vector3(a_pos.x - t_pos.x, 0.0, a_pos.z - t_pos.z)
+	if to_attacker.length_squared() < 0.0004:
+		return false
+	to_attacker = to_attacker.normalized()
+	var t_fwd: Vector3 = _resolve_target_horizontal_forward(t3d)
+	return t_fwd.dot(to_attacker) <= -0.10
+
+
+func is_backstab_opportunity(target_brain: Node, weapon_id: String = "") -> bool:
+	if target_brain == null or not is_instance_valid(target_brain):
+		return false
+	if _is_npc_brain_incapacitated(target_brain):
+		return false
+	if "immune_to_cheap_melee_ko" in target_brain and bool(target_brain.get("immune_to_cheap_melee_ko")):
+		var chk_wid: String = weapon_id
+		if chk_wid.is_empty() and owner_player != null and owner_player.has_method("get_equipped_item_id"):
+			chk_wid = str(owner_player.call("get_equipped_item_id"))
+		if chk_wid.is_empty() or chk_wid in ["fists", "bat", "pan", "crowbar"]:
+			return false
+	# Spotted/alerted NPCs actively tracking a player or calling 911 / chasing are NEVER unaware backstab targets!
+	if "current_target_player" in target_brain and target_brain.get("current_target_player") != null:
+		return false
+	if "state" in target_brain:
+		var st_now: int = int(target_brain.get("state"))
+		# Sleeping NPCs in bed (State.SLEEPING == 0) are vulnerable to stealth ambush from any bedside angle
+		if st_now == 0:
+			return true
+		# Reject CALLING_POLICE_5S (4), COMBAT_CHASE (5), KNOCKED_OUT (6), ZIP_TIED (7), ELIMINATED (8), or SEARCHING (>=9)
+		if st_now not in [1, 2, 3]:
+			return false
+	if not _is_attacker_behind_target(target_brain):
+		return false
+	var a_pos: Vector3 = owner_player.global_position if (owner_player != null and owner_player.is_inside_tree()) else global_position
+	if target_brain.has_method("is_unaware_for_backstab"):
+		var argc: int = ModelLoaderHelper.get_cached_method_arg_count(target_brain, "is_unaware_for_backstab")
+		if argc >= 2:
+			return bool(target_brain.call("is_unaware_for_backstab", a_pos, weapon_id))
+		if argc == 1:
+			return bool(target_brain.call("is_unaware_for_backstab", a_pos))
+		return bool(target_brain.call("is_unaware_for_backstab"))
+	return true
+
+
+func _apply_combat_stagger_to_target(
+	npc_brain: Node,
+	duration: float,
+	slow_ratio: float,
+	knockback_dir: Vector3,
+	interrupt_call_sec: float
+) -> void:
+	if npc_brain == null or not is_instance_valid(npc_brain) or _is_npc_brain_incapacitated(npc_brain):
+		return
+	if npc_brain.has_method("apply_combat_stagger"):
+		var argc: int = ModelLoaderHelper.get_cached_method_arg_count(npc_brain, "apply_combat_stagger")
+		if argc >= 4:
+			npc_brain.call("apply_combat_stagger", duration, slow_ratio, knockback_dir, interrupt_call_sec)
+		elif argc == 3:
+			npc_brain.call("apply_combat_stagger", duration, slow_ratio, knockback_dir)
+		elif argc == 2:
+			npc_brain.call("apply_combat_stagger", duration, slow_ratio)
+		else:
+			npc_brain.call("apply_combat_stagger", duration)
+		return
+	# Defensive fallback if target is a custom mock without apply_combat_stagger
+	for timer_prop: String in ["call_timer", "police_call_timer", "police_call_elapsed"]:
+		if timer_prop in npc_brain:
+			npc_brain.set(timer_prop, maxf(0.0, float(npc_brain.get(timer_prop)) - interrupt_call_sec))
+
+
+func _find_primary_hitbox_on_actor(actor: Node3D, want_head: bool = false) -> Node3D:
+	if actor == null or not is_instance_valid(actor):
+		return null
+	if want_head:
+		var hb_head: Node = actor.get_node_or_null("HeadHitbox")
+		if hb_head is Node3D and hb_head.has_method("take_weapon_hit"):
+			return hb_head as Node3D
+	var hb_body: Node = actor.get_node_or_null("BodyHitbox")
+	if hb_body is Node3D and hb_body.has_method("take_weapon_hit"):
+		return hb_body as Node3D
+	for ch: Node in actor.get_children():
+		if ch is Node3D and ch.has_method("take_weapon_hit"):
+			if not want_head or ("is_head" in ch and bool(ch.get("is_head"))):
+				return ch as Node3D
+	return null
+
+
+func _sample_best_hitbox_aim_point(hbox: Node3D, fallback_actor: Node3D, origin: Vector3, norm_dir: Vector3) -> Vector3:
+	var center: Vector3 = fallback_actor.global_position + Vector3(0.0, 0.92, 0.0) if fallback_actor != null else origin + norm_dir
+	var axis: Vector3 = Vector3.UP
+	var half_span: float = 0.36
+	if hbox != null and hbox.is_inside_tree():
+		center = hbox.global_position
+		axis = hbox.global_transform.basis.y.normalized()
+		for ch_c: Node in hbox.get_children():
+			if ch_c is CollisionShape3D and (ch_c as CollisionShape3D).is_inside_tree():
+				var cs_node: CollisionShape3D = ch_c as CollisionShape3D
+				center = cs_node.global_position
+				axis = cs_node.global_transform.basis.y.normalized()
+				if cs_node.shape is CapsuleShape3D:
+					var cap_s: CapsuleShape3D = cs_node.shape as CapsuleShape3D
+					half_span = maxf(0.14, cap_s.height * 0.5 - cap_s.radius * 0.45)
+				elif cs_node.shape is BoxShape3D:
+					half_span = maxf(0.12, ((cs_node.shape as BoxShape3D).size.y) * 0.38)
+				elif cs_node.shape is SphereShape3D:
+					half_span = 0.0
+				break
+	if axis.length_squared() < 0.0004:
+		axis = Vector3.UP
+	if half_span <= 0.02:
+		return center
+	var best_pt: Vector3 = center
+	var best_ang: float = INF
+	for mult: float in [0.0, 1.0, -1.0]:
+		var pt: Vector3 = center + axis * (half_span * mult)
+		var dv: Vector3 = pt - origin
+		var dlen: float = dv.length()
+		if dlen < 0.04:
+			return pt
+		var ang: float = norm_dir.angle_to(dv / dlen)
+		if ang < best_ang:
+			best_ang = ang
+			best_pt = pt
+	return best_pt
+
+
+## Probes melee range, head alignment, and backstab eligibility for HUD reticle & melee lunge
+func probe_melee_reticle_target(weapon_id: String, origin: Vector3, dir: Vector3, is_heavy_swing: bool = false) -> Dictionary:
+	var out: Dictionary = {
+		"in_melee_range": false,
+		"target_is_head": false,
+		"target_is_backstab": false,
+		"target_brain": null,
+		"target_distance": INF,
+		"target_angle_deg": 180.0,
+	}
+	if not is_melee_weapon_id(weapon_id):
+		return out
+	var world: World3D = _resolve_world_3d()
+	if world == null:
+		return out
+	var norm_dir: Vector3 = dir.normalized()
+	if norm_dir.length_squared() < 0.0001:
+		norm_dir = Vector3.FORWARD
+	var prof: Dictionary = get_melee_sweep_profile(weapon_id, is_heavy_swing)
+	var range_m: float = float(prof.get("range_m", 2.25))
+	var sphere_rad: float = float(prof.get("sphere_rad", 0.30))
+	var half_arc_rad: float = deg_to_rad(float(prof.get("arc_deg", 60.0)) * 0.5)
+
+	# 1. Dead-center ray check first (captures exact HeadHitbox aim)
+	var excluded: Array[RID] = []
+	if owner_player is CollisionObject3D:
+		excluded.append((owner_player as CollisionObject3D).get_rid())
+	var q := PhysicsRayQueryParameters3D.create(
+		origin,
+		origin + norm_dir * (range_m + 0.10),
+		LAYER_WORLD_WALL | LAYER_DOOR_BREAKABLE | LAYER_NPC_HITBOX | LAYER_VEHICLE_BODY
+	)
+	q.collide_with_areas = true
+	q.collide_with_bodies = true
+	q.exclude = excluded
+	var res: Dictionary = world.direct_space_state.intersect_ray(q)
+	if not res.is_empty():
+		var col: Object = res.get("collider")
+		var brain: Node = _extract_hitbox_npc_brain(col)
+		if brain is Node3D and not _is_npc_brain_incapacitated(brain):
+			var hpos: Vector3 = res.get("position", (brain as Node3D).global_position) as Vector3
+			if has_unobstructed_actor_los(origin, hpos, brain):
+				var is_hd: bool = ("is_head" in col and bool(col.get("is_head")))
+				out["in_melee_range"] = true
+				out["target_is_head"] = is_hd
+				out["target_is_backstab"] = is_backstab_opportunity(brain, weapon_id)
+				out["target_brain"] = brain
+				out["target_distance"] = origin.distance_to(hpos)
+				out["target_angle_deg"] = 0.0
+				return out
+
+	# 2. Volumetric arc cone scan across live NPCs & GuardDogs (including off-center HeadHitbox detection!)
+	if not is_inside_tree() or get_tree() == null:
+		return out
+	var best_score: float = INF
+	var max_reach: float = range_m + sphere_rad
+	for grp: String in ["npc", "guard_dog"]:
+		for n: Node in get_tree().get_nodes_in_group(grp):
+			if not (n is Node3D) or not is_instance_valid(n) or n == owner_player or _is_npc_brain_incapacitated(n):
+				continue
+			var n3d: Node3D = n as Node3D
+			if not n3d.is_inside_tree():
+				continue
+			var hbox: Node3D = _find_primary_hitbox_on_actor(n3d, false)
+			var sample_pt: Vector3 = _sample_best_hitbox_aim_point(hbox, n3d, origin, norm_dir)
+			var delta_v: Vector3 = sample_pt - origin
+			var dist: float = delta_v.length()
+			if dist > max_reach or dist < 0.05:
+				continue
+			var ang: float = norm_dir.angle_to(delta_v / dist)
+			var angular_slack: float = atan2(sphere_rad + 0.30, maxf(dist, 0.40))
+			if ang > half_arc_rad + angular_slack:
+				continue
+			if not has_unobstructed_actor_los(origin, sample_pt, n3d):
+				continue
+			var is_head_aim: bool = false
+			var head_hb: Node3D = _find_primary_hitbox_on_actor(n3d, true)
+			if head_hb != null and head_hb != hbox:
+				var head_pt: Vector3 = _sample_best_hitbox_aim_point(head_hb, n3d, origin, norm_dir)
+				var to_hd: Vector3 = head_pt - origin
+				var d_hd: float = to_hd.length()
+				if d_hd <= max_reach and d_hd >= 0.05:
+					var perp_hd: float = (head_pt - (origin + norm_dir * maxf(0.0, to_hd.dot(norm_dir)))).length()
+					var ang_hd: float = norm_dir.angle_to(to_hd / d_hd)
+					if (perp_hd <= 0.27 or ang_hd < ang) and ang_hd <= half_arc_rad + angular_slack and has_unobstructed_actor_los(origin, head_pt, n3d):
+						is_head_aim = true
+						dist = d_hd
+						ang = ang_hd
+			var score: float = ang * 1.6 + dist * 0.35
+			if score < best_score:
+				best_score = score
+				out["in_melee_range"] = true
+				out["target_is_head"] = is_head_aim
+				out["target_is_backstab"] = is_backstab_opportunity(n3d, weapon_id)
+				out["target_brain"] = n3d
+				out["target_distance"] = dist
+				out["target_angle_deg"] = rad_to_deg(ang)
+	return out
+
+
+## Season 5: Volumetric Swept Melee Arc + Sphere-Cast Fan + Cleave + Backstab + Strict Wall LOS
+func _fire_melee_arc_sweep(
+	weapon_id: String,
+	origin: Vector3,
+	dir: Vector3,
+	base_range_m: float,
+	is_heavy_swing: bool = false,
+	_combo_step: int = 0
+) -> Dictionary:
+	var hits: Array[Dictionary] = []
+	var world: World3D = _resolve_world_3d()
+	if world == null:
+		return {"hits": hits, "did_backstab": false}
+
+	var norm_dir: Vector3 = dir.normalized()
+	if norm_dir.length_squared() < 0.0001:
+		norm_dir = Vector3.FORWARD
+
+	var prof: Dictionary = get_melee_sweep_profile(weapon_id, is_heavy_swing)
+	var eff_range: float = maxf(base_range_m, float(prof.get("range_m", base_range_m)))
+	var sphere_rad: float = float(prof.get("sphere_rad", 0.34))
+	var arc_deg: float = float(prof.get("arc_deg", 64.0))
+	var half_arc_rad: float = deg_to_rad(arc_deg * 0.5)
+	var max_cleave: int = maxi(1, int(prof.get("max_cleave", 1)))
+	var stagger_dur: float = float(prof.get("stagger_dur", 0.90))
+	var slow_ratio: float = float(prof.get("slow_ratio", 0.60))
+	var call_interrupt: float = float(prof.get("call_interrupt", 1.15))
+
+	_next_shot_id += 1
+	var shot_id: int = _next_shot_id
+
+	var excluded: Array[RID] = []
+	if owner_player is CollisionObject3D:
+		excluded.append((owner_player as CollisionObject3D).get_rid())
+
+	# Candidate table keyed by npc_brain instance_id -> Dictionary
+	var candidates_by_brain: Dictionary = {}
+	var center_env_res: Dictionary = {}
+
+	# Step A: Dead-Center Precision Ray First (preserves earned headshots + door/glass/clutter breaks & blocks vehicle steel hulls!)
+	var ray_mask: int = LAYER_WORLD_WALL | LAYER_DOOR_BREAKABLE | LAYER_NPC_HITBOX | LAYER_CARRYABLE_HEAVY | LAYER_LOOT_LIGHT | LAYER_VEHICLE_BODY
+	var center_q := PhysicsRayQueryParameters3D.create(origin, origin + norm_dir * eff_range, ray_mask)
+	center_q.collide_with_areas = true
+	center_q.collide_with_bodies = true
+	center_q.exclude = excluded
+	var c_res: Dictionary = world.direct_space_state.intersect_ray(center_q)
+
+	var guard_iters: int = 0
+	while not c_res.is_empty() and c_res.get("collider") is WorldItem3D and (
+		(c_res.get("collider") as WorldItem3D).freeze or (c_res.get("collider") as WorldItem3D).is_being_carried
+	) and guard_iters < 6:
+		guard_iters += 1
+		excluded.append((c_res.get("collider") as WorldItem3D).get_rid())
+		center_q.exclude = excluded
+		c_res = world.direct_space_state.intersect_ray(center_q)
+
+	if not c_res.is_empty():
+		var c_col: Object = c_res.get("collider")
+		var c_pos: Vector3 = c_res["position"] as Vector3
+		if c_col is CharacterBody3D and not ("is_head" in c_col):
+			var sub_excl: Array[RID] = excluded.duplicate()
+			sub_excl.append((c_col as CharacterBody3D).get_rid())
+			var sub_q := PhysicsRayQueryParameters3D.create(c_pos - norm_dir * 0.1, c_pos + norm_dir * 0.75, LAYER_NPC_HITBOX)
+			sub_q.collide_with_areas = true
+			sub_q.collide_with_bodies = false
+			sub_q.exclude = sub_excl
+			var sub_res: Dictionary = world.direct_space_state.intersect_ray(sub_q)
+			if not sub_res.is_empty() and sub_res.get("collider") != null:
+				c_res = sub_res
+				c_col = sub_res.get("collider")
+				c_pos = sub_res["position"] as Vector3
+
+		if c_col is Node and ("is_head" in c_col) and not bool(c_col.get("is_head")):
+			var hb_brain: Node = _extract_hitbox_npc_brain(c_col)
+			if hb_brain != null and c_col is CollisionObject3D:
+				var hs_excl: Array[RID] = excluded.duplicate()
+				hs_excl.append((c_col as CollisionObject3D).get_rid())
+				var hs_q := PhysicsRayQueryParameters3D.create(c_pos - norm_dir * 0.05, c_pos + norm_dir * 0.38, LAYER_NPC_HITBOX)
+				hs_q.collide_with_areas = true
+				hs_q.collide_with_bodies = false
+				hs_q.exclude = hs_excl
+				var hs_res: Dictionary = world.direct_space_state.intersect_ray(hs_q)
+				if not hs_res.is_empty():
+					var hs_col: Object = hs_res.get("collider")
+					if hs_col is Node and ("is_head" in hs_col) and bool(hs_col.get("is_head")) and _extract_hitbox_npc_brain(hs_col) == hb_brain:
+						c_res = hs_res
+						c_col = hs_col
+						c_pos = hs_res["position"] as Vector3
+
+		var c_brain: Node = _extract_hitbox_npc_brain(c_col)
+		if c_brain != null and c_col is Node and c_col.has_method("take_weapon_hit"):
+			if has_unobstructed_actor_los(origin, c_pos, c_brain):
+				var c_head: bool = bool(c_col.get("is_head")) if ("is_head" in c_col) else false
+				candidates_by_brain[c_brain.get_instance_id()] = {
+					"brain": c_brain,
+					"hitbox": c_col as Node,
+					"position": c_pos,
+					"normal": c_res.get("normal", -norm_dir) as Vector3,
+					"is_head": c_head,
+					"score": -10.0,
+					"raw_res": c_res,
+				}
+			else:
+				# Hitbox poked through a closed door/vehicle: fall back to the obstructing door/wall/vehicle itself!
+				var env_only_q := PhysicsRayQueryParameters3D.create(origin, origin + norm_dir * eff_range, ray_mask & ~LAYER_NPC_HITBOX)
+				env_only_q.collide_with_areas = true
+				env_only_q.collide_with_bodies = true
+				env_only_q.exclude = excluded
+				center_env_res = world.direct_space_state.intersect_ray(env_only_q)
+		else:
+			center_env_res = c_res
+
+	# Step B: Multi-Spoke Sphere-Cast & Swept Arc Fan across [-half_arc .. +half_arc]
+	var ref_up: Vector3 = Vector3.UP if absf(norm_dir.dot(Vector3.UP)) < 0.94 else Vector3.RIGHT
+	var right_ax: Vector3 = norm_dir.cross(ref_up).normalized()
+	var up_ax: Vector3 = right_ax.cross(norm_dir).normalized()
+
+	if _sweep_sphere_shape == null:
+		_sweep_sphere_shape = SphereShape3D.new()
+	_sweep_sphere_shape.radius = sphere_rad
+
+	for pitch_off: float in [0.0, -0.17]:
+		for spoke_t: float in [0.0, -0.36, 0.36, -0.72, 0.72, -1.0, 1.0]:
+			var yaw_ang: float = half_arc_rad * spoke_t
+			var spoke_dir: Vector3 = (
+				norm_dir * cos(yaw_ang)
+				+ right_ax * sin(yaw_ang)
+				+ up_ax * pitch_off
+			).normalized()
+			for dist_ratio: float in [0.52, 0.88]:
+				var probe_center: Vector3 = origin + spoke_dir * (eff_range * dist_ratio)
+				var sq := PhysicsShapeQueryParameters3D.new()
+				sq.shape = _sweep_sphere_shape
+				sq.transform = Transform3D(Basis.IDENTITY, probe_center)
+				sq.collision_mask = LAYER_NPC_HITBOX
+				sq.collide_with_areas = true
+				sq.collide_with_bodies = false
+				sq.exclude = excluded
+				var s_hits: Array[Dictionary] = world.direct_space_state.intersect_shape(sq, 6)
+				for sh: Dictionary in s_hits:
+					var scol: Object = sh.get("collider")
+					if scol == null or scol == owner_player or not (scol is Node) or not scol.has_method("take_weapon_hit"):
+						continue
+					var sbrain: Node = _extract_hitbox_npc_brain(scol)
+					if sbrain == null or not is_instance_valid(sbrain):
+						continue
+					var bid: int = sbrain.get_instance_id()
+					if candidates_by_brain.has(bid):
+						continue
+					var hnode: Node3D = scol as Node3D
+					var hpos: Vector3 = hnode.global_position if (hnode != null and hnode.is_inside_tree()) else probe_center
+					var to_h: Vector3 = hpos - origin
+					var d_h: float = to_h.length()
+					if d_h > eff_range + sphere_rad + 0.28:
+						continue
+					if not has_unobstructed_actor_los(origin, hpos, sbrain):
+						continue
+					var ang_h: float = norm_dir.angle_to(to_h / maxf(d_h, 0.05))
+					# Prefer BodyHitbox on wide off-center sweeps unless crosshair passes close to HeadHitbox (or GuardDog3D 0.24m HeadHitbox)
+					var use_hbox: Node = scol as Node
+					var use_is_head: bool = false
+					if "is_head" in scol and bool(scol.get("is_head")):
+						var perp_head: float = (hpos - (origin + norm_dir * maxf(0.0, to_h.dot(norm_dir)))).length()
+						var head_cap_m: float = 0.26 if sbrain.is_in_group("guard_dog") else 0.19
+						if perp_head <= head_cap_m:
+							use_is_head = true
+						elif sbrain is Node3D:
+							var body_fb: Node3D = _find_primary_hitbox_on_actor(sbrain as Node3D, false)
+							if body_fb != null:
+								use_hbox = body_fb
+								hpos = body_fb.global_position
+					candidates_by_brain[bid] = {
+						"brain": sbrain,
+						"hitbox": use_hbox,
+						"position": hpos,
+						"normal": -spoke_dir,
+						"is_head": use_is_head,
+						"score": ang_h * 1.65 + d_h * 0.35 + (1.2 if _is_npc_brain_incapacitated(sbrain) else 0.0),
+						"raw_res": {"collider": use_hbox, "position": hpos, "normal": -spoke_dir},
+					}
+
+	# Step C: Fast Live-Group Cone Check (guarantees catching fast-fleeing NPCs/GuardDogs moving across Jolt ticks)
+	if is_inside_tree() and get_tree() != null:
+		var max_cone_dist: float = eff_range + sphere_rad + 0.18
+		for grp_name: String in ["npc", "guard_dog"]:
+			for actor_n: Node in get_tree().get_nodes_in_group(grp_name):
+				if not (actor_n is Node3D) or not is_instance_valid(actor_n) or actor_n == owner_player:
+					continue
+				var bid2: int = actor_n.get_instance_id()
+				if candidates_by_brain.has(bid2):
+					continue
+				var actor_3d: Node3D = actor_n as Node3D
+				if not actor_3d.is_inside_tree():
+					continue
+				var body_hb: Node3D = _find_primary_hitbox_on_actor(actor_3d, false)
+				if body_hb == null:
+					continue
+				var bpos: Vector3 = _sample_best_hitbox_aim_point(body_hb, actor_3d, origin, norm_dir)
+				var to_b: Vector3 = bpos - origin
+				var d_b: float = to_b.length()
+				if d_b > max_cone_dist or d_b < 0.04:
+					continue
+				var ang_b: float = norm_dir.angle_to(to_b / d_b)
+				var body_slack: float = atan2(sphere_rad + 0.32, maxf(d_b, 0.40))
+				if ang_b > half_arc_rad + body_slack:
+					continue
+				if not has_unobstructed_actor_los(origin, bpos, actor_3d):
+					continue
+				var chosen_hb: Node3D = body_hb
+				var chosen_pos: Vector3 = bpos
+				var chosen_ang: float = ang_b
+				var chosen_dist: float = d_b
+				var chosen_is_head: bool = false
+				var head_hb2: Node3D = _find_primary_hitbox_on_actor(actor_3d, true)
+				if head_hb2 != null and head_hb2 != body_hb:
+					var h_pt2: Vector3 = _sample_best_hitbox_aim_point(head_hb2, actor_3d, origin, norm_dir)
+					var to_h2: Vector3 = h_pt2 - origin
+					var d_h2: float = to_h2.length()
+					if d_h2 <= max_cone_dist and d_h2 >= 0.04:
+						var perp_h2: float = (h_pt2 - (origin + norm_dir * maxf(0.0, to_h2.dot(norm_dir)))).length()
+						var ang_h2: float = norm_dir.angle_to(to_h2 / d_h2)
+						if (perp_h2 <= 0.27 or ang_h2 < ang_b) and ang_h2 <= half_arc_rad + body_slack and has_unobstructed_actor_los(origin, h_pt2, actor_3d):
+							chosen_hb = head_hb2
+							chosen_pos = h_pt2
+							chosen_ang = ang_h2
+							chosen_dist = d_h2
+							chosen_is_head = true
+				var chosen_nrm: Vector3 = -((chosen_pos - origin) / maxf(chosen_dist, 0.04))
+				candidates_by_brain[bid2] = {
+					"brain": actor_3d,
+					"hitbox": chosen_hb,
+					"position": chosen_pos,
+					"normal": chosen_nrm,
+					"is_head": chosen_is_head,
+					"score": chosen_ang * 1.65 + chosen_dist * 0.35 + (1.2 if _is_npc_brain_incapacitated(actor_3d) else 0.0),
+					"raw_res": {"collider": chosen_hb, "position": chosen_pos, "normal": chosen_nrm},
+				}
+
+	# Step D: Sort & Apply Melee Hits up to max_cleave (Katana / Heavy cleaves up to 2 targets!)
+	var did_any_backstab: bool = false
+	if not candidates_by_brain.is_empty():
+		var sorted_cands: Array[Dictionary] = []
+		for k_var: Variant in candidates_by_brain.keys():
+			sorted_cands.append(candidates_by_brain[k_var] as Dictionary)
+		sorted_cands.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+			return float(a["score"]) < float(b["score"])
+		)
+
+		var hit_applied_count: int = 0
+		for cand: Dictionary in sorted_cands:
+			if hit_applied_count >= max_cleave:
+				break
+			var npc_brain: Node = cand["brain"] as Node
+			var hbox_node: Node = cand["hitbox"] as Node
+			if npc_brain == null or hbox_node == null or not is_instance_valid(npc_brain) or not is_instance_valid(hbox_node):
+				continue
+			# Never cleave onto an already-incapacitated body as a 2nd target when standing targets were primary
+			if hit_applied_count > 0 and _is_npc_brain_incapacitated(npc_brain):
+				continue
+
+			var h_pos: Vector3 = cand["position"] as Vector3
+			var h_nrm: Vector3 = cand["normal"] as Vector3
+			var is_hd: bool = bool(cand["is_head"])
+			var was_incap_before: bool = _is_npc_brain_incapacitated(npc_brain)
+			var is_backstab: bool = is_backstab_opportunity(npc_brain, weapon_id)
+
+			var hit_info: Dictionary = build_weapon_hit_info(weapon_id, is_hd, h_pos, norm_dir, shot_id)
+			var base_dmg: float = float(hit_info.get("damage", 25.0))
+			var dmg_mult: float = (HEAVY_DAMAGE_MULT if is_heavy_swing else 1.0) * (BACKSTAB_DAMAGE_MULT if is_backstab else 1.0)
+			var scaled_dmg: float = base_dmg * dmg_mult
+			var unspotted_state: bool = ("state" in npc_brain and int(npc_brain.get("state")) in [0, 1, 2, 3])
+			var immune_cheap: bool = ("immune_to_cheap_melee_ko" in npc_brain and bool(npc_brain.get("immune_to_cheap_melee_ko")))
+			if is_backstab and weapon_id in ["bat", "pan", "crowbar"] and unspotted_state and not immune_cheap:
+				scaled_dmg = maxf(scaled_dmg, 102.0)
+
+			hit_info["damage"] = scaled_dmg
+			hit_info["damage_multiplier"] = dmg_mult
+			hit_info["is_heavy_swing"] = is_heavy_swing
+			hit_info["is_backstab"] = is_backstab
+			if is_heavy_swing or is_backstab:
+				hit_info["impulse"] = norm_dir * (9.2 if is_heavy_swing else 7.8) + Vector3(0.0, 2.3, 0.0)
+
+			var hp_before: float = float(npc_brain.get("hp")) if ("hp" in npc_brain) else -1.0
+			var ko_before: float = float(npc_brain.get("ko_hp")) if ("ko_hp" in npc_brain) else -1.0
+
+			var hit_ret_var: Variant = hbox_node.call("take_weapon_hit", hit_info)
+			var hit_ret: Dictionary = hit_ret_var as Dictionary if hit_ret_var is Dictionary else {}
+			var blocked_now: bool = bool(hit_ret.get("blocked_by_armor", false))
+
+			# Top up exact heavy/backstab bonus on fixed-damage weapons (knife/fists) if NPCHitbox3D applied unscaled base damage
+			if dmg_mult > 1.01 and not blocked_now and not was_incap_before and not _is_npc_brain_incapacitated(npc_brain):
+				var is_lethal_w: bool = bool(hit_info.get("is_lethal", false))
+				if is_lethal_w and hp_before > 0.0 and "hp" in npc_brain and npc_brain.has_method("apply_lethal_damage"):
+					var hp_after: float = float(npc_brain.get("hp"))
+					var dealt_hp: float = maxf(0.0, hp_before - hp_after)
+					if dealt_hp > 0.0 and dealt_hp < scaled_dmg - 0.5:
+						npc_brain.call("apply_lethal_damage", scaled_dmg - dealt_hp, hit_info["impulse"], _get_owner_peer_id(), weapon_id)
+						hit_ret["eliminated"] = _is_npc_brain_incapacitated(npc_brain)
+				elif not is_lethal_w and ko_before > 0.0 and "ko_hp" in npc_brain and npc_brain.has_method("apply_non_lethal_stun_damage"):
+					var ko_after_v: float = float(npc_brain.get("ko_hp"))
+					var dealt_ko: float = maxf(0.0, ko_before - ko_after_v)
+					if dealt_ko > 0.0 and dealt_ko < scaled_dmg - 0.5:
+						npc_brain.call("apply_non_lethal_stun_damage", scaled_dmg - dealt_ko, hit_info["impulse"], _get_owner_peer_id(), weapon_id)
+						hit_ret["knocked_out"] = _is_npc_brain_incapacitated(npc_brain)
+
+			if not blocked_now:
+				if is_backstab:
+					did_any_backstab = true
+					ModelLoaderHelper.play_sfx_3d(self, "backstab_crit", h_pos, 0.5, 0.05, true)
+					if _is_local_shooter_authority():
+						ModelLoaderHelper.play_sfx_ui(self, "backstab_crit", -1.5)
+				if is_heavy_swing:
+					ModelLoaderHelper.play_sfx_3d(self, "heavy_thwack", h_pos, 0.8, 0.05, true)
+				# Avoid triple-stacking stagger/knockback when NPCHitbox3D already applied authoritative stagger
+				if not hit_ret.has("staggered"):
+					_apply_combat_stagger_to_target(npc_brain, stagger_dur, slow_ratio, norm_dir, call_interrupt)
+
+			_process_npc_hitbox_hit_feedback(
+				hbox_node,
+				npc_brain,
+				weapon_id,
+				is_hd,
+				was_incap_before,
+				h_pos,
+				h_nrm,
+				hit_ret,
+				is_backstab,
+				false
+			)
+			hits.append(cand["raw_res"] as Dictionary)
+			hit_applied_count += 1
+
+		return {"hits": hits, "did_backstab": did_any_backstab}
+
+	# Step E: If no NPC/Dog was hit in the arc, process dead-center environmental hit (doors, glass, clutter, world items, walls)
+	if not center_env_res.is_empty():
+		var env_col: Object = center_env_res.get("collider")
+		var env_pos: Vector3 = center_env_res["position"] as Vector3
+		var env_nrm: Vector3 = center_env_res.get("normal", -norm_dir) as Vector3
+		if env_col != null and env_col != owner_player:
+			if env_col.has_method("take_weapon_hit"):
+				var env_info: Dictionary = build_weapon_hit_info(weapon_id, false, env_pos, norm_dir, shot_id)
+				env_col.call("take_weapon_hit", env_info)
+				spawn_impact_spark_burst(env_pos, env_nrm, false, false, false, true, _infer_collider_surface_kind(env_col))
+				hits.append(center_env_res)
+			elif env_col is WorldItem3D:
+				if _try_apply_weapon_impulse_to_world_item(env_col as WorldItem3D, weapon_id, env_pos, norm_dir):
+					hits.append(center_env_res)
+				spawn_impact_spark_burst(env_pos, env_nrm, false, false, false, true, _infer_collider_surface_kind(env_col))
+			elif weapon_id != "fists":
+				spawn_impact_spark_burst(env_pos, env_nrm, false, false, false, true, _infer_collider_surface_kind(env_col))
+				if weapon_id in ["crowbar", "hammer", "axe", "katana", "pan", "knife"]:
+					ModelLoaderHelper.play_sfx_3d(self, "ricochet_spark", env_pos, -5.0, 0.08, false)
+
+	return {"hits": hits, "did_backstab": false}
+
+
+## Completes a deferred melee sweep during an active 0.11s close-range lunge slide if t=0 was still slightly out of reach
+func try_complete_deferred_lunge_sweep(
+	weapon_id: String,
+	origin: Vector3,
+	dir: Vector3,
+	is_heavy_swing: bool = false,
+	combo_step: int = 0
+) -> Dictionary:
+	var wid: String = weapon_id if is_known_weapon(weapon_id) else "fists"
+	var stats: Dictionary = get_weapon_stats(wid)
+	if bool(stats.get("is_ranged", false)):
+		return {"hits": [], "did_backstab": false}
+	var probe: Dictionary = probe_melee_reticle_target(wid, origin, dir, is_heavy_swing)
+	if not bool(probe.get("in_melee_range", false)):
+		return {"hits": [], "did_backstab": false}
+	var range_m: float = float(stats.get("range_m", 2.25))
+	var sweep_out: Dictionary = _fire_melee_arc_sweep(wid, origin, dir, range_m, is_heavy_swing, combo_step)
+	var hits_arr: Array = sweep_out.get("hits", []) as Array
+	if not hits_arr.is_empty():
+		var is_sharp: bool = wid in ["knife", "axe", "katana"]
+		var hit_p: Vector3 = (hits_arr[0] as Dictionary).get("position", origin + dir.normalized() * 1.2) as Vector3
+		ModelLoaderHelper.play_sfx_3d(self, "hit_blade" if is_sharp else "hit_ko_thud", hit_p, 0.5 if is_heavy_swing else 0.0, 0.07, false)
+	return sweep_out
+
+
+## Season 5: Fast Wide-Cone RMB Tactical Shove (75 deg, 2.45m, 14 stamina, 0.65s cooldown, strict wall LOS)
+func execute_tactical_shove(origin: Vector3, dir: Vector3) -> bool:
+	if shove_cooldown_timer > 0.0:
+		return false
+	if owner_player != null and is_instance_valid(owner_player):
+		if "stamina" in owner_player and float(owner_player.get("stamina")) < SHOVE_STAMINA_COST:
+			_notify_owner("Không đủ thể lực để Đẩy Ngã (Cần %d Stamina)!" % int(SHOVE_STAMINA_COST))
+			return false
+		if owner_player.has_method("consume_combat_stamina"):
+			if not bool(owner_player.call("consume_combat_stamina", SHOVE_STAMINA_COST)):
+				return false
+		elif "stamina" in owner_player:
+			var new_st: float = maxf(0.0, float(owner_player.get("stamina")) - SHOVE_STAMINA_COST)
+			owner_player.set("stamina", new_st)
+			if "current_stamina" in owner_player:
+				owner_player.set("current_stamina", new_st)
+
+	shove_cooldown_timer = SHOVE_COOLDOWN_SEC
+	cooldown_timer = maxf(cooldown_timer, 0.24)
+	var norm_dir: Vector3 = dir.normalized()
+	if norm_dir.length_squared() < 0.0001:
+		norm_dir = Vector3.FORWARD
+	var flat_shove_dir := Vector3(norm_dir.x, 0.0, norm_dir.z)
+	if flat_shove_dir.length_squared() < 0.0004:
+		flat_shove_dir = norm_dir
+	else:
+		flat_shove_dir = flat_shove_dir.normalized()
+
+	var peer_id: int = _get_owner_peer_id()
+	var muzzle_pos: Vector3 = _get_muzzle_world_pos()
+	ModelLoaderHelper.play_sfx_3d(self, "melee_whoosh", muzzle_pos, -1.5, 0.07, true)
+	ModelLoaderHelper.play_sfx_3d(self, "melee_swing", muzzle_pos, -4.5, 0.07, false)
+	ModelLoaderHelper.emit_world_noise(self, origin, 3.4, "melee_shove", peer_id)
+
+	if owner_player != null and owner_player.has_method("play_viewmodel_shove_anim"):
+		owner_player.call("play_viewmodel_shove_anim")
+
+	var hit_targets: Array[Node3D] = []
+	var half_cone_rad: float = deg_to_rad(SHOVE_CONE_DEG * 0.5)
+	if is_inside_tree() and get_tree() != null:
+		var cand_list: Array[Dictionary] = []
+		for grp_nm: String in ["npc", "guard_dog"]:
+			for n: Node in get_tree().get_nodes_in_group(grp_nm):
+				if not (n is Node3D) or not is_instance_valid(n) or n == owner_player or _is_npc_brain_incapacitated(n):
+					continue
+				var n3d: Node3D = n as Node3D
+				if not n3d.is_inside_tree():
+					continue
+				var hb: Node3D = _find_primary_hitbox_on_actor(n3d, false)
+				var sample_pos: Vector3 = _sample_best_hitbox_aim_point(hb, n3d, origin, norm_dir)
+				var to_t: Vector3 = sample_pos - origin
+				var d_t: float = to_t.length()
+				if d_t > SHOVE_RANGE_M + 0.34 or d_t < 0.04:
+					continue
+				var ang_t: float = norm_dir.angle_to(to_t / d_t)
+				var cone_slack: float = atan2(0.36, maxf(d_t, 0.40))
+				if ang_t > half_cone_rad + cone_slack:
+					continue
+				if not has_unobstructed_actor_los(origin, sample_pos, n3d):
+					continue
+				cand_list.append({"node": n3d, "pos": sample_pos, "score": ang_t * 1.5 + d_t * 0.4})
+
+		cand_list.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+			return float(a["score"]) < float(b["score"])
+		)
+
+		for entry: Dictionary in cand_list:
+			if hit_targets.size() >= 2:
+				break
+			var tgt: Node3D = entry["node"] as Node3D
+			var h_pos: Vector3 = entry["pos"] as Vector3
+			var from_behind: bool = _is_attacker_behind_target(tgt)
+			if tgt.has_method("receive_shove_impact"):
+				var s_argc: int = ModelLoaderHelper.get_cached_method_arg_count(tgt, "receive_shove_impact")
+				if s_argc >= 3:
+					tgt.call("receive_shove_impact", flat_shove_dir, peer_id, from_behind)
+				elif s_argc == 2:
+					tgt.call("receive_shove_impact", flat_shove_dir, peer_id)
+				else:
+					tgt.call("receive_shove_impact", flat_shove_dir)
+			else:
+				var heavy_armor: bool = ("immune_to_cheap_melee_ko" in tgt and bool(tgt.get("immune_to_cheap_melee_ko")))
+				_apply_combat_stagger_to_target(tgt, 0.40 if heavy_armor else (1.50 if from_behind else 1.20), 0.35 if heavy_armor else 0.70, flat_shove_dir, 0.45 if heavy_armor else 1.30)
+
+			ModelLoaderHelper.play_sfx_3d(self, "shove_thud", h_pos, 0.5, 0.06, true)
+			ModelLoaderHelper.play_sfx_3d(self, "hit_ko_thud", h_pos, -3.5, 0.06, false)
+			spawn_impact_spark_burst(h_pos, -flat_shove_dir, false, false, false, true, "default")
+			hit_targets.append(tgt)
+
+		# Also shove physics clutter props directly in front of player for physical feedback
+		for cl_n: Node in get_tree().get_nodes_in_group("physics_clutter"):
+			if cl_n is RigidBody3D and is_instance_valid(cl_n) and (cl_n as Node3D).is_inside_tree():
+				var cl_rb: RigidBody3D = cl_n as RigidBody3D
+				var cl_delta: Vector3 = cl_rb.global_position - origin
+				var cl_d: float = cl_delta.length()
+				if cl_d <= SHOVE_RANGE_M and cl_d > 0.05 and norm_dir.angle_to(cl_delta / cl_d) <= half_cone_rad:
+					if has_unobstructed_combat_los(origin, cl_rb.global_position + Vector3(0.0, 0.18, 0.0), cl_rb):
+						cl_rb.sleeping = false
+						cl_rb.apply_central_impulse((flat_shove_dir + Vector3(0.0, 0.22, 0.0)).normalized() * maxf(cl_rb.mass * 4.2, 1.8))
+
+	if not hit_targets.is_empty():
+		var primary_pos: Vector3 = hit_targets[0].global_position + Vector3(0.0, 0.95, 0.0)
+		last_hitmarker_state = {
+			"weapon_id": "shove",
+			"tier": "shove_stagger",
+			"is_headshot": false,
+			"is_kill_or_ko": false,
+			"was_blocked": false,
+			"is_backstab": false,
+			"is_shove": true,
+			"hit_pos": primary_pos,
+		}
+		if _is_local_shooter_authority():
+			_notify_hud_hitmarker("shove_stagger", false, false, false, false, true)
+			ModelLoaderHelper.play_sfx_ui(self, "hitmarker_tick", -2.0)
+		if owner_player != null and owner_player.has_method("trigger_visual_hitstop"):
+			owner_player.call("trigger_visual_hitstop", 0.038, 1.15)
+
+	melee_shove_performed.emit(hit_targets, origin, norm_dir)
+	return true
 
 
 func _execute_blowtorch_ray(origin: Vector3, dir: Vector3) -> Dictionary:
@@ -595,15 +1512,23 @@ func _fire_standard_weapon_ray(
 	if owner_player is CollisionObject3D:
 		excluded.append((owner_player as CollisionObject3D).get_rid())
 
-	var ray_mask: int = LAYER_WORLD_WALL | LAYER_DOOR_BREAKABLE | LAYER_NPC_HITBOX | LAYER_CARRYABLE_HEAVY | LAYER_LOOT_LIGHT
+	var ray_mask: int = LAYER_WORLD_WALL | LAYER_DOOR_BREAKABLE | LAYER_NPC_HITBOX | LAYER_CARRYABLE_HEAVY | LAYER_LOOT_LIGHT | LAYER_VEHICLE_BODY
 	var query := PhysicsRayQueryParameters3D.create(origin, origin + norm_dir * max_dist, ray_mask)
 	query.collide_with_areas = true
 	query.collide_with_bodies = true
 	query.exclude = excluded
 
 	var res: Dictionary = world.direct_space_state.intersect_ray(query)
+	var is_ranged_weapon: bool = bool(get_weapon_stats(weapon_id).get("is_ranged", false))
 	if res.is_empty():
-		return hits
+		if is_ranged_weapon:
+			var assist_miss: Dictionary = _find_moving_bullet_assist_hitbox(origin, norm_dir, max_dist, BULLET_MOVING_ASSIST_RADIUS)
+			if not assist_miss.is_empty():
+				res = assist_miss
+			else:
+				return hits
+		else:
+			return hits
 
 	var collider: Object = res.get("collider")
 	var hit_pos: Vector3 = res["position"]
@@ -652,6 +1577,29 @@ func _fire_standard_weapon_ray(
 						collider = hs_col
 						hit_pos = hs_res["position"]
 
+	# Guard against oversized 0.34m BodyHitbox poking through a closed BreakableDoor3D or TeamVan3D/PoliceInterceptor3D hull!
+	var pre_brain_check: Node = _extract_hitbox_npc_brain(collider)
+	if pre_brain_check != null and not has_unobstructed_actor_los(origin, hit_pos, pre_brain_check):
+		var env_q := PhysicsRayQueryParameters3D.create(origin, origin + norm_dir * max_dist, ray_mask & ~LAYER_NPC_HITBOX)
+		env_q.collide_with_areas = true
+		env_q.collide_with_bodies = true
+		env_q.exclude = excluded
+		var env_res_fb: Dictionary = world.direct_space_state.intersect_ray(env_q)
+		if env_res_fb.is_empty():
+			return hits
+		res = env_res_fb
+		collider = env_res_fb.get("collider")
+		hit_pos = env_res_fb["position"] as Vector3
+
+	# Season 5: Strictly wall-occluded 0.09m moving-target bullet assist if dead-center ray hit background geometry past a moving NPC/Dog
+	if is_ranged_weapon and (collider == null or _extract_hitbox_npc_brain(collider) == null):
+		var wall_cap_dist: float = minf(max_dist, origin.distance_to(hit_pos))
+		var assist_hit: Dictionary = _find_moving_bullet_assist_hitbox(origin, norm_dir, wall_cap_dist, BULLET_MOVING_ASSIST_RADIUS)
+		if not assist_hit.is_empty():
+			res = assist_hit
+			collider = assist_hit.get("collider")
+			hit_pos = assist_hit["position"] as Vector3
+
 	if collider != null and collider != owner_player and collider.has_method("take_weapon_hit"):
 		var hit_normal: Vector3 = res.get("normal", -norm_dir) as Vector3
 		var is_head: bool = bool(collider.get("is_head")) if ("is_head" in collider) else false
@@ -660,6 +1608,9 @@ func _fire_standard_weapon_ray(
 		var hit_info: Dictionary = build_weapon_hit_info(weapon_id, is_head, hit_pos, norm_dir, shot_id)
 		var hit_ret_var: Variant = collider.call("take_weapon_hit", hit_info)
 		if npc_brain != null:
+			var hit_ret_dict: Dictionary = hit_ret_var as Dictionary if hit_ret_var is Dictionary else {}
+			if not bool(hit_ret_dict.get("blocked_by_armor", false)) and not hit_ret_dict.has("staggered"):
+				_apply_combat_stagger_to_target(npc_brain, 0.78, 0.56, norm_dir, 1.15)
 			_process_npc_hitbox_hit_feedback(
 				collider as Node,
 				npc_brain,
@@ -694,18 +1645,96 @@ func _fire_standard_weapon_ray(
 	return hits
 
 
-## Muzzle Flash, Bullet Tracer, Melee Hit SFX & Co-op Broadcast
+func _find_moving_bullet_assist_hitbox(
+	origin: Vector3,
+	norm_dir: Vector3,
+	capped_dist: float,
+	assist_radius: float = BULLET_MOVING_ASSIST_RADIUS
+) -> Dictionary:
+	if not is_inside_tree() or get_tree() == null or capped_dist <= 0.25:
+		return {}
+	var best_res: Dictionary = {}
+	var best_perp: float = assist_radius + 0.001
+	for hb_node: Node in get_tree().get_nodes_in_group("npc_hitbox"):
+		if not (hb_node is Area3D) or not is_instance_valid(hb_node) or not hb_node.has_method("take_weapon_hit"):
+			continue
+		var hb_3d: Area3D = hb_node as Area3D
+		if not hb_3d.is_inside_tree() or hb_3d.collision_layer == 0:
+			continue
+		var brain: Node = _extract_hitbox_npc_brain(hb_3d)
+		if brain == null or not (brain is Node3D) or _is_npc_brain_incapacitated(brain):
+			continue
+		# Prefer moving targets (or panicking/chasing targets)
+		if "velocity" in brain:
+			var vel_v: Vector3 = brain.get("velocity") as Vector3
+			var st_v: int = int(brain.get("state")) if ("state" in brain) else 0
+			if vel_v.length_squared() < 0.04 and st_v not in [4, 5]:
+				continue
+
+		var shape_rad: float = 0.26
+		var shape_half_h: float = 0.0
+		var hb_center: Vector3 = hb_3d.global_position
+		var spine_axis: Vector3 = hb_3d.global_transform.basis.y.normalized()
+		for ch_s: Node in hb_3d.get_children():
+			if ch_s is CollisionShape3D and (ch_s as CollisionShape3D).shape != null:
+				var cs_3d: CollisionShape3D = ch_s as CollisionShape3D
+				hb_center = cs_3d.global_position
+				spine_axis = cs_3d.global_transform.basis.y.normalized()
+				var shp: Shape3D = cs_3d.shape
+				if shp is SphereShape3D:
+					shape_rad = (shp as SphereShape3D).radius
+				elif shp is CapsuleShape3D:
+					shape_rad = (shp as CapsuleShape3D).radius
+					shape_half_h = maxf(0.0, (shp as CapsuleShape3D).height * 0.5 - shape_rad)
+				elif shp is BoxShape3D:
+					var bsz: Vector3 = (shp as BoxShape3D).size
+					shape_rad = maxf(bsz.x, bsz.z) * 0.5
+					shape_half_h = bsz.y * 0.35
+				break
+		if spine_axis.length_squared() < 0.0004:
+			spine_axis = Vector3.UP
+
+		# Closest distance between ray segment [origin .. origin + norm_dir * capped_dist] and capsule spine
+		var best_seg_perp: float = INF
+		var best_pt_on_target: Vector3 = hb_center
+		for axis_off: float in ([0.0] if shape_half_h <= 0.02 else [-shape_half_h * 0.7, 0.0, shape_half_h * 0.7]):
+			var pt: Vector3 = hb_center + spine_axis * axis_off
+			var along: float = (pt - origin).dot(norm_dir)
+			if along < 0.20 or along > capped_dist:
+				continue
+			var closest_ray_pt: Vector3 = origin + norm_dir * along
+			var dist_to_surface: float = maxf(0.0, closest_ray_pt.distance_to(pt) - shape_rad)
+			if dist_to_surface < best_seg_perp:
+				best_seg_perp = dist_to_surface
+				best_pt_on_target = pt.lerp(closest_ray_pt, clampf(shape_rad / maxf(closest_ray_pt.distance_to(pt), 0.001), 0.0, 0.85))
+
+		if best_seg_perp <= best_perp:
+			if has_unobstructed_actor_los(origin, best_pt_on_target, brain):
+				best_perp = best_seg_perp
+				best_res = {
+					"collider": hb_3d,
+					"position": best_pt_on_target,
+					"normal": -norm_dir,
+				}
+	return best_res
+
+
+## Muzzle Flash, Bullet Tracer, Melee Slash Ribbon Trail, Hit SFX & Co-op Broadcast
 
 func _play_local_and_remote_attack_fx(
 	weapon_id: String,
 	is_ranged: bool,
 	muzzle_pos: Vector3,
 	end_pos: Vector3,
-	did_hit: bool
+	did_hit: bool,
+	is_heavy_swing: bool = false,
+	combo_step: int = 0,
+	did_backstab: bool = false,
+	swing_dir: Vector3 = Vector3.ZERO
 ) -> void:
-	_spawn_attack_fx_and_sfx(weapon_id, is_ranged, muzzle_pos, end_pos, did_hit)
+	_spawn_attack_fx_and_sfx(weapon_id, is_ranged, muzzle_pos, end_pos, did_hit, is_heavy_swing, combo_step, did_backstab, swing_dir)
 	if ModelLoaderHelper.is_online_multiplayer(self) and is_inside_tree():
-		_rpc_play_remote_attack_fx.rpc(weapon_id, is_ranged, muzzle_pos, end_pos, did_hit)
+		_rpc_play_remote_attack_fx.rpc(weapon_id, is_ranged, muzzle_pos, end_pos, did_hit, is_heavy_swing, combo_step, did_backstab, swing_dir)
 
 
 @rpc("any_peer", "call_remote", "unreliable")
@@ -714,9 +1743,13 @@ func _rpc_play_remote_attack_fx(
 	is_ranged: bool,
 	muzzle_pos: Vector3,
 	end_pos: Vector3,
-	did_hit: bool
+	did_hit: bool,
+	is_heavy_swing: bool = false,
+	combo_step: int = 0,
+	did_backstab: bool = false,
+	swing_dir: Vector3 = Vector3.ZERO
 ) -> void:
-	_spawn_attack_fx_and_sfx(weapon_id, is_ranged, muzzle_pos, end_pos, did_hit)
+	_spawn_attack_fx_and_sfx(weapon_id, is_ranged, muzzle_pos, end_pos, did_hit, is_heavy_swing, combo_step, did_backstab, swing_dir)
 
 
 func _spawn_attack_fx_and_sfx(
@@ -724,7 +1757,11 @@ func _spawn_attack_fx_and_sfx(
 	is_ranged: bool,
 	muzzle_pos: Vector3,
 	end_pos: Vector3,
-	did_hit: bool
+	did_hit: bool,
+	is_heavy_swing: bool = false,
+	combo_step: int = 0,
+	did_backstab: bool = false,
+	swing_dir: Vector3 = Vector3.ZERO
 ) -> void:
 	if is_ranged:
 		var shot_sfx: String = "shot_ak47"
@@ -740,10 +1777,100 @@ func _spawn_attack_fx_and_sfx(
 			ModelLoaderHelper.play_sfx_3d(self, "hit_blade", end_pos, -2.5, 0.08, false)
 		_spawn_transient_muzzle_and_tracer(weapon_id, muzzle_pos, end_pos)
 	else:
-		ModelLoaderHelper.play_sfx_3d(self, "melee_swing", muzzle_pos, -2.0, 0.08, false)
+		ModelLoaderHelper.play_sfx_3d(self, "melee_whoosh", muzzle_pos, -0.8 if is_heavy_swing else -2.2, 0.07, false)
+		ModelLoaderHelper.play_sfx_3d(self, "melee_swing", muzzle_pos, -3.5, 0.08, false)
 		if did_hit:
 			var is_sharp: bool = weapon_id in ["knife", "axe", "katana"]
-			ModelLoaderHelper.play_sfx_3d(self, "hit_blade" if is_sharp else "hit_ko_thud", end_pos, 0.0, 0.07, false)
+			ModelLoaderHelper.play_sfx_3d(self, "hit_blade" if is_sharp else "hit_ko_thud", end_pos, 0.5 if is_heavy_swing else 0.0, 0.07, false)
+		_spawn_pooled_melee_slash_trail(weapon_id, muzzle_pos, end_pos, is_heavy_swing, combo_step, did_backstab, swing_dir)
+
+
+func _get_or_build_slash_ribbon_mesh() -> ArrayMesh:
+	if _slash_ribbon_mesh != null:
+		return _slash_ribbon_mesh
+	var pooled_v: Variant = ModelLoaderHelper.get_pooled_slash_ribbon_mesh(0.58, 0.12, 74.0, 10, self)
+	if pooled_v is ArrayMesh and pooled_v != null:
+		_slash_ribbon_mesh = pooled_v as ArrayMesh
+		return _slash_ribbon_mesh
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var segs: int = 10
+	var arc_rad: float = deg_to_rad(74.0)
+	var outer_r: float = 0.56
+	var inner_r: float = 0.42
+	for i: int in range(segs):
+		var t0: float = float(i) / float(segs)
+		var t1: float = float(i + 1) / float(segs)
+		var a0: float = lerpf(-arc_rad * 0.5, arc_rad * 0.5, t0)
+		var a1: float = lerpf(-arc_rad * 0.5, arc_rad * 0.5, t1)
+		var taper0: float = sin(t0 * PI)
+		var taper1: float = sin(t1 * PI)
+		var w0: float = lerpf(0.015, outer_r - inner_r, taper0)
+		var w1: float = lerpf(0.015, outer_r - inner_r, taper1)
+		var p0_out := Vector3(sin(a0) * outer_r, 0.0, -cos(a0) * outer_r)
+		var p0_in := Vector3(sin(a0) * (outer_r - w0), 0.0, -cos(a0) * (outer_r - w0))
+		var p1_out := Vector3(sin(a1) * outer_r, 0.0, -cos(a1) * outer_r)
+		var p1_in := Vector3(sin(a1) * (outer_r - w1), 0.0, -cos(a1) * (outer_r - w1))
+		var c0 := Color(1.0, 1.0, 1.0, clampf(0.18 + 0.82 * taper0, 0.0, 1.0))
+		var c1 := Color(1.0, 1.0, 1.0, clampf(0.18 + 0.82 * taper1, 0.0, 1.0))
+		st.set_color(c0)
+		st.add_vertex(p0_in)
+		st.set_color(c0)
+		st.add_vertex(p0_out)
+		st.set_color(c1)
+		st.add_vertex(p1_out)
+
+		st.set_color(c0)
+		st.add_vertex(p0_in)
+		st.set_color(c1)
+		st.add_vertex(p1_out)
+		st.set_color(c1)
+		st.add_vertex(p1_in)
+	_slash_ribbon_mesh = st.commit()
+	return _slash_ribbon_mesh
+
+
+func _spawn_pooled_melee_slash_trail(
+	weapon_id: String,
+	muzzle_pos: Vector3,
+	end_pos: Vector3,
+	is_heavy_swing: bool,
+	combo_step: int,
+	did_backstab: bool,
+	swing_dir: Vector3 = Vector3.ZERO
+) -> Node3D:
+	if not is_inside_tree():
+		return null
+	slash_trail_spawn_count += 1
+	var trail: _MeleeSlashTrailFX3D = null
+	for fx_var: Variant in _slash_trail_pool:
+		if fx_var is _MeleeSlashTrailFX3D and is_instance_valid(fx_var) and not (fx_var as _MeleeSlashTrailFX3D).is_active:
+			trail = fx_var as _MeleeSlashTrailFX3D
+			break
+	if trail == null:
+		if _slash_trail_pool.size() < 4:
+			trail = _MeleeSlashTrailFX3D.new()
+			trail.name = "PooledSlashTrail_%d" % _slash_trail_pool.size()
+			trail.top_level = true
+			trail.init_mesh(_get_or_build_slash_ribbon_mesh())
+			add_child(trail)
+			_slash_trail_pool.append(trail)
+		else:
+			trail = _slash_trail_pool[slash_trail_spawn_count % _slash_trail_pool.size()] as _MeleeSlashTrailFX3D
+
+	# Orient strictly along camera fire_dir (never (end_pos - muzzle_pos), which pitched downward on close/low GuardDog3D hits!)
+	var aim_dir: Vector3 = swing_dir.normalized()
+	if aim_dir.length_squared() < 0.001 and owner_player != null and owner_player.has_method("_get_aim_direction"):
+		aim_dir = (owner_player.call("_get_aim_direction") as Vector3).normalized()
+	if aim_dir.length_squared() < 0.001:
+		aim_dir = (end_pos - muzzle_pos).normalized()
+	if aim_dir.length_squared() < 0.001:
+		aim_dir = Vector3.FORWARD
+	var anchor_pos: Vector3 = muzzle_pos - aim_dir * 0.12
+	if owner_player != null and owner_player.has_method("_get_aim_origin"):
+		anchor_pos = (owner_player.call("_get_aim_origin") as Vector3) + Vector3(0.0, -0.06, 0.0)
+	trail.trigger_slash(anchor_pos, aim_dir, weapon_id, is_heavy_swing, combo_step, did_backstab, owner_player)
+	return trail
 
 
 func _try_apply_weapon_impulse_to_world_item(
@@ -857,6 +1984,35 @@ func _is_local_shooter_authority() -> bool:
 	return true
 
 
+func _notify_hud_hitmarker(
+	tier: String,
+	is_headshot: bool,
+	is_kill_or_ko: bool,
+	was_blocked: bool,
+	is_backstab: bool = false,
+	is_shove: bool = false
+) -> void:
+	if not is_inside_tree() or get_tree() == null:
+		return
+	for hud: Node in get_tree().get_nodes_in_group("hud"):
+		if hud == null or not is_instance_valid(hud):
+			continue
+		if hud.has_method("show_combat_hitmarker"):
+			var c_argc: int = ModelLoaderHelper.get_cached_method_arg_count(hud, "show_combat_hitmarker")
+			if c_argc >= 4:
+				hud.call("show_combat_hitmarker", tier, is_headshot, is_kill_or_ko, was_blocked)
+			else:
+				hud.call("show_combat_hitmarker", tier)
+		elif hud.has_method("show_hitmarker"):
+			var h_argc: int = ModelLoaderHelper.get_cached_method_arg_count(hud, "show_hitmarker")
+			if h_argc >= 5:
+				hud.call("show_hitmarker", is_headshot, is_kill_or_ko, was_blocked, is_backstab, is_shove)
+			elif h_argc == 4:
+				hud.call("show_hitmarker", is_headshot, is_kill_or_ko, was_blocked, is_backstab)
+			else:
+				hud.call("show_hitmarker", is_headshot, is_kill_or_ko, was_blocked)
+
+
 func _process_npc_hitbox_hit_feedback(
 	hitbox_node: Node,
 	npc_brain: Node,
@@ -865,7 +2021,9 @@ func _process_npc_hitbox_hit_feedback(
 	was_incap_before: bool,
 	hit_pos: Vector3,
 	hit_normal: Vector3,
-	hit_ret_var: Variant
+	hit_ret_var: Variant,
+	is_backstab: bool = false,
+	is_shove: bool = false
 ) -> void:
 	var hit_ret: Dictionary = hit_ret_var as Dictionary if hit_ret_var is Dictionary else {}
 	if bool(hit_ret.get("duplicate_shot", false)):
@@ -893,24 +2051,38 @@ func _process_npc_hitbox_hit_feedback(
 	var is_headshot: bool = effective_head and (not was_blocked) and (not already_dead)
 	var is_kill_or_ko: bool = (not was_blocked) and (not already_dead) and (eliminated_after or (ko_after and not was_incap_before))
 
-	spawn_impact_spark_burst(hit_pos, hit_normal, is_headshot, is_kill_or_ko, was_blocked, already_dead)
+	var tier: String = "body"
+	if was_blocked:
+		tier = "armor_deflect"
+	elif is_backstab:
+		tier = "backstab"
+	elif is_headshot:
+		tier = "headshot"
+	elif is_kill_or_ko:
+		tier = "kill_or_ko"
+	elif is_shove:
+		tier = "shove_stagger"
+
+	spawn_impact_spark_burst(hit_pos, hit_normal, is_headshot or is_backstab, is_kill_or_ko, was_blocked, already_dead)
 	if ModelLoaderHelper.is_online_multiplayer(self) and is_inside_tree():
-		_rpc_spawn_remote_impact_spark.rpc(hit_pos, hit_normal, is_headshot, is_kill_or_ko, was_blocked, already_dead)
+		_rpc_spawn_remote_impact_spark.rpc(hit_pos, hit_normal, is_headshot or is_backstab, is_kill_or_ko, was_blocked, already_dead)
 
 	if already_dead:
 		return
 
 	last_hitmarker_state = {
 		"weapon_id": weapon_id,
+		"tier": tier,
 		"is_headshot": is_headshot,
 		"is_kill_or_ko": is_kill_or_ko,
 		"was_blocked": was_blocked,
+		"is_backstab": is_backstab,
+		"is_shove": is_shove,
 		"hit_pos": hit_pos,
 	}
 
 	if _is_local_shooter_authority():
-		if is_inside_tree() and get_tree() != null:
-			get_tree().call_group("hud", "show_hitmarker", is_headshot, is_kill_or_ko, was_blocked)
+		_notify_hud_hitmarker(tier, is_headshot, is_kill_or_ko, was_blocked, is_backstab, is_shove)
 		if was_blocked:
 			ModelLoaderHelper.play_sfx_ui(self, "armor_deflect", -1.5)
 			ModelLoaderHelper.play_sfx_3d(self, "armor_deflect", hit_pos, -1.5, 0.05, false)
@@ -1618,3 +2790,120 @@ class _ImpactSparkBurst3D extends Node3D:
 			_flash_light.light_energy = 1.4 * ratio * ratio
 		if _elapsed >= lifetime:
 			queue_free()
+
+
+class _MeleeSlashTrailFX3D extends Node3D:
+	const TRAIL_DURATION: float = 0.135
+	var is_active: bool = false
+	var _elapsed: float = 0.0
+	var _mesh_inst: MeshInstance3D = null
+	var _mat: StandardMaterial3D = null
+	var _base_color: Color = Color(0.95, 0.96, 1.0, 0.62)
+	var _start_yaw: float = 0.0
+	var _end_yaw: float = 0.0
+	var _plane_roll: float = 0.0
+	var _aim_basis: Basis = Basis.IDENTITY
+	var _follow_player: Node3D = null
+
+	func _ready() -> void:
+		add_to_group("melee_slash_trail_fx")
+		add_to_group("combat_vfx_transient")
+		set_process(false)
+		visible = false
+
+	func _exit_tree() -> void:
+		clear_gpu_refs()
+
+	func clear_gpu_refs() -> void:
+		is_active = false
+		set_process(false)
+		visible = false
+		_follow_player = null
+		if _mesh_inst != null and is_instance_valid(_mesh_inst):
+			_mesh_inst.material_override = null
+			_mesh_inst.mesh = null
+		_mat = null
+
+	func init_mesh(shared_mesh: ArrayMesh) -> void:
+		_mat = StandardMaterial3D.new()
+		_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+		_mat.vertex_color_use_as_albedo = true
+		_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+		_mesh_inst = MeshInstance3D.new()
+		_mesh_inst.mesh = shared_mesh
+		_mesh_inst.material_override = _mat
+		_mesh_inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		add_child(_mesh_inst)
+
+	func trigger_slash(
+		anchor_pos: Vector3,
+		aim_dir: Vector3,
+		weapon_id: String,
+		is_heavy: bool,
+		combo_step: int,
+		is_backstab: bool,
+		follow_player: Node3D = null
+	) -> void:
+		is_active = true
+		_elapsed = 0.0
+		visible = true
+		set_process(true)
+		_follow_player = follow_player
+		global_position = anchor_pos
+
+		var ref_up: Vector3 = Vector3.UP if absf(aim_dir.dot(Vector3.UP)) < 0.96 else Vector3.RIGHT
+		_aim_basis = Basis.looking_at(aim_dir, ref_up)
+
+		if is_backstab:
+			_base_color = Color(1.0, 0.22, 0.20, 0.86)
+		elif is_heavy:
+			_base_color = Color(1.0, 0.72, 0.22, 0.82)
+		elif weapon_id in ["katana", "knife", "axe"]:
+			_base_color = Color(0.76, 0.94, 1.0, 0.68)
+		else:
+			_base_color = Color(1.0, 0.88, 0.56, 0.54)
+
+		var step_mod: int = posmod(combo_step, 3)
+		if is_heavy or step_mod == 2:
+			_plane_roll = deg_to_rad(74.0 if not is_heavy else 82.0)
+			_start_yaw = deg_to_rad(28.0)
+			_end_yaw = deg_to_rad(-28.0)
+		elif step_mod == 1:
+			_plane_roll = deg_to_rad(-16.0)
+			_start_yaw = deg_to_rad(-32.0)
+			_end_yaw = deg_to_rad(30.0)
+		else:
+			_plane_roll = deg_to_rad(16.0)
+			_start_yaw = deg_to_rad(32.0)
+			_end_yaw = deg_to_rad(-30.0)
+
+		var scale_mult: float = 1.32 if weapon_id == "katana" else (0.78 if weapon_id in ["fists", "knife"] else 1.08)
+		if is_heavy:
+			scale_mult *= 1.24
+		scale = Vector3.ONE * scale_mult
+		_apply_frame(0.0)
+
+	func _apply_frame(t01: float) -> void:
+		if _mat != null:
+			var fade: float = sin(clampf(t01, 0.0, 1.0) * PI)
+			_mat.albedo_color = Color(_base_color.r, _base_color.g, _base_color.b, _base_color.a * clampf(1.15 - t01 * 0.95, 0.0, 1.0) * maxf(fade, 0.35))
+		var cur_yaw: float = lerpf(_start_yaw, _end_yaw, clampf(t01, 0.0, 1.0))
+		global_transform.basis = (_aim_basis * Basis(Vector3.FORWARD, _plane_roll) * Basis(Vector3.UP, cur_yaw)).scaled(scale)
+
+	func _process(delta: float) -> void:
+		if not is_active:
+			set_process(false)
+			return
+		_elapsed += delta
+		var t01: float = _elapsed / TRAIL_DURATION
+		if t01 >= 1.0:
+			is_active = false
+			visible = false
+			_follow_player = null
+			set_process(false)
+			return
+		if _follow_player != null and is_instance_valid(_follow_player) and _follow_player.is_inside_tree() and _follow_player.has_method("_get_aim_origin"):
+			global_position = (_follow_player.call("_get_aim_origin") as Vector3) + Vector3(0.0, -0.06, 0.0)
+		_apply_frame(t01)

@@ -1528,6 +1528,151 @@ def sfx_step_concrete() -> List[float]:
     return out
 
 
+# =============================================================================
+# Season 5 Wave K1 — Combat Mechanics, Hitbox Overhaul & Anti-Slippery AI SFX
+# =============================================================================
+
+def sfx_melee_whoosh() -> List[float]:
+    """Fast volumetric swept melee arc whoosh with crisp Doppler air-slice transient."""
+    rng = random.Random(601)
+    dur = 0.24
+    n = int(dur * SAMPLE_RATE)
+    raw = [rng.uniform(-1.0, 1.0) for _ in range(n)]
+    air_hi = biquad_bandpass(raw, 1950.0, q=1.7)
+    air_mid = biquad_bandpass(raw, 780.0, q=1.4)
+    air_lo = biquad_bandpass(raw, 310.0, q=1.3)
+    out = [0.0] * n
+    phase = 0.0
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        u = clamp(t / dur, 0.0, 1.0)
+        # Asymmetric whip envelope peaking early (~75ms) so tap/combo swings feel snappy
+        whip = env_ad(t, 0.042, 0.195, 1.55)
+        freq = 320.0 - 195.0 * (u ** 0.85)
+        phase += TWO_PI * freq / SAMPLE_RATE
+        doppler = (
+            (1.0 - u) * 1.15 * air_hi[i]
+            + (1.0 - abs(u - 0.45)) * 1.05 * air_mid[i]
+            + u * 0.85 * air_lo[i]
+        )
+        sub_whip = math.sin(phase) * 0.34 * whip
+        snap = air_hi[i] * env_exp(t - 0.032, 0.002, 0.024) * 0.65
+        out[i] = soft_clip((doppler + sub_whip) * whip + snap, 1.65)
+    return out
+
+
+def sfx_shove_thud() -> List[float]:
+    """Punchy RMB shoulder-shove / cloth-rustle body check impact."""
+    rng = random.Random(602)
+    dur = 0.26
+    n = int(dur * SAMPLE_RATE)
+    raw = [rng.uniform(-1.0, 1.0) for _ in range(n)]
+    cloth = biquad_bandpass(raw, 1280.0, q=1.5)
+    chest_noise = biquad_bandpass(raw, 340.0, q=1.4)
+    out = [0.0] * n
+    p_sub = 0.0
+    p_mid = 0.0
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        f_sub = 175.0 * math.exp(-t * 28.0) + 46.0
+        f_mid = 310.0 * math.exp(-t * 20.0) + 92.0
+        p_sub += TWO_PI * f_sub / SAMPLE_RATE
+        p_mid += TWO_PI * f_mid / SAMPLE_RATE
+        thump = math.sin(p_sub) * env_exp(t, 0.0008, 0.062)
+        sternum = math.sin(p_mid) * env_exp(t, 0.0012, 0.036) * 0.55
+        jacket_rush = cloth[i] * env_ad(t, 0.008, 0.145, 1.7) * 0.78
+        impact_air = chest_noise[i] * env_exp(t, 0.001, 0.045) * 0.72
+        scuff = cloth[i] * env_exp(t - 0.095, 0.004, 0.045) * 0.36
+        out[i] = soft_clip(1.15 * thump + sternum + jacket_rush + impact_air + scuff, 1.75)
+    return out
+
+
+def sfx_heavy_thwack() -> List[float]:
+    """Charged heavy LMB strike: sub-bass skull/rib crunch + hardwood/steel crack transient."""
+    rng = random.Random(603)
+    dur = 0.34
+    n = int(dur * SAMPLE_RATE)
+    raw = [rng.uniform(-1.0, 1.0) for _ in range(n)]
+    crack_hi = biquad_bandpass(raw, 2150.0, q=1.8)
+    wood_mid = biquad_bandpass(raw, 690.0, q=2.1)
+    boom_lo = one_pole_lowpass(raw, 240.0)
+    out = [0.0] * n
+    p1 = 0.0
+    p2 = 0.0
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        f1 = 235.0 * math.exp(-t * 25.0) + 42.0
+        f2 = 560.0 * math.exp(-t * 18.0) + 148.0
+        p1 += TWO_PI * f1 / SAMPLE_RATE
+        p2 += TWO_PI * f2 / SAMPLE_RATE
+        sub_slam = math.sin(p1) * env_exp(t, 0.0006, 0.088)
+        resonant_thwack = (math.sin(p2) * 0.62 + wood_mid[i] * 0.85) * env_exp(t, 0.0009, 0.044)
+        snap = crack_hi[i] * env_exp(t, 0.0005, 0.019) * 1.15
+        secondary = boom_lo[i] * env_exp(t - 0.014, 0.002, 0.095) * 0.75
+        out[i] = soft_clip(1.22 * sub_slam + resonant_thwack + snap + secondary, 1.85)
+    return out
+
+
+def sfx_backstab_crit() -> List[float]:
+    """Stealth ambush / backstab critical strike: lethal precision sting + deep knockout punch."""
+    rng = random.Random(604)
+    dur = 0.32
+    n = int(dur * SAMPLE_RATE)
+    raw = [rng.uniform(-1.0, 1.0) for _ in range(n)]
+    slice_hi = biquad_bandpass(raw, 3450.0, q=2.6)
+    punch_mid = biquad_bandpass(raw, 880.0, q=1.7)
+    out = [0.0] * n
+    p_sub = 0.0
+    p_zing = 0.0
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        f_sub = 210.0 * math.exp(-t * 24.0) + 48.0
+        f_zing = 1320.0 + 920.0 * math.exp(-t * 16.0)
+        p_sub += TWO_PI * f_sub / SAMPLE_RATE
+        p_zing += TWO_PI * f_zing / SAMPLE_RATE
+        ambush_sub = math.sin(p_sub) * env_exp(t, 0.0007, 0.072)
+        crit_chime = (
+            math.sin(p_zing) * 0.58
+            + math.sin(TWO_PI * 2640.0 * t) * 0.34
+            + math.sin(TWO_PI * 3960.0 * t) * 0.18
+        ) * env_exp(t, 0.001, 0.095)
+        blade_whisper = slice_hi[i] * env_exp(t, 0.0006, 0.032) * 0.92
+        thud = punch_mid[i] * env_exp(t, 0.001, 0.028) * 0.80
+        out[i] = soft_clip(1.10 * ambush_sub + 0.88 * crit_chime + blade_whisper + thud, 1.75)
+    return out
+
+
+def sfx_phone_fumble() -> List[float]:
+    """Interrupted 911 police call: cut dial-beep + plastic smartphone clatter/drop."""
+    rng = random.Random(605)
+    dur = 0.30
+    n = int(dur * SAMPLE_RATE)
+    raw = [rng.uniform(-1.0, 1.0) for _ in range(n)]
+    plastic_hi = biquad_bandpass(raw, 2380.0, q=2.4)
+    case_mid = biquad_bandpass(raw, 940.0, q=2.0)
+    out = [0.0] * n
+    p_drop = 0.0
+    bounces = ((0.052, 1.00), (0.118, 0.68), (0.176, 0.44), (0.224, 0.26))
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        # Abruptly pitch-bent / choked 911 keypad tone in first 55ms
+        f_beep = 1240.0 - 480.0 * clamp(t / 0.055, 0.0, 1.0)
+        p_drop += TWO_PI * f_beep / SAMPLE_RATE
+        choked_tone = (
+            0.65 * math.sin(p_drop) + 0.45 * math.sin(TWO_PI * 770.0 * t)
+        ) * env_ad(t, 0.002, 0.054, 1.4)
+        # Plastic smartphone slap & rapid floor/hand fumble clicks
+        clatter = 0.0
+        for bt, b_gain in bounces:
+            if t >= bt:
+                dt = t - bt
+                e = env_exp(dt, 0.0006, 0.018)
+                shell = math.sin(TWO_PI * (1480.0 - 320.0 * b_gain) * dt) * 0.45
+                clatter += b_gain * (plastic_hi[i] * 0.95 + case_mid[i] * 0.70 + shell) * e
+        out[i] = soft_clip(0.95 * choked_tone + 1.08 * clatter, 1.68)
+    return out
+
+
 SFX_MANIFEST: List[Tuple[str, Callable[[], List[float]]]] = [
     ("step_walk.wav", sfx_step_walk),
     ("step_sprint.wav", sfx_step_sprint),
@@ -1597,6 +1742,11 @@ SFX_MANIFEST: List[Tuple[str, Callable[[], List[float]]]] = [
     ("step_wood.wav", sfx_step_wood),
     ("step_grass.wav", sfx_step_grass),
     ("step_concrete.wav", sfx_step_concrete),
+    ("melee_whoosh.wav", sfx_melee_whoosh),
+    ("shove_thud.wav", sfx_shove_thud),
+    ("heavy_thwack.wav", sfx_heavy_thwack),
+    ("backstab_crit.wav", sfx_backstab_crit),
+    ("phone_fumble.wav", sfx_phone_fumble),
 ]
 
 

@@ -560,6 +560,60 @@ func _process(delta: float) -> void:
 	_update_player_vitals_and_mic(delta, peer_id, local_player)
 	_update_hotbar_and_utilities(peer_id, local_player)
 	_update_contextual_prompts(local_player)
+	_update_combat_reticle(local_player)
+
+
+func _update_combat_reticle(local_player: Node) -> void:
+	if combat_fx_drawer == null:
+		return
+	if local_player == null or not is_instance_valid(local_player) or not root_control.visible:
+		if combat_fx_drawer.has_method("reset_combat_reticle_state"):
+			combat_fx_drawer.call("reset_combat_reticle_state")
+		return
+	if "state" in local_player and typeof(local_player.get("state")) == TYPE_INT and int(local_player.get("state")) != 0:
+		if combat_fx_drawer.has_method("reset_combat_reticle_state"):
+			combat_fx_drawer.call("reset_combat_reticle_state")
+		return
+	if local_player.has_method("get_combat_reticle_state") and combat_fx_drawer.has_method("set_combat_reticle_state"):
+		var raw_state: Variant = local_player.call("get_combat_reticle_state")
+		if raw_state is Dictionary:
+			var ret_dict: Dictionary = (raw_state as Dictionary).duplicate()
+			# Defense-in-depth #1 (#415 #5): Never flash 100% Heavy Halo when player stamina < heavy swing cost (18.0)
+			var has_stam_prop: bool = ("current_stamina" in local_player) or ("stamina" in local_player)
+			if has_stam_prop:
+				var cur_stam: float = float(local_player.get("current_stamina")) if ("current_stamina" in local_player) else float(local_player.get("stamina"))
+				var heavy_cost: float = 18.0
+				if "HEAVY_MELEE_STAMINA_COST" in local_player:
+					heavy_cost = float(local_player.get("HEAVY_MELEE_STAMINA_COST"))
+				elif "HEAVY_SWING_STAMINA_COST" in local_player:
+					heavy_cost = float(local_player.get("HEAVY_SWING_STAMINA_COST"))
+				if cur_stam + 0.01 < heavy_cost:
+					ret_dict["low_stamina_for_heavy"] = true
+					ret_dict["is_heavy_ready"] = false
+					ret_dict["heavy_charge_ratio"] = minf(float(ret_dict.get("heavy_charge_ratio", 0.0)), 0.62)
+
+			# Defense-in-depth #2 (#415 #1): Show crimson backstab ambush fangs ONLY on truly unaware targets
+			if bool(ret_dict.get("target_is_backstab", false)) and "_cached_reticle_probe" in local_player:
+				var probe_v: Variant = local_player.get("_cached_reticle_probe")
+				if probe_v is Dictionary:
+					var tb_v: Variant = (probe_v as Dictionary).get("target_brain", null)
+					if typeof(tb_v) == TYPE_OBJECT and is_instance_valid(tb_v):
+						var tb: Object = tb_v as Object
+						if "state" in tb and int(tb.get("state")) in [4, 5, 6, 7, 8]:
+							ret_dict["target_is_backstab"] = false
+						elif "current_target_player" in tb:
+							var ctp_v: Variant = tb.get("current_target_player")
+							if typeof(ctp_v) == TYPE_OBJECT and is_instance_valid(ctp_v):
+								ret_dict["target_is_backstab"] = false
+						if bool(ret_dict.get("target_is_backstab", false)) and "immune_to_cheap_melee_ko" in tb and bool(tb.get("immune_to_cheap_melee_ko")):
+							var eq_wid: String = String(ret_dict.get("weapon_id", ""))
+							if eq_wid in ["fists", "bat", "pan", "crowbar"]:
+								ret_dict["target_is_backstab"] = false
+
+			combat_fx_drawer.call("set_combat_reticle_state", ret_dict)
+			return
+	if combat_fx_drawer.has_method("reset_combat_reticle_state"):
+		combat_fx_drawer.call("reset_combat_reticle_state")
 
 
 func _bind_local_player_signals(local_player: Node) -> void:
@@ -572,6 +626,14 @@ func _bind_local_player_signals(local_player: Node) -> void:
 		var cb: Callable = Callable(self, "_on_player_damaged_directional_signal")
 		if not local_player.is_connected("player_damaged_directional", cb):
 			local_player.connect("player_damaged_directional", cb)
+	if local_player.has_signal("shove_hit_confirmed"):
+		var sh_cb: Callable = Callable(self, "_on_player_shove_hit_confirmed")
+		if not local_player.is_connected("shove_hit_confirmed", sh_cb):
+			local_player.connect("shove_hit_confirmed", sh_cb)
+
+
+func _on_player_shove_hit_confirmed(_target: Variant = null, _from_behind: Variant = false) -> void:
+	show_shove_hitmarker()
 
 
 func _on_player_damaged_directional_signal(
@@ -605,10 +667,85 @@ func on_local_player_damaged(
 		combat_fx_drawer.call("push_directional_hit", hit_angle_rad, clampf(0.55 + final_dmg * 0.018, 0.55, 1.0), has_direction)
 
 
-## Called by `WeaponSystem` whenever a melee swing or firearm shot hits an `NPCHitbox3D`.
-func show_hitmarker(is_headshot: bool = false, is_kill_or_ko: bool = false, was_blocked: bool = false) -> void:
-	if combat_fx_drawer != null and combat_fx_drawer.has_method("trigger_hitmarker"):
+## Called by `WeaponSystem` / `PlayerController3D` whenever a melee swing, shove, backstab, or shot connects.
+## Supports 1-arg tier string/dict, classic 3-arg `(is_headshot, is_kill_or_ko, was_blocked)`, or 4..6-arg tiered calls.
+func show_hitmarker(
+	is_headshot: Variant = false,
+	is_kill_or_ko: bool = false,
+	was_blocked: bool = false,
+	is_backstab_or_tier: Variant = false,
+	is_shove: bool = false,
+	tier_override: String = ""
+) -> void:
+	if combat_fx_drawer == null or not combat_fx_drawer.has_method("trigger_hitmarker"):
+		return
+	var eff_backstab: Variant = is_backstab_or_tier
+	var eff_shove: bool = is_shove
+	var eff_tier: String = tier_override
+	if (
+		typeof(is_headshot) == TYPE_BOOL
+		and typeof(eff_backstab) == TYPE_BOOL
+		and not bool(eff_backstab)
+		and not eff_shove
+		and eff_tier.is_empty()
+		and _bound_player_ref != null
+		and is_instance_valid(_bound_player_ref)
+	):
+		var ws: Node = _bound_player_ref.get_node_or_null("WeaponSystem")
+		if ws != null and "last_hitmarker_state" in ws:
+			var lhs_v: Variant = ws.get("last_hitmarker_state")
+			if lhs_v is Dictionary:
+				var lhs: Dictionary = lhs_v as Dictionary
+				if lhs.has("tier") and not String(lhs["tier"]).is_empty():
+					eff_tier = String(lhs["tier"])
+				elif lhs.has("hit_tier") and not String(lhs["hit_tier"]).is_empty():
+					eff_tier = String(lhs["hit_tier"])
+				if bool(lhs.get("is_backstab", lhs.get("backstab", false))):
+					eff_backstab = true
+				if bool(lhs.get("is_shove", lhs.get("shove", false))):
+					eff_shove = true
+	combat_fx_drawer.call("trigger_hitmarker", is_headshot, is_kill_or_ko, was_blocked, eff_backstab, eff_shove, eff_tier)
+
+
+func show_combat_hitmarker(
+	tier_name: String,
+	is_headshot: bool = false,
+	is_kill_or_ko: bool = false,
+	was_blocked: bool = false,
+	_extra0: Variant = null,
+	_extra1: Variant = null
+) -> void:
+	if combat_fx_drawer == null:
+		return
+	var clean_t: String = tier_name.strip_edges()
+	if was_blocked and combat_fx_drawer.has_method("trigger_tiered_hitmarker"):
+		combat_fx_drawer.call("trigger_tiered_hitmarker", "armor_deflect", is_headshot, is_kill_or_ko, true)
+	elif not clean_t.is_empty() and combat_fx_drawer.has_method("trigger_tiered_hitmarker"):
+		combat_fx_drawer.call("trigger_tiered_hitmarker", clean_t, is_headshot, is_kill_or_ko, was_blocked)
+	elif combat_fx_drawer.has_method("trigger_hitmarker"):
 		combat_fx_drawer.call("trigger_hitmarker", is_headshot, is_kill_or_ko, was_blocked)
+
+
+func show_shove_hitmarker() -> void:
+	show_combat_hitmarker("shove")
+
+
+func get_active_hitmarker_tier() -> String:
+	if combat_fx_drawer != null and combat_fx_drawer.has_method("get_active_hitmarker_tier"):
+		return String(combat_fx_drawer.call("get_active_hitmarker_tier"))
+	return ""
+
+
+func get_last_hitmarker_tier() -> String:
+	if combat_fx_drawer != null and combat_fx_drawer.has_method("get_last_hitmarker_tier"):
+		return String(combat_fx_drawer.call("get_last_hitmarker_tier"))
+	return ""
+
+
+func get_combat_reticle_snapshot() -> Dictionary:
+	if combat_fx_drawer != null and combat_fx_drawer.has_method("get_combat_reticle_state"):
+		return combat_fx_drawer.call("get_combat_reticle_state") as Dictionary
+	return {}
 
 
 func trigger_damage_flash(intensity: float = 0.62) -> void:

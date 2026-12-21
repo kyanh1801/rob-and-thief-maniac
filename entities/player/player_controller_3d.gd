@@ -76,6 +76,17 @@ const MAX_DUFFLE_CAPACITY: int = 4
 const BASE_FP_FOV: float = 75.0
 const SPRINT_FP_FOV: float = 79.5
 const CROUCH_FP_FOV: float = 74.0
+const HEAVY_CHARGE_DURATION: float = 0.38
+const HEAVY_MAX_HOLD_DURATION: float = 1.45
+const HEAVY_SWING_STAMINA_COST: float = 18.0
+const MELEE_COMBO_RESET_SEC: float = 1.40
+const MELEE_LUNGE_MIN_DIST: float = 1.05
+const MELEE_LUNGE_MAX_DIST: float = 3.05
+const MELEE_LUNGE_MAX_DEG: float = 24.0
+const MELEE_LUNGE_TOTAL_DIST: float = 0.65
+const MELEE_CROUCH_LUNGE_TOTAL_DIST: float = 0.45
+const MELEE_LUNGE_DURATION: float = 0.11
+const FP_HANDS_ADS_POS: Vector3 = Vector3(-0.16, -0.022, -0.34)
 
 @export var peer_id: int = 1
 @export var max_hp: float = 100.0
@@ -187,6 +198,7 @@ var _tp_attack_swing_timer: float = 0.0
 var _tp_attack_is_ranged: bool = false
 var _tp_prev_world_pos: Vector3 = Vector3.INF
 var _fp_left_hand: Node3D = null
+var _fp_right_hand: Node3D = null
 var _last_footstep_surface: String = "concrete"
 var _last_footstep_pitch: float = 1.0
 var _footstep_step_toggle: bool = false
@@ -210,6 +222,35 @@ var _last_prompt_slot: int = -1
 var _last_prompt_hidden: bool = false
 var _last_prompt_light_id: int = 0
 var _last_prompt_heavy_id: int = 0
+
+# Season 5: Melee Lunge, Hold-LMB Heavy Charge, 3-Hit Combo, Visual Hit-Stop, Gun ADS & Reticle Telemetry
+var _melee_charging: bool = false
+var _melee_charge_manual_test: bool = false
+var _melee_charge_ready_ticked: bool = false
+var _melee_low_stamina_notified: bool = false
+var _melee_charge_timer: float = 0.0
+var _melee_charge_weapon_id: String = ""
+var _melee_combo_index: int = 0
+var _melee_combo_active_step: int = 0
+var _melee_combo_window: float = 0.0
+var _melee_lunge_vel: Vector3 = Vector3.ZERO
+var _melee_lunge_timer: float = 0.0
+var _melee_lunge_target: Node3D = null
+var _melee_lunge_pending_sweep: bool = false
+var _melee_lunge_sweep_weapon: String = ""
+var _melee_lunge_sweep_heavy: bool = false
+var _melee_lunge_sweep_combo: int = 0
+var _hitstop_visual_timer: float = 0.0
+var is_ads: bool = false
+var _ads_manual_override: bool = false
+var _ads_blend: float = 0.0
+var _reload_ads_lockout_timer: float = 0.0
+var _reticle_probe_timer: float = 0.0
+var _reticle_probe_frame: int = -1
+var _reticle_probe_origin_cache: Vector3 = Vector3.INF
+var _reticle_probe_dir_cache: Vector3 = Vector3.ZERO
+var _reticle_probe_weapon_cache: String = ""
+var _cached_reticle_probe: Dictionary = {}
 
 static var _drop_seq_counter: int = 0
 
@@ -352,17 +393,33 @@ func _unhandled_input(event: InputEvent) -> void:
 		try_reload()
 		_is_live_input_interaction = false
 	elif event.is_action_pressed("primary_attack"):
-		_is_live_input_interaction = true
-		try_primary_action()
-		_is_live_input_interaction = false
-	elif event.is_action_pressed("aim_secondary"):
-		try_secondary_action()
+		if can_use_weapons() and _is_equipped_melee_combat_weapon() and weapon_system != null:
+			_begin_melee_charge_input()
+		else:
+			_is_live_input_interaction = true
+			try_primary_action()
+			_is_live_input_interaction = false
+	elif event.is_action_released("primary_attack"):
+		if _melee_charging:
+			_is_live_input_interaction = true
+			_release_melee_charge_attack()
+			_is_live_input_interaction = false
+	elif (
+		event.is_action_pressed("aim_secondary")
+		or (InputMap.has_action("secondary_attack") and event.is_action_pressed("secondary_attack"))
+	):
+		if not _is_equipped_ranged_firearm():
+			try_secondary_action()
 	else:
 		_check_hotbar_slot_hotkeys(event)
 
 
 func apply_mouse_look_delta(relative_px: Vector2) -> void:
-	var eff_sens: float = MOUSE_SENSITIVITY * clampf(_cfg_mouse_sens_mult, 0.1, 4.0)
+	var ads_sens_scale: float = 1.0
+	if _ads_blend > 0.01 and _is_equipped_ranged_firearm():
+		var eq_gun: String = get_equipped_item_id()
+		ads_sens_scale = lerpf(1.0, 0.48 if eq_gun == "barrett_50cal" else 0.74, _ads_blend)
+	var eff_sens: float = MOUSE_SENSITIVITY * clampf(_cfg_mouse_sens_mult, 0.1, 4.0) * ads_sens_scale
 	var pitch_sign: float = 1.0 if _cfg_invert_y else -1.0
 	if state == State.DRIVING_CAR:
 		# Fix P1.2: 360° horizontal orbit in 3rd-person [V], and ±65° windshield look in 1st-person!
@@ -380,6 +437,10 @@ func apply_mouse_look_delta(relative_px: Vector2) -> void:
 
 
 func _process(delta: float) -> void:
+	if _hitstop_visual_timer > 0.0:
+		_hitstop_visual_timer = maxf(0.0, _hitstop_visual_timer - delta)
+		if _hitstop_visual_timer <= 0.0 and _vm_tween != null and _vm_tween.is_valid():
+			_vm_tween.play()
 	_update_carried_condition_cache()
 	_update_3p_coop_character_pose(delta)
 	update_throw_arc_preview()
@@ -435,9 +496,11 @@ func _physics_process(delta: float) -> void:
 			try_pocket_carried_light_item()
 		_update_voice_speaker_position()
 		_step_throttled_prompt_scan(delta)
+		_step_combat_charge_combo_and_ads(delta, ui_blocking_now)
 		_handle_continuous_auto_fire()
 		_physics_move_local(delta)
 		_update_visceral_camera_trauma_and_low_hp(delta)
+		update_dynamic_camera_fov(delta)
 		update_throw_arc_preview()
 
 
@@ -496,6 +559,11 @@ func _physics_move_local(delta: float) -> void:
 	else:
 		_sprint_toggle_latched = false
 		crouch_input = _crouch_toggle_latched if _cfg_toggle_crouch else false
+		if _melee_lunge_timer > 0.0 or _melee_lunge_pending_sweep:
+			_melee_lunge_timer = 0.0
+			_melee_lunge_vel = Vector3.ZERO
+			_melee_lunge_target = null
+			_melee_lunge_pending_sweep = false
 
 	if is_hidden_in_spot:
 		var wants_jump_exit: bool = (not _is_ui_blocking_gameplay_input()) and (jump_input or Input.is_action_pressed("jump"))
@@ -543,8 +611,8 @@ func _physics_move_local(delta: float) -> void:
 		else:
 			_apply_capsule_dimensions(false)
 
-	# Fix #21: Stamina drain (20/s), scaled regen (16 + 0.12*max_stamina), delay (0.85s / 1.35s), hysteresis (>=15.0)
-	var wants_sprint: bool = sprint_input and wish_dir.length_squared() > 0.01 and not is_crouching
+	# Fix #21: Stamina drain (20/s), scaled regen (16 + 0.12*max_stamina), delay (0.85s / 1.35s), hysteresis (>=15.0); RMB ADS breaks sprint cleanly!
+	var wants_sprint: bool = sprint_input and not is_ads and wish_dir.length_squared() > 0.01 and not is_crouching
 	if wants_sprint and _can_sprint_now():
 		is_sprinting = true
 		stamina = maxf(0.0, stamina - SPRINT_STAMINA_DRAIN * delta)
@@ -579,13 +647,44 @@ func _physics_move_local(delta: float) -> void:
 			target_speed *= 0.86
 	elif state == State.CARRYING_HEAVY:
 		target_speed = BASE_WALK_SPEED * speed_mult * HEAVY_CARRY_WALK_FACTOR
+	elif _ads_blend > 0.02 and _is_equipped_ranged_firearm():
+		target_speed *= lerpf(1.0, 0.78, _ads_blend)
 
-	if wish_dir.length_squared() > 0.001:
+	if ui_blocked:
+		velocity.x = 0.0
+		velocity.z = 0.0
+	elif wish_dir.length_squared() > 0.001:
 		velocity.x = wish_dir.x * target_speed
 		velocity.z = wish_dir.z * target_speed
 	else:
 		velocity.x = move_toward(velocity.x, 0.0, 24.0 * delta)
 		velocity.z = move_toward(velocity.z, 0.0, 24.0 * delta)
+
+	# Season 5: Close-Range Jolt-Collided Melee Lunge step-in (standing ~0.65m / crouch stealth ~0.45m, 0 modal slide, stops at striking distance or wall!)
+	if _melee_lunge_timer > 0.0 and not ui_blocked and state == State.NORMAL:
+		var step_dt: float = minf(delta, _melee_lunge_timer)
+		_melee_lunge_timer = maxf(0.0, _melee_lunge_timer - delta)
+		var stop_lunge: bool = is_on_wall()
+		if not stop_lunge and _melee_lunge_target != null and is_instance_valid(_melee_lunge_target) and _melee_lunge_target.is_inside_tree():
+			var d_tgt: float = Vector2(
+				_melee_lunge_target.global_position.x - global_position.x,
+				_melee_lunge_target.global_position.z - global_position.z
+			).length()
+			if d_tgt <= MELEE_LUNGE_MIN_DIST:
+				stop_lunge = true
+		if stop_lunge:
+			_melee_lunge_timer = 0.0
+			_melee_lunge_vel = Vector3.ZERO
+			_melee_lunge_target = null
+		else:
+			var base_vx: float = wish_dir.x * target_speed if wish_dir.length_squared() > 0.001 else 0.0
+			var base_vz: float = wish_dir.z * target_speed if wish_dir.length_squared() > 0.001 else 0.0
+			var dt_ratio: float = clampf(step_dt / maxf(delta, 0.001), 0.0, 1.0)
+			velocity.x = base_vx + _melee_lunge_vel.x * dt_ratio
+			velocity.z = base_vz + _melee_lunge_vel.z * dt_ratio
+			if _melee_lunge_timer <= 0.0:
+				_melee_lunge_vel = Vector3.ZERO
+				_melee_lunge_target = null
 
 	var was_airborne_before_slide: bool = not is_on_floor()
 	if not is_on_floor():
@@ -595,6 +694,25 @@ func _physics_move_local(delta: float) -> void:
 	var pre_slide_vy: float = velocity.y
 
 	move_and_slide()
+	if _melee_lunge_pending_sweep:
+		if ui_blocked or state != State.NORMAL or weapon_system == null:
+			_melee_lunge_pending_sweep = false
+		else:
+			var def_out: Dictionary = weapon_system.try_complete_deferred_lunge_sweep(
+				_melee_lunge_sweep_weapon,
+				_get_aim_origin(),
+				_get_aim_direction(),
+				_melee_lunge_sweep_heavy,
+				_melee_lunge_sweep_combo
+			)
+			var def_hits: Array = def_out.get("hits", []) as Array
+			if not def_hits.is_empty():
+				_melee_lunge_pending_sweep = false
+				var def_bs: bool = bool(def_out.get("did_backstab", false))
+				trigger_visual_hitstop(0.042 if _melee_lunge_sweep_heavy else 0.038, 1.35 if (_melee_lunge_sweep_heavy or def_bs) else 1.0)
+				_refresh_combat_reticle_probe()
+			elif _melee_lunge_timer <= 0.0:
+				_melee_lunge_pending_sweep = false
 	var on_floor_now: bool = is_on_floor()
 	if (was_airborne_before_slide or not _was_on_floor_prev) and on_floor_now and pre_slide_vy < -1.35:
 		trigger_landing_camera_dip(-pre_slide_vy)
@@ -1174,6 +1292,8 @@ func _get_equipped_weight_inertia_scale() -> float:
 func _update_viewmodel_walk_bob(delta: float, is_moving: bool) -> void:
 	if fp_hands_root == null:
 		return
+	if _hitstop_visual_timer > 0.0:
+		return
 	var dt: float = clampf(delta, 0.0, 0.05)
 	if dt > 0.0:
 		_recoil_spring_vel += (-_recoil_spring_pos * 185.0 - _recoil_spring_vel * 18.5) * dt
@@ -1189,37 +1309,49 @@ func _update_viewmodel_walk_bob(delta: float, is_moving: bool) -> void:
 		base_rest = FP_HANDS_LIGHT_CRADLE_POS
 	elif state == State.CARRYING_HEAVY:
 		base_rest = FP_HANDS_REST_POS + Vector3(0.0, -0.14, -0.05)
+	elif _ads_blend > 0.005 and _is_equipped_ranged_firearm():
+		base_rest = FP_HANDS_REST_POS.lerp(get_ads_hands_target_pos(), _ads_blend)
 
+	var charge_ratio: float = get_heavy_charge_ratio()
+	var charge_pos_offset := Vector3.ZERO
+	var charge_rot_offset := Vector3.ZERO
+	if _melee_charging and charge_ratio > 0.01:
+		var eased_c: float = 1.0 - pow(1.0 - charge_ratio, 2.0)
+		var tremor: float = sin(float(Time.get_ticks_msec()) * 0.045) * 0.0035 if charge_ratio >= 1.0 else 0.0
+		charge_pos_offset = Vector3(0.068 * eased_c + tremor, 0.062 * eased_c, 0.088 * eased_c)
+		charge_rot_offset = Vector3(deg_to_rad(25.0 * eased_c), deg_to_rad(-14.0 * eased_c), deg_to_rad(-16.0 * eased_c))
+
+	var ads_damp: float = lerpf(1.0, 0.28, _ads_blend)
 	var weight_scale: float = _get_equipped_weight_inertia_scale()
 	var inertia_pos: Vector3 = (
 		_heavy_sway_offset * 0.90
 		if state == State.CARRYING_HEAVY
-		else (_carry_sway_offset * (0.58 * weight_scale))
+		else (_carry_sway_offset * (0.58 * weight_scale * ads_damp))
 	)
-	inertia_pos.y += _landing_dip_offset * 0.46
+	inertia_pos.y += _landing_dip_offset * 0.46 * ads_damp
 
 	if is_moving and state in [State.NORMAL, State.CARRYING_LIGHT, State.CARRYING_HEAVY]:
 		var freq: float = (8.4 if state == State.CARRYING_HEAVY else 11.5) if is_sprinting else (5.6 if state == State.CARRYING_HEAVY else 7.2)
 		_bob_accum += delta * freq
-		var amp_scale: float = 1.28 if state == State.CARRYING_HEAVY else (1.15 if is_sprinting else 1.0)
+		var amp_scale: float = (1.28 if state == State.CARRYING_HEAVY else (1.15 if is_sprinting else 1.0)) * ads_damp
 		var bob_x: float = sin(_bob_accum * 0.5) * 0.013 * amp_scale
 		var bob_y: float = absf(cos(_bob_accum)) * 0.015 * amp_scale
-		var target_pos: Vector3 = base_rest + Vector3(bob_x, -bob_y, 0.0) + inertia_pos + _recoil_spring_pos
-		fp_hands_root.position = fp_hands_root.position.lerp(target_pos, minf(1.0, delta * 14.0))
+		var target_pos: Vector3 = base_rest + charge_pos_offset + Vector3(bob_x, -bob_y, 0.0) + inertia_pos + _recoil_spring_pos
+		fp_hands_root.position = fp_hands_root.position.lerp(target_pos, minf(1.0, delta * 15.0))
 	else:
 		_bob_accum += delta * 2.2
-		var breath_y: float = sin(_bob_accum) * 0.004
-		var target_idle_pos: Vector3 = base_rest + Vector3(0.0, breath_y, 0.0) + inertia_pos + _recoil_spring_pos
-		fp_hands_root.position = fp_hands_root.position.lerp(target_idle_pos, minf(1.0, delta * 12.0))
+		var breath_y: float = sin(_bob_accum) * 0.004 * ads_damp
+		var target_idle_pos: Vector3 = base_rest + charge_pos_offset + Vector3(0.0, breath_y, 0.0) + inertia_pos + _recoil_spring_pos
+		fp_hands_root.position = fp_hands_root.position.lerp(target_idle_pos, minf(1.0, delta * 13.5))
 
 	var target_hands_rot := Vector3(
-		_recoil_spring_pitch + _carry_sway_offset.y * (0.85 * weight_scale) + _landing_pitch_offset * 0.55,
-		_carry_sway_offset.x * (0.75 * weight_scale),
-		-_carry_sway_offset.x * (1.10 * weight_scale) - _strafe_roll_rad * 0.65
-	)
+		_recoil_spring_pitch + _carry_sway_offset.y * (0.85 * weight_scale * ads_damp) + _landing_pitch_offset * 0.55,
+		_carry_sway_offset.x * (0.75 * weight_scale * ads_damp),
+		-_carry_sway_offset.x * (1.10 * weight_scale * ads_damp) - _strafe_roll_rad * 0.65
+	) + charge_rot_offset
 	if state == State.CARRYING_HEAVY:
 		target_hands_rot.x += deg_to_rad(12.0)
-	fp_hands_root.rotation = fp_hands_root.rotation.lerp(target_hands_rot, minf(1.0, delta * 14.0))
+	fp_hands_root.rotation = fp_hands_root.rotation.lerp(target_hands_rot, minf(1.0, delta * 15.0))
 
 	if light_loot_cradle_anchor != null and _equipped_is_light_loot and state == State.NORMAL:
 		light_loot_cradle_anchor.position = LIGHT_LOOT_HOTBAR_ANCHOR_POS + _carry_sway_offset * 0.85
@@ -1230,11 +1362,33 @@ func _update_viewmodel_walk_bob(delta: float, is_moving: bool) -> void:
 		)
 
 
+func _get_anchor_offset_in_fp_hands() -> Vector3:
+	if fp_hands_root == null or equipped_model_anchor == null:
+		return Vector3(0.16, -0.04, 0.0)
+	var pt := Vector3.ZERO
+	var cur: Node = equipped_model_anchor
+	var guard: int = 0
+	while cur != null and cur != fp_hands_root and guard < 8:
+		if cur is Node3D:
+			pt = (cur as Node3D).transform * pt
+		cur = cur.get_parent()
+		guard += 1
+	if cur == fp_hands_root:
+		return pt
+	return Vector3(0.16, -0.04, 0.0)
+
+
+func get_ads_hands_target_pos() -> Vector3:
+	var anchor_off: Vector3 = _get_anchor_offset_in_fp_hands()
+	return Vector3(-anchor_off.x, -anchor_off.y - 0.056, -0.34 - anchor_off.z)
+
+
 func play_viewmodel_pocket_anim() -> void:
 	if fp_hands_root == null or not is_inside_tree():
 		return
 	if _vm_tween != null and _vm_tween.is_valid():
 		_vm_tween.kill()
+		_sync_fp_left_hand_visibility()
 	_vm_animating = true
 	_vm_tween = create_tween()
 	_vm_tween.tween_property(fp_hands_root, "position", FP_HANDS_REST_POS + Vector3(0.0, -0.15, 0.06), 0.11)
@@ -1246,31 +1400,37 @@ func play_viewmodel_pocket_anim() -> void:
 
 ## Procedural Viewmodel Swing, Recoil & Reload Animations (P1.1 & P1.2)
 
-func play_viewmodel_attack_anim(weapon_id: String, is_ranged: bool) -> void:
-	_tp_attack_swing_timer = 0.20 if is_ranged else 0.28
+func play_viewmodel_attack_anim(
+	weapon_id: String,
+	is_ranged: bool,
+	is_heavy_swing: bool = false,
+	combo_step: int = 0
+) -> void:
+	_tp_attack_swing_timer = 0.20 if is_ranged else (0.36 if is_heavy_swing else 0.28)
 	_tp_attack_is_ranged = is_ranged
 	if fp_hands_root == null or not is_inside_tree():
 		return
 	if _vm_tween != null and _vm_tween.is_valid():
 		_vm_tween.kill()
+		_sync_fp_left_hand_visibility()
 
+	var rest_pos: Vector3 = FP_HANDS_REST_POS.lerp(get_ads_hands_target_pos(), _ads_blend) if (is_ranged and _ads_blend > 0.01) else FP_HANDS_REST_POS
 	_vm_animating = true
-	fp_hands_root.position = FP_HANDS_REST_POS
-	fp_hands_root.rotation = Vector3.ZERO
 	_vm_tween = create_tween()
 
 	if is_ranged:
-		var kick_z: float = 0.055
-		var kick_pitch_deg: float = 6.5
-		var cam_kick_deg: float = 0.6
+		var ads_recoil_mult: float = lerpf(1.0, 0.58, _ads_blend)
+		var kick_z: float = 0.055 * ads_recoil_mult
+		var kick_pitch_deg: float = 6.5 * ads_recoil_mult
+		var cam_kick_deg: float = 0.6 * ads_recoil_mult
 		if weapon_id == "barrett_50cal":
-			kick_z = 0.14
-			kick_pitch_deg = 16.0
-			cam_kick_deg = 2.8
+			kick_z = 0.14 * ads_recoil_mult
+			kick_pitch_deg = 16.0 * ads_recoil_mult
+			cam_kick_deg = 2.8 * ads_recoil_mult
 		elif weapon_id == "ak47":
-			kick_z = 0.075
-			kick_pitch_deg = 8.5
-			cam_kick_deg = 1.1
+			kick_z = 0.075 * ads_recoil_mult
+			kick_pitch_deg = 8.5 * ads_recoil_mult
+			cam_kick_deg = 1.1 * ads_recoil_mult
 
 		if is_local_player_authority():
 			head_pitch = clampf(head_pitch + deg_to_rad(cam_kick_deg), deg_to_rad(-82.0), deg_to_rad(82.0))
@@ -1280,27 +1440,81 @@ func play_viewmodel_attack_anim(weapon_id: String, is_ranged: bool) -> void:
 		_recoil_spring_vel += Vector3(0.0, 0.24, kick_z * 9.5)
 		_recoil_spring_pitch_vel += deg_to_rad(kick_pitch_deg * 7.2)
 
-		_vm_tween.tween_property(fp_hands_root, "position", FP_HANDS_REST_POS + Vector3(0.0, 0.02, kick_z), 0.042).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+		_vm_tween.tween_property(fp_hands_root, "position", rest_pos + Vector3(0.0, 0.02, kick_z), 0.042).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
 		_vm_tween.parallel().tween_property(fp_hands_root, "rotation", Vector3(deg_to_rad(kick_pitch_deg), 0.0, 0.0), 0.042).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
-		_vm_tween.tween_property(fp_hands_root, "position", FP_HANDS_REST_POS, 0.16).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+		_vm_tween.tween_property(fp_hands_root, "position", rest_pos, 0.16).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
 		_vm_tween.parallel().tween_property(fp_hands_root, "rotation", Vector3.ZERO, 0.16).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
 	else:
-		# Crisp windup + forward slash/smash arc
-		var slash_yaw: float = -22.0 if weapon_id in ["katana", "knife", "bat", "pan"] else -8.0
-		_vm_tween.tween_property(fp_hands_root, "rotation", Vector3(deg_to_rad(18.0), deg_to_rad(12.0), deg_to_rad(-10.0)), 0.06)
-		_vm_tween.tween_property(fp_hands_root, "position", FP_HANDS_REST_POS + Vector3(-0.04, -0.03, -0.14), 0.09)
-		_vm_tween.parallel().tween_property(fp_hands_root, "rotation", Vector3(deg_to_rad(-34.0), deg_to_rad(slash_yaw), deg_to_rad(14.0)), 0.09)
-		_vm_tween.tween_property(fp_hands_root, "position", FP_HANDS_REST_POS, 0.16)
-		_vm_tween.parallel().tween_property(fp_hands_root, "rotation", Vector3.ZERO, 0.16)
+		# Season 5: 3-Hit Alternating Combo (0: R->L Forehand, 1: L->R Backhand, 2 / Heavy: Overhead Cleave!)
+		var step_mod: int = posmod(combo_step, 3)
+		if is_heavy_swing or step_mod == 2:
+			var smash_dur: float = 0.095 if is_heavy_swing else 0.082
+			_vm_tween.tween_property(fp_hands_root, "position", FP_HANDS_REST_POS + Vector3(0.02, 0.085, 0.06), 0.055)
+			_vm_tween.parallel().tween_property(fp_hands_root, "rotation", Vector3(deg_to_rad(30.0), deg_to_rad(-6.0), deg_to_rad(-8.0)), 0.055)
+			_vm_tween.tween_property(fp_hands_root, "position", FP_HANDS_REST_POS + Vector3(-0.015, -0.075, -0.175), smash_dur).set_trans(Tween.TRANS_EXPO).set_ease(Tween.EASE_OUT)
+			_vm_tween.parallel().tween_property(fp_hands_root, "rotation", Vector3(deg_to_rad(-44.0), deg_to_rad(-7.0), deg_to_rad(9.0)), smash_dur).set_trans(Tween.TRANS_EXPO).set_ease(Tween.EASE_OUT)
+		elif step_mod == 1:
+			# Step 2: Left-to-Right Backhand Slash
+			_vm_tween.tween_property(fp_hands_root, "position", FP_HANDS_REST_POS + Vector3(-0.085, 0.02, 0.045), 0.05)
+			_vm_tween.parallel().tween_property(fp_hands_root, "rotation", Vector3(deg_to_rad(14.0), deg_to_rad(-20.0), deg_to_rad(18.0)), 0.05)
+			_vm_tween.tween_property(fp_hands_root, "position", FP_HANDS_REST_POS + Vector3(0.075, -0.035, -0.15), 0.085).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+			_vm_tween.parallel().tween_property(fp_hands_root, "rotation", Vector3(deg_to_rad(-28.0), deg_to_rad(26.0), deg_to_rad(-18.0)), 0.085).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+		else:
+			# Step 1: Right-to-Left Forehand Slash
+			var slash_yaw: float = -26.0 if weapon_id in ["katana", "knife", "bat", "pan"] else -16.0
+			_vm_tween.tween_property(fp_hands_root, "position", FP_HANDS_REST_POS + Vector3(0.075, 0.025, 0.045), 0.05)
+			_vm_tween.parallel().tween_property(fp_hands_root, "rotation", Vector3(deg_to_rad(18.0), deg_to_rad(16.0), deg_to_rad(-14.0)), 0.05)
+			_vm_tween.tween_property(fp_hands_root, "position", FP_HANDS_REST_POS + Vector3(-0.065, -0.035, -0.15), 0.085).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+			_vm_tween.parallel().tween_property(fp_hands_root, "rotation", Vector3(deg_to_rad(-32.0), deg_to_rad(slash_yaw), deg_to_rad(16.0)), 0.085).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+
+		_vm_tween.tween_property(fp_hands_root, "position", FP_HANDS_REST_POS, 0.15).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+		_vm_tween.parallel().tween_property(fp_hands_root, "rotation", Vector3.ZERO, 0.15).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
 
 	_vm_tween.finished.connect(func() -> void: _vm_animating = false)
 
 
-func play_viewmodel_reload_anim() -> void:
+func play_viewmodel_shove_anim() -> void:
+	_tp_attack_swing_timer = 0.24
+	_tp_attack_is_ranged = false
 	if fp_hands_root == null or not is_inside_tree():
 		return
 	if _vm_tween != null and _vm_tween.is_valid():
 		_vm_tween.kill()
+		_sync_fp_left_hand_visibility()
+	_vm_animating = true
+	_vm_tween = create_tween()
+	_vm_tween.tween_property(fp_hands_root, "position", FP_HANDS_REST_POS + Vector3(0.0, -0.015, -0.185), 0.065).set_trans(Tween.TRANS_EXPO).set_ease(Tween.EASE_OUT)
+	_vm_tween.parallel().tween_property(fp_hands_root, "rotation", Vector3(deg_to_rad(-16.0), 0.0, deg_to_rad(-5.0)), 0.065).set_trans(Tween.TRANS_EXPO).set_ease(Tween.EASE_OUT)
+	_vm_tween.tween_property(fp_hands_root, "position", FP_HANDS_REST_POS, 0.16).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	_vm_tween.parallel().tween_property(fp_hands_root, "rotation", Vector3.ZERO, 0.16).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	_vm_tween.finished.connect(func() -> void: _vm_animating = false)
+
+
+func trigger_visual_hitstop(duration_sec: float = 0.040, punch_scale: float = 1.0) -> void:
+	_hitstop_visual_timer = clampf(duration_sec, 0.015, 0.075)
+	if _vm_tween != null and _vm_tween.is_valid():
+		_vm_tween.pause()
+	if is_local_player_authority():
+		_damage_punch_timer = maxf(_damage_punch_timer, 0.12)
+		_damage_punch_pitch = clampf(_damage_punch_pitch - deg_to_rad(1.15 * punch_scale), -deg_to_rad(4.0), deg_to_rad(4.0))
+		_damage_punch_roll = clampf(
+			_damage_punch_roll + deg_to_rad(0.95 * punch_scale) * (1.0 if (_melee_combo_index % 2 == 0) else -1.0),
+			-deg_to_rad(4.0),
+			deg_to_rad(4.0)
+		)
+		_recoil_spring_vel += Vector3(0.0, -0.14 * punch_scale, 0.32 * punch_scale)
+
+
+func play_viewmodel_reload_anim() -> void:
+	_reload_ads_lockout_timer = 0.48
+	_ads_manual_override = false
+	is_ads = false
+	_ads_blend = 0.0
+	if fp_hands_root == null or not is_inside_tree():
+		return
+	if _vm_tween != null and _vm_tween.is_valid():
+		_vm_tween.kill()
+		_sync_fp_left_hand_visibility()
 	_vm_animating = true
 	_vm_tween = create_tween()
 	_vm_tween.tween_property(fp_hands_root, "position", FP_HANDS_REST_POS + Vector3(0.0, -0.14, 0.04), 0.18)
@@ -2488,6 +2702,7 @@ func dump_duffle_bag(target_zone: Node = null) -> Array[WorldItem3D]:
 
 
 func drop_or_throw_active(throw_forward: bool = true) -> bool:
+	_reset_combat_charge_and_ads_on_switch()
 	if state == State.CARRYING_HEAVY:
 		return drop_carried_object(throw_forward) != null
 	if state == State.CARRYING_LIGHT:
@@ -3092,11 +3307,18 @@ func get_target_fp_fov() -> float:
 	var base_fov_deg: float = clampf(_cfg_base_fov, 60.0, 110.0)
 	if state == State.DRIVING_CAR:
 		return base_fov_deg
+	var normal_target: float = base_fov_deg
 	if is_sprinting and not is_crouching and state in [State.NORMAL, State.CARRYING_LIGHT, State.CARRYING_HEAVY]:
-		return clampf(base_fov_deg + (SPRINT_FP_FOV - BASE_FP_FOV), 65.0, 115.0)
-	if is_crouching:
-		return clampf(base_fov_deg + (CROUCH_FP_FOV - BASE_FP_FOV), 55.0, 110.0)
-	return base_fov_deg
+		normal_target = clampf(base_fov_deg + (SPRINT_FP_FOV - BASE_FP_FOV), 65.0, 115.0)
+	elif is_crouching:
+		normal_target = clampf(base_fov_deg + (CROUCH_FP_FOV - BASE_FP_FOV), 55.0, 110.0)
+
+	if _ads_blend > 0.005 and _is_equipped_ranged_firearm() and state == State.NORMAL:
+		var eq_gun: String = get_equipped_item_id()
+		var ads_zoom_delta: float = -32.0 if eq_gun == "barrett_50cal" else -12.0
+		var ads_fov: float = clampf(base_fov_deg + ads_zoom_delta, 30.0, 102.0)
+		return lerpf(normal_target, ads_fov, clampf(_ads_blend, 0.0, 1.0))
+	return normal_target
 
 
 func get_current_fp_fov() -> float:
@@ -3810,6 +4032,10 @@ func try_reload() -> bool:
 		return false
 	var eq_id: String = get_equipped_item_id()
 	if weapon_system.try_reload_weapon(eq_id):
+		_reload_ads_lockout_timer = 0.48
+		_ads_manual_override = false
+		is_ads = false
+		_ads_blend = 0.0
 		return true
 	if _is_live_input_interaction and not eq_id.is_empty() and eq_id != "fists":
 		return play_viewmodel_inspect_flourish()
@@ -3824,6 +4050,7 @@ func play_viewmodel_inspect_flourish() -> bool:
 		return false
 	if _vm_tween != null and _vm_tween.is_valid():
 		_vm_tween.kill()
+		_sync_fp_left_hand_visibility()
 	_vm_animating = true
 	var base_rest: Vector3 = FP_HANDS_LIGHT_CRADLE_POS if _equipped_is_light_loot else FP_HANDS_REST_POS
 	_vm_tween = create_tween()
@@ -3843,7 +4070,385 @@ func try_ping_mark() -> Node:
 	return weapon_system.ping_from_ray(_get_aim_origin(), _get_aim_direction(), 75.0, 5.0)
 
 
-func try_primary_action() -> bool:
+func consume_combat_stamina(cost: float) -> bool:
+	if cost <= 0.0:
+		return true
+	if stamina < cost:
+		return false
+	stamina = maxf(0.0, stamina - cost)
+	current_stamina = stamina
+	_stamina_regen_delay_timer = maxf(_stamina_regen_delay_timer, 0.58)
+	if stamina <= 0.55:
+		_sprint_exhausted_lock = true
+		_stamina_regen_delay_timer = STAMINA_REGEN_DELAY_EXHAUSTED
+	return true
+
+
+func _is_equipped_melee_combat_weapon() -> bool:
+	if _equipped_is_light_loot:
+		return false
+	var eq_id: String = get_equipped_item_id()
+	if eq_id in ["hacker_deck", "medkit", "decoy_lure", "sleep_meat", "spike_strip", "blowtorch"]:
+		return false
+	if ModelLoaderHelper.is_duffle_bag_item(eq_id):
+		return false
+	if weapon_system != null:
+		return weapon_system.is_melee_weapon_id(eq_id)
+	return eq_id.is_empty() or eq_id == "fists"
+
+
+func _is_equipped_ranged_firearm() -> bool:
+	var eq_id: String = get_equipped_item_id()
+	if eq_id.is_empty() or weapon_system == null or not weapon_system.is_known_weapon(eq_id):
+		return false
+	return bool(weapon_system.get_weapon_stats(eq_id).get("is_ranged", false))
+
+
+func has_stamina_for_heavy_swing() -> bool:
+	return stamina >= HEAVY_SWING_STAMINA_COST - 0.01
+
+
+func _cancel_melee_charge_only() -> void:
+	_melee_charging = false
+	_melee_charge_manual_test = false
+	_melee_charge_ready_ticked = false
+	_melee_low_stamina_notified = false
+	_melee_charge_timer = 0.0
+	_melee_charge_weapon_id = ""
+
+
+func _reset_combat_charge_and_ads_on_switch() -> void:
+	_cancel_melee_charge_only()
+	_melee_combo_index = 0
+	_melee_combo_active_step = 0
+	_melee_combo_window = 0.0
+	_melee_lunge_timer = 0.0
+	_melee_lunge_vel = Vector3.ZERO
+	_melee_lunge_target = null
+	_melee_lunge_pending_sweep = false
+	_hitstop_visual_timer = 0.0
+	if _vm_tween != null and _vm_tween.is_valid():
+		_vm_tween.kill()
+	_vm_animating = false
+	_sync_fp_left_hand_visibility()
+	_ads_manual_override = false
+	is_ads = false
+	_ads_blend = 0.0
+	_reload_ads_lockout_timer = 0.0
+
+
+func get_heavy_charge_ratio() -> float:
+	if not _melee_charging:
+		return 0.0
+	if get_equipped_item_id() != _melee_charge_weapon_id:
+		return 0.0
+	var raw_r: float = clampf(_melee_charge_timer / HEAVY_CHARGE_DURATION, 0.0, 1.0)
+	if not has_stamina_for_heavy_swing():
+		return minf(raw_r, 0.45)
+	return raw_r
+
+
+func start_heavy_melee_charge() -> bool:
+	if not can_use_weapons() or not _is_equipped_melee_combat_weapon() or weapon_system == null:
+		return false
+	if weapon_system.cooldown_timer > 0.0:
+		return false
+	_melee_charging = true
+	_melee_charge_manual_test = true
+	_melee_charge_ready_ticked = false
+	_melee_low_stamina_notified = false
+	_melee_charge_timer = 0.0
+	_melee_charge_weapon_id = get_equipped_item_id()
+	return true
+
+
+func step_heavy_melee_charge(dt: float) -> float:
+	if not _melee_charging:
+		return 0.0
+	if get_equipped_item_id() != _melee_charge_weapon_id:
+		_cancel_melee_charge_only()
+		return 0.0
+	_melee_charge_timer = minf(_melee_charge_timer + maxf(dt, 0.0), HEAVY_MAX_HOLD_DURATION)
+	if _melee_charge_timer >= HEAVY_CHARGE_DURATION:
+		if has_stamina_for_heavy_swing():
+			if not _melee_charge_ready_ticked:
+				_melee_charge_ready_ticked = true
+				ModelLoaderHelper.play_sfx_ui(self, "pocket_stash", -10.5)
+		elif not _melee_low_stamina_notified:
+			_melee_low_stamina_notified = true
+			notify_message("Không đủ thể lực để Đòn Nặng (Cần %d Stamina)!" % int(HEAVY_SWING_STAMINA_COST))
+	return get_heavy_charge_ratio()
+
+
+func release_heavy_melee_charge() -> bool:
+	return _release_melee_charge_attack()
+
+
+func _begin_melee_charge_input() -> void:
+	if weapon_system == null or weapon_system.cooldown_timer > 0.0 or _melee_charging:
+		return
+	_melee_charging = true
+	_melee_charge_manual_test = false
+	_melee_charge_ready_ticked = false
+	_melee_low_stamina_notified = false
+	_melee_charge_timer = 0.0
+	_melee_charge_weapon_id = get_equipped_item_id()
+	if _vm_tween != null and _vm_tween.is_valid():
+		_vm_tween.kill()
+		_sync_fp_left_hand_visibility()
+	_vm_animating = false
+
+
+func _release_melee_charge_attack() -> bool:
+	if not _melee_charging:
+		return false
+	var swapped_mid_charge: bool = (get_equipped_item_id() != _melee_charge_weapon_id)
+	var held_sec: float = _melee_charge_timer
+	_cancel_melee_charge_only()
+	if swapped_mid_charge:
+		return false
+	var want_heavy: bool = held_sec >= HEAVY_CHARGE_DURATION and has_stamina_for_heavy_swing()
+	return _execute_melee_swing_internal(want_heavy)
+
+
+func set_ads_active(enable: bool) -> void:
+	_ads_manual_override = enable
+	if enable and _reload_ads_lockout_timer <= 0.0 and can_use_weapons() and _is_equipped_ranged_firearm():
+		_sprint_toggle_latched = false
+		is_sprinting = false
+		is_ads = true
+		if _ads_blend < 0.01:
+			_ads_blend = 0.02
+	else:
+		if not enable:
+			_ads_manual_override = false
+		is_ads = false
+
+
+func _step_combat_charge_combo_and_ads(delta: float, ui_blocking_now: bool) -> void:
+	if _reload_ads_lockout_timer > 0.0:
+		_reload_ads_lockout_timer = maxf(0.0, _reload_ads_lockout_timer - delta)
+	if _melee_combo_window > 0.0:
+		_melee_combo_window = maxf(0.0, _melee_combo_window - delta)
+		if _melee_combo_window <= 0.0:
+			_melee_combo_index = 0
+			_melee_combo_active_step = 0
+
+	if _melee_charging:
+		if (
+			ui_blocking_now
+			or not can_use_weapons()
+			or not _is_equipped_melee_combat_weapon()
+			or get_equipped_item_id() != _melee_charge_weapon_id
+		):
+			_cancel_melee_charge_only()
+		elif not _melee_charge_manual_test and not Input.is_action_pressed("primary_attack"):
+			_is_live_input_interaction = true
+			_release_melee_charge_attack()
+			_is_live_input_interaction = false
+		else:
+			step_heavy_melee_charge(delta)
+			if not _melee_charge_manual_test and _melee_charge_timer >= HEAVY_MAX_HOLD_DURATION:
+				_is_live_input_interaction = true
+				_release_melee_charge_attack()
+				_is_live_input_interaction = false
+
+	if ui_blocking_now or not can_use_weapons() or not _is_equipped_ranged_firearm() or _reload_ads_lockout_timer > 0.0:
+		if ui_blocking_now or not _is_equipped_ranged_firearm() or _reload_ads_lockout_timer > 0.0:
+			_ads_manual_override = false
+		is_ads = false
+	else:
+		var rmb_held: bool = (
+			Input.is_action_pressed("aim_secondary")
+			or (InputMap.has_action("secondary_attack") and Input.is_action_pressed("secondary_attack"))
+		)
+		var wants_ads: bool = _ads_manual_override or rmb_held
+		if wants_ads and is_sprinting:
+			_sprint_toggle_latched = false
+			is_sprinting = false
+		is_ads = wants_ads
+	var target_ads: float = 1.0 if is_ads else 0.0
+	_ads_blend = lerpf(_ads_blend, target_ads, 1.0 - exp(-14.5 * clampf(delta, 0.0, 0.1)))
+	if absf(_ads_blend - target_ads) < 0.003:
+		_ads_blend = target_ads
+
+	_reticle_probe_timer -= delta
+	if _reticle_probe_timer <= 0.0:
+		_reticle_probe_timer = 0.033
+		_refresh_combat_reticle_probe()
+
+
+func _refresh_combat_reticle_probe() -> void:
+	_reticle_probe_frame = Engine.get_physics_frames()
+	var eq_id: String = get_equipped_item_id()
+	var aim_orig: Vector3 = _get_aim_origin()
+	var aim_dir: Vector3 = _get_aim_direction()
+	_reticle_probe_weapon_cache = eq_id
+	_reticle_probe_origin_cache = aim_orig
+	_reticle_probe_dir_cache = aim_dir
+	if weapon_system == null or not can_use_weapons() or not _is_equipped_melee_combat_weapon():
+		_cached_reticle_probe = {
+			"in_melee_range": false,
+			"target_is_head": false,
+			"target_is_backstab": false,
+			"target_brain": null,
+			"target_distance": INF,
+			"target_angle_deg": 180.0,
+		}
+		return
+	_cached_reticle_probe = weapon_system.probe_melee_reticle_target(
+		eq_id,
+		aim_orig,
+		aim_dir
+	)
+
+
+func get_combat_reticle_state() -> Dictionary:
+	var eq_id: String = get_equipped_item_id()
+	var aim_orig: Vector3 = _get_aim_origin()
+	var aim_dir: Vector3 = _get_aim_direction()
+	if (
+		Engine.get_physics_frames() != _reticle_probe_frame
+		or _cached_reticle_probe.is_empty()
+		or eq_id != _reticle_probe_weapon_cache
+		or aim_orig.distance_squared_to(_reticle_probe_origin_cache) > 0.0001
+		or aim_dir.distance_squared_to(_reticle_probe_dir_cache) > 0.0001
+	):
+		_refresh_combat_reticle_probe()
+	var melee_eq: bool = can_use_weapons() and _is_equipped_melee_combat_weapon()
+	var ranged_eq: bool = can_use_weapons() and _is_equipped_ranged_firearm()
+	var charge_r: float = get_heavy_charge_ratio()
+	var shove_cd_rem: float = weapon_system.shove_cooldown_timer if weapon_system != null else 0.0
+	var shove_cd_max: float = WeaponSystem.SHOVE_COOLDOWN_SEC
+	var shove_cd_ratio: float = clampf(shove_cd_rem / maxf(shove_cd_max, 0.01), 0.0, 1.0)
+	return {
+		"in_melee_range": melee_eq and bool(_cached_reticle_probe.get("in_melee_range", false)),
+		"target_is_head": melee_eq and bool(_cached_reticle_probe.get("target_is_head", false)),
+		"target_is_backstab": melee_eq and bool(_cached_reticle_probe.get("target_is_backstab", false)),
+		"heavy_charge_ratio": charge_r,
+		"is_heavy_ready": has_stamina_for_heavy_swing() and charge_r >= 0.999,
+		"shove_cooldown_ratio": shove_cd_ratio,
+		"shove_ready_ratio": 1.0 - shove_cd_ratio,
+		"shove_cooldown_remaining": shove_cd_rem,
+		"combo_step": _melee_combo_active_step if _melee_combo_window > 0.0 else 0,
+		"is_ads": is_ads,
+		"ads_blend": _ads_blend,
+		"is_melee_equipped": melee_eq,
+		"is_ranged_equipped": ranged_eq,
+		"weapon_id": eq_id if not eq_id.is_empty() else "fists",
+	}
+
+
+## Season 5: Jolt-Collided Close-Range Melee Lunge (~0.65m standing / ~0.45m silent crouch within 1.05..3.05m & <= 24 deg, 0 wall clipping!)
+func try_trigger_melee_lunge(is_heavy: bool = false) -> float:
+	if not is_inside_tree() or get_tree() == null or weapon_system == null:
+		return 0.0
+	if state != State.NORMAL or is_hidden_in_spot or is_sleep_gassed or _is_ui_blocking_gameplay_input():
+		return 0.0
+
+	var aim_orig: Vector3 = _get_aim_origin()
+	var aim_dir: Vector3 = _get_aim_direction()
+	var flat_aim := Vector3(aim_dir.x, 0.0, aim_dir.z)
+	if flat_aim.length_squared() < 0.0004:
+		return 0.0
+	flat_aim = flat_aim.normalized()
+
+	var max_ang_rad: float = deg_to_rad(MELEE_LUNGE_MAX_DEG)
+	var best_tgt: Node3D = null
+	var best_flat_dist: float = INF
+	var best_dir := Vector3.ZERO
+	var low_clear_y: float = 0.36 if is_crouching else 0.52
+
+	for grp_nm: String in ["npc", "guard_dog"]:
+		for n: Node in get_tree().get_nodes_in_group(grp_nm):
+			if not (n is Node3D) or not is_instance_valid(n) or n == self or weapon_system._is_npc_brain_incapacitated(n):
+				continue
+			var n3d: Node3D = n as Node3D
+			if not n3d.is_inside_tree():
+				continue
+			var delta_xz := Vector3(n3d.global_position.x - global_position.x, 0.0, n3d.global_position.z - global_position.z)
+			var flat_d: float = delta_xz.length()
+			if flat_d < MELEE_LUNGE_MIN_DIST or flat_d > MELEE_LUNGE_MAX_DIST:
+				continue
+			if absf(n3d.global_position.y - global_position.y) > 1.35:
+				continue
+			var dir_xz: Vector3 = delta_xz / flat_d
+			if flat_aim.angle_to(dir_xz) > max_ang_rad:
+				continue
+			var los_pt: Vector3 = weapon_system._get_actor_torso_los_point(n3d)
+			if not weapon_system.has_unobstructed_combat_los(aim_orig, los_pt, n3d):
+				continue
+			# Also verify low knee/waist clearance so low tables/fences block lunging through furniture!
+			if not weapon_system.has_unobstructed_combat_los(global_position + Vector3(0.0, low_clear_y, 0.0), n3d.global_position + Vector3(0.0, low_clear_y, 0.0), n3d):
+				continue
+			if flat_d < best_flat_dist:
+				best_flat_dist = flat_d
+				best_tgt = n3d
+				best_dir = dir_xz
+
+	if best_tgt == null:
+		return 0.0
+
+	var max_safe_close: float = maxf(0.0, best_flat_dist - MELEE_LUNGE_MIN_DIST)
+	var base_lunge_dist: float = MELEE_CROUCH_LUNGE_TOTAL_DIST if is_crouching else MELEE_LUNGE_TOTAL_DIST
+	var target_lunge: float = base_lunge_dist * (1.16 if is_heavy else 1.0)
+	if best_flat_dist < 2.10:
+		target_lunge *= clampf((best_flat_dist - MELEE_LUNGE_MIN_DIST) / 1.05, 0.30, 0.85)
+	var total_lunge_m: float = minf(target_lunge, max_safe_close)
+	if total_lunge_m <= 0.04:
+		return 0.0
+
+	# Immediate Jolt-collided pre-strike micro-step closes ~48% of gap right before melee sweep fires,
+	# while remaining momentum glides smoothly across MELEE_LUNGE_DURATION via move_and_slide() with an active follow-up sweep window!
+	var pre_step_m: float = minf(total_lunge_m * 0.48, 0.32)
+	var pre_pos: Vector3 = global_position
+	move_and_collide(best_dir * pre_step_m, false, 0.002)
+	var actual_pre: float = Vector2(global_position.x - pre_pos.x, global_position.z - pre_pos.z).length()
+
+	var rem_m: float = maxf(0.0, total_lunge_m - actual_pre)
+	if rem_m > 0.02 and actual_pre >= pre_step_m * 0.35:
+		_melee_lunge_target = best_tgt
+		_melee_lunge_timer = MELEE_LUNGE_DURATION
+		_melee_lunge_vel = best_dir * (rem_m / MELEE_LUNGE_DURATION)
+	return actual_pre + rem_m
+
+
+func _execute_melee_swing_internal(want_heavy: bool = false) -> bool:
+	if not can_use_weapons() or weapon_system == null:
+		return false
+	if weapon_system.cooldown_timer > 0.0:
+		return false
+	var eq_id: String = get_equipped_item_id()
+	var use_heavy: bool = false
+	if want_heavy and consume_combat_stamina(HEAVY_SWING_STAMINA_COST):
+		use_heavy = true
+
+	var step_now: int = _melee_combo_index
+	_melee_combo_active_step = (step_now % 3) + 1
+	_melee_combo_index = (step_now + 1) % 3
+	_melee_combo_window = MELEE_COMBO_RESET_SEC
+
+	var lunged_m: float = try_trigger_melee_lunge(use_heavy)
+	var res: Dictionary = weapon_system.execute_primary_action(
+		eq_id,
+		_get_aim_origin(),
+		_get_aim_direction(),
+		use_heavy,
+		step_now
+	)
+	var hits_now: Array = res.get("hits", []) as Array
+	if lunged_m > 0.05 and _melee_lunge_timer > 0.0 and hits_now.is_empty():
+		_melee_lunge_pending_sweep = true
+		_melee_lunge_sweep_weapon = eq_id
+		_melee_lunge_sweep_heavy = use_heavy
+		_melee_lunge_sweep_combo = step_now
+	else:
+		_melee_lunge_pending_sweep = false
+	_refresh_combat_reticle_probe()
+	return bool(res.get("ok", false))
+
+
+func try_primary_action(force_heavy: bool = false) -> bool:
 	if state == State.DOWNED_CRAWLING:
 		if get_equipped_item_id() == "medkit":
 			return try_use_medkit_self()
@@ -3857,11 +4462,15 @@ func try_primary_action() -> bool:
 		return bool(bait_res.get("ok", false))
 	if not can_use_weapons() or weapon_system == null:
 		return false
+	if _is_equipped_melee_combat_weapon():
+		return _execute_melee_swing_internal(force_heavy)
 	var res: Dictionary = weapon_system.execute_primary_action(get_equipped_item_id(), _get_aim_origin(), _get_aim_direction())
 	return bool(res.get("ok", false))
 
 
 func try_secondary_action() -> bool:
+	if _melee_charging:
+		_cancel_melee_charge_only()
 	if not can_use_weapons() or weapon_system == null:
 		return false
 	return weapon_system.execute_secondary_action(get_equipped_item_id(), _get_aim_origin(), _get_aim_direction())
@@ -4083,6 +4692,8 @@ func _clamp_viewmodel_emission_recursive(node: Node, max_energy: float = 0.72) -
 
 func _set_state_internal(new_state: int) -> void:
 	var old_state: int = state
+	if new_state != State.NORMAL:
+		_reset_combat_charge_and_ads_on_switch()
 	state = new_state
 	is_jailed = (state == State.CUFFED_JAILED)
 	is_carrying_heavy = (state == State.CARRYING_HEAVY)
@@ -4547,6 +5158,7 @@ func _check_hotbar_slot_hotkeys(event: InputEvent) -> void:
 
 
 func select_hotbar_slot(slot_index: int) -> void:
+	_reset_combat_charge_and_ads_on_switch()
 	var max_slots: int = maxi(hotbar_items.size(), 1)
 	selected_slot = clampi(slot_index, 0, max_slots - 1)
 	var pps: Node = ModelLoaderHelper.get_autoload(self, "PlayerProfileStore")
@@ -4556,6 +5168,7 @@ func select_hotbar_slot(slot_index: int) -> void:
 			selected_slot = int(pps.call("get_selected_hotbar_slot", peer_id))
 	ModelLoaderHelper.play_sfx_ui(self, "ui_click", -7.0)
 	_refresh_equipped_viewmodel()
+	_refresh_combat_reticle_probe()
 	update_throw_arc_preview()
 
 
@@ -4605,8 +5218,9 @@ func _is_ui_blocking_gameplay_input() -> bool:
 	var term: Node = get_tree().get_first_node_in_group("hideout_terminals_ui")
 	if _read_node_bool_flag(term, "is_open"):
 		return true
-	var pause_ui: Node = get_tree().get_first_node_in_group("pause_menu_ui")
-	if pause_ui != null:
+	for pause_ui: Node in get_tree().get_nodes_in_group("pause_menu_ui"):
+		if pause_ui == null or not is_instance_valid(pause_ui):
+			continue
 		if _read_node_bool_flag(pause_ui, "is_open"):
 			return true
 		if _read_node_bool_flag(pause_ui, "is_settings_open"):
@@ -4969,10 +5583,12 @@ func _setup_character_models() -> void:
 	# Attach EquippedModelAnchor directly to RightHand so grip pocket (0,0,0) aligns 1:1 with weapon handle!
 	if fp_hands_root != null and equipped_model_anchor != null:
 		var right_hand: Node = fp_hands_root.find_child("RightHand", true, false)
-		if right_hand is Node3D and equipped_model_anchor.get_parent() != right_hand:
-			equipped_model_anchor.reparent(right_hand as Node3D, false)
-			equipped_model_anchor.position = Vector3.ZERO
-			equipped_model_anchor.rotation = Vector3.ZERO
+		if right_hand is Node3D:
+			_fp_right_hand = right_hand as Node3D
+			if equipped_model_anchor.get_parent() != right_hand:
+				equipped_model_anchor.reparent(right_hand as Node3D, false)
+				equipped_model_anchor.position = Vector3.ZERO
+				equipped_model_anchor.rotation = Vector3.ZERO
 		_fp_left_hand = fp_hands_root.find_child("LeftHand", true, false) as Node3D
 
 	_cache_3p_limb_nodes()
