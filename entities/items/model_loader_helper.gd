@@ -576,13 +576,276 @@ const DEFAULT_ITEM_CATALOG: Dictionary = {
 }
 
 
+const COMBAT_WAVE_K1_SFX_IDS: Array[String] = [
+	"melee_whoosh",
+	"shove_thud",
+	"heavy_thwack",
+	"backstab_crit",
+	"phone_fumble",
+]
+
+const COMBAT_SFX_ALIASES: Dictionary = {
+	"shove_tackle": "shove_thud",
+	"heavy_impact": "heavy_thwack",
+	"melee_slash_whoosh": "melee_whoosh",
+	"ambush_backstab": "backstab_crit",
+	"call_interrupted": "phone_fumble",
+}
+
 static var _cached_method_arity: Dictionary = {}
 static var _cached_method_args_meta: Dictionary = {}
+static var _pooled_combat_vfx_resources: Dictionary = {}
+static var _combat_vfx_exit_hook_tree_id: int = 0
+static var _combat_vfx_cleanup_callbacks: Array[Callable] = []
 
 
 static func clear_method_caches() -> void:
 	_cached_method_arity.clear()
 	_cached_method_args_meta.clear()
+
+
+## Releases all static pooled 3D combat VFX materials, meshes, transient nodes & custom cleanup hooks before SceneTree/D3D12 teardown (`0` leaked RIDs).
+static func clear_pooled_combat_vfx_resources(tree: SceneTree = null) -> void:
+	var st: SceneTree = tree
+	if st == null and Engine.get_main_loop() is SceneTree:
+		st = Engine.get_main_loop() as SceneTree
+	if st != null:
+		for n: Node in st.get_nodes_in_group("combat_vfx_transient"):
+			if n != null and is_instance_valid(n):
+				if n is MeshInstance3D:
+					(n as MeshInstance3D).material_override = null
+					(n as MeshInstance3D).mesh = null
+				n.queue_free()
+	_pooled_combat_vfx_resources.clear()
+	var cbs: Array[Callable] = _combat_vfx_cleanup_callbacks.duplicate()
+	_combat_vfx_cleanup_callbacks.clear()
+	_combat_vfx_exit_hook_tree_id = 0
+	for cb: Callable in cbs:
+		if cb.is_valid():
+			cb.call()
+
+
+static func clear_combat_vfx_pools(tree: SceneTree = null) -> void:
+	clear_pooled_combat_vfx_resources(tree)
+
+
+static func clear_static_caches(tree: SceneTree = null) -> void:
+	clear_method_caches()
+	clear_pooled_combat_vfx_resources(tree)
+
+
+static func clear_static_gpu_caches() -> void:
+	clear_pooled_combat_vfx_resources()
+
+
+static func register_combat_vfx_cleanup_callback(cb: Callable, context: Node = null) -> void:
+	if cb.is_valid() and not _combat_vfx_cleanup_callbacks.has(cb):
+		_combat_vfx_cleanup_callbacks.append(cb)
+	ensure_combat_vfx_exit_cleanup(context)
+
+
+static func register_pooled_combat_vfx_resource(cache_key: String, res: Resource, context: Node = null) -> Resource:
+	if not cache_key.is_empty() and res != null:
+		_pooled_combat_vfx_resources[cache_key] = res
+		ensure_combat_vfx_exit_cleanup(context)
+	return res
+
+
+static func get_pooled_combat_vfx_resource(cache_key: String) -> Resource:
+	if _pooled_combat_vfx_resources.has(cache_key):
+		return _pooled_combat_vfx_resources[cache_key] as Resource
+	return null
+
+
+static func ensure_combat_vfx_exit_cleanup(context: Node = null) -> void:
+	var st: SceneTree = null
+	if context != null and is_instance_valid(context) and context.is_inside_tree():
+		st = context.get_tree()
+	elif Engine.get_main_loop() is SceneTree:
+		st = Engine.get_main_loop() as SceneTree
+	if st == null or st.root == null:
+		return
+	var tid: int = st.get_instance_id()
+	if _combat_vfx_exit_hook_tree_id == tid:
+		return
+	var cb: Callable = Callable(ModelLoaderHelper, "clear_static_gpu_caches")
+	if not st.root.tree_exiting.is_connected(cb):
+		st.root.tree_exiting.connect(cb)
+	_combat_vfx_exit_hook_tree_id = tid
+
+
+## Pooled unshaded additive 3D melee slash-ribbon material (`cull_disabled`, `blend_add`, `depth_draw_never`) automatically freed on exit.
+static func get_pooled_combat_slash_material(
+	style_key: String = "light",
+	tint: Color = Color(0.95, 0.96, 1.0, 0.72),
+	context: Node = null
+) -> StandardMaterial3D:
+	var full_key: String = "slash_mat::" + style_key
+	var cached: Resource = get_pooled_combat_vfx_resource(full_key)
+	if cached is StandardMaterial3D:
+		return cached as StandardMaterial3D
+	var mat := StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	mat.no_depth_test = false
+	mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+	mat.vertex_color_use_as_albedo = true
+	mat.albedo_color = tint
+	register_pooled_combat_vfx_resource(full_key, mat, context)
+	return mat
+
+
+## Pooled unshaded distance-faded 3D KO dizzy-star / stagger spark material (`0` duplicate per-NPC material RIDs, automatically freed on exit).
+static func get_pooled_ko_star_material(
+	style_key: String = "ko_gold",
+	tint: Color = Color(1.0, 0.84, 0.24, 0.94),
+	context: Node = null
+) -> StandardMaterial3D:
+	var full_key: String = "ko_star_mat::" + style_key
+	var cached: Resource = get_pooled_combat_vfx_resource(full_key)
+	if cached is StandardMaterial3D:
+		return cached as StandardMaterial3D
+	var mat := StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	mat.albedo_color = tint
+	mat.distance_fade_mode = BaseMaterial3D.DISTANCE_FADE_PIXEL_ALPHA
+	mat.distance_fade_max_distance = 18.0
+	mat.distance_fade_min_distance = 24.0
+	register_pooled_combat_vfx_resource(full_key, mat, context)
+	return mat
+
+
+## Pooled sculpted 3D crescent melee slash-ribbon `ArrayMesh` with vertex-alpha tip taper (`0` per-swing Mesh RID churn, automatically freed on exit).
+static func get_pooled_slash_ribbon_mesh(
+	arc_radius: float = 0.62,
+	thickness: float = 0.12,
+	arc_deg: float = 74.0,
+	segments: int = 10,
+	context: Node = null
+) -> ArrayMesh:
+	var segs: int = maxi(4, segments)
+	var full_key: String = "slash_ribbon::%.3f_%.3f_%.1f_%d" % [arc_radius, thickness, arc_deg, segs]
+	var cached: Resource = get_pooled_combat_vfx_resource(full_key)
+	if cached is ArrayMesh:
+		return cached as ArrayMesh
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var half_rad: float = deg_to_rad(arc_deg) * 0.5
+	for i: int in range(segs):
+		var t0: float = float(i) / float(segs)
+		var t1: float = float(i + 1) / float(segs)
+		var a0: float = lerpf(-half_rad, half_rad, t0)
+		var a1: float = lerpf(-half_rad, half_rad, t1)
+		var w0: float = sin(t0 * PI)
+		var w1: float = sin(t1 * PI)
+		var r_in0: float = maxf(0.05, arc_radius - thickness * (0.25 + 0.75 * w0))
+		var r_in1: float = maxf(0.05, arc_radius - thickness * (0.25 + 0.75 * w1))
+		var p_out0 := Vector3(sin(a0) * arc_radius, 0.0, -cos(a0) * arc_radius)
+		var p_in0 := Vector3(sin(a0) * r_in0, 0.0, -cos(a0) * r_in0)
+		var p_out1 := Vector3(sin(a1) * arc_radius, 0.0, -cos(a1) * arc_radius)
+		var p_in1 := Vector3(sin(a1) * r_in1, 0.0, -cos(a1) * r_in1)
+		var c_out0 := Color(1.0, 1.0, 1.0, clampf(w0 * 0.95, 0.04, 1.0))
+		var c_in0 := Color(1.0, 1.0, 1.0, clampf(w0 * 0.18, 0.0, 0.4))
+		var c_out1 := Color(1.0, 1.0, 1.0, clampf(w1 * 0.95, 0.04, 1.0))
+		var c_in1 := Color(1.0, 1.0, 1.0, clampf(w1 * 0.18, 0.0, 0.4))
+		st.set_normal(Vector3.UP)
+		st.set_color(c_in0)
+		st.add_vertex(p_in0)
+		st.set_color(c_out0)
+		st.add_vertex(p_out0)
+		st.set_color(c_out1)
+		st.add_vertex(p_out1)
+		st.set_color(c_in0)
+		st.add_vertex(p_in0)
+		st.set_color(c_out1)
+		st.add_vertex(p_out1)
+		st.set_color(c_in1)
+		st.add_vertex(p_in1)
+	var mesh: ArrayMesh = st.commit()
+	register_pooled_combat_vfx_resource(full_key, mesh, context)
+	return mesh
+
+
+## Pooled sculpted 3D 5-point star `ArrayMesh` for orbiting non-lethal KO dizzy stars (`0` per-hit Mesh RID churn, automatically freed on exit).
+static func get_pooled_ko_star_mesh(context: Node = null) -> Mesh:
+	var full_key: String = "ko_star_mesh::star5_v1"
+	var cached: Resource = get_pooled_combat_vfx_resource(full_key)
+	if cached is Mesh:
+		return cached as Mesh
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var outer_r: float = 0.064
+	var inner_r: float = 0.027
+	var half_d: float = 0.014
+	var ring: Array[Vector3] = []
+	for i: int in range(10):
+		var ang: float = (TAU * float(i)) / 10.0 - PI * 0.5
+		var rad: float = outer_r if (i % 2 == 0) else inner_r
+		ring.append(Vector3(cos(ang) * rad, sin(ang) * rad, 0.0))
+	var front_c := Vector3(0.0, 0.0, half_d)
+	var back_c := Vector3(0.0, 0.0, -half_d)
+	for i: int in range(10):
+		var a: Vector3 = ring[i]
+		var b: Vector3 = ring[(i + 1) % 10]
+		var nf: Vector3 = (a - front_c).cross(b - front_c).normalized()
+		st.set_normal(nf if nf.length_squared() > 0.01 else Vector3.BACK)
+		st.add_vertex(front_c)
+		st.add_vertex(a)
+		st.add_vertex(b)
+		var nb: Vector3 = (b - back_c).cross(a - back_c).normalized()
+		st.set_normal(nb if nb.length_squared() > 0.01 else Vector3.FORWARD)
+		st.add_vertex(back_c)
+		st.add_vertex(b)
+		st.add_vertex(a)
+	var mesh: ArrayMesh = st.commit()
+	register_pooled_combat_vfx_resource(full_key, mesh, context)
+	return mesh
+
+
+static func has_combat_sfx(context: Node, sfx_id: String) -> bool:
+	var resolved_id: String = resolve_combat_sfx_id(sfx_id)
+	if resolved_id.is_empty():
+		return false
+	var wav_path: String = "res://assets/audio/sfx/%s.wav" % resolved_id
+	if FileAccess.file_exists(wav_path) or ResourceLoader.exists(wav_path):
+		var sfx_node: Node = get_autoload(context, "SfxManager")
+		if sfx_node != null and sfx_node.has_method("get_stream"):
+			return sfx_node.call("get_stream", resolved_id) != null
+		return true
+	return false
+
+
+static func resolve_combat_sfx_id(sfx_id: String) -> String:
+	var clean_id: String = sfx_id.strip_edges().trim_suffix(".wav")
+	if COMBAT_SFX_ALIASES.has(clean_id):
+		return String(COMBAT_SFX_ALIASES[clean_id])
+	return clean_id
+
+
+static func verify_combat_sfx_catalog(context: Node = null) -> Dictionary:
+	var sfx_node: Node = get_autoload(context, "SfxManager")
+	var missing: Array[String] = []
+	var loaded: int = 0
+	for sid: String in COMBAT_WAVE_K1_SFX_IDS:
+		var wav_path: String = "res://assets/audio/sfx/%s.wav" % sid
+		var file_ok: bool = FileAccess.file_exists(wav_path) or ResourceLoader.exists(wav_path)
+		var stream_ok: bool = true
+		if sfx_node != null and sfx_node.has_method("get_stream"):
+			stream_ok = sfx_node.call("get_stream", sid) != null
+		if file_ok and stream_ok:
+			loaded += 1
+		else:
+			missing.append(sid)
+	return {
+		"ok": missing.is_empty(),
+		"loaded": loaded,
+		"expected": COMBAT_WAVE_K1_SFX_IDS.size(),
+		"missing": missing,
+	}
 
 
 static func _make_method_cache_key(obj: Object, method_name: String) -> String:
@@ -896,30 +1159,32 @@ static func play_sfx_3d(
 	pitch_jitter: float = 0.06,
 	sync_rpc: bool = false
 ) -> void:
-	if sfx_id.is_empty():
+	var resolved_id: String = resolve_combat_sfx_id(sfx_id)
+	if resolved_id.is_empty():
 		return
 	var sfx: Node = get_autoload(context, "SfxManager")
 	if sfx == null or not sfx.has_method("play_3d"):
 		return
 	var argc: int = get_cached_method_arg_count(sfx, "play_3d")
 	if argc >= 0 and argc <= 2:
-		sfx.call("play_3d", sfx_id, world_pos)
+		sfx.call("play_3d", resolved_id, world_pos)
 	elif argc == 3:
-		sfx.call("play_3d", sfx_id, world_pos, vol_db)
+		sfx.call("play_3d", resolved_id, world_pos, vol_db)
 	elif argc == 4:
-		sfx.call("play_3d", sfx_id, world_pos, vol_db, pitch_jitter)
+		sfx.call("play_3d", resolved_id, world_pos, vol_db, pitch_jitter)
 	else:
-		sfx.call("play_3d", sfx_id, world_pos, vol_db, pitch_jitter, sync_rpc)
+		sfx.call("play_3d", resolved_id, world_pos, vol_db, pitch_jitter, sync_rpc)
 
 
 static func play_sfx_ui(context: Node, sfx_id: String, vol_db: float = 0.0) -> void:
-	if sfx_id.is_empty():
+	var resolved_id: String = resolve_combat_sfx_id(sfx_id)
+	if resolved_id.is_empty():
 		return
 	var sfx: Node = get_autoload(context, "SfxManager")
 	if sfx == null:
 		return
 	if sfx.has_method("play_ui"):
-		sfx.call("play_ui", sfx_id, vol_db)
+		sfx.call("play_ui", resolved_id, vol_db)
 
 
 static func get_magazine_ammo(context: Node, peer_id: int, weapon_id: String) -> int:

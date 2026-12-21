@@ -8,11 +8,11 @@ radius = 0.26
 height = 1.24
 
 [sub_resource type="SphereShape3D" id="SphereShape3D_head_hit"]
-radius = 0.2
+radius = 0.22
 
 [sub_resource type="CapsuleShape3D" id="CapsuleShape3D_torso_hit"]
-radius = 0.26
-height = 1.05
+radius = 0.34
+height = 1.22
 
 [sub_resource type="StandardMaterial3D" id="StandardMaterial3D_bar_bg"]
 transparency = 1
@@ -44,7 +44,7 @@ vision_range = 8.0
 vision_fov_deg = 68.0
 pursuit_give_up_seconds = 6.5
 patrol_speed = 2.35
-panic_run_speed = 4.5
+panic_run_speed = 3.4
 chase_speed = 4.2
 
 [node name="BodyCollider" type="CollisionShape3D" parent="."]

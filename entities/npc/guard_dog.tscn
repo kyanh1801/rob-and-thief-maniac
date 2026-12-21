@@ -8,10 +8,11 @@ radius = 0.23
 height = 0.76
 
 [sub_resource type="SphereShape3D" id="SphereShape3D_dog_head"]
-radius = 0.19
+radius = 0.24
 
-[sub_resource type="BoxShape3D" id="BoxShape3D_dog_body"]
-size = Vector3(0.36, 0.42, 0.76)
+[sub_resource type="CapsuleShape3D" id="CapsuleShape3D_dog_body"]
+radius = 0.34
+height = 0.96
 
 [sub_resource type="StandardMaterial3D" id="StandardMaterial3D_susp_bg"]
 transparency = 1
@@ -67,7 +68,8 @@ is_head = false
 npc_brain_path = NodePath("..")
 
 [node name="CollisionShape3D" type="CollisionShape3D" parent="BodyHitbox"]
-shape = SubResource("BoxShape3D_dog_body")
+transform = Transform3D(1, 0, 0, 0, 0, -1, 0, 1, 0, 0, 0, 0)
+shape = SubResource("CapsuleShape3D_dog_body")
 
 [node name="VisualRoot" type="Node3D" parent="."]
 

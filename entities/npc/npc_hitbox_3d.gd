@@ -97,18 +97,49 @@ func take_weapon_hit(hit_info: Dictionary = {}) -> Dictionary:
 	var attacker_peer_id: int = _extract_attacker_peer_id(hit_info)
 	var impulse: Vector3 = _extract_impulse(hit_info, brain)
 	var shot_id: int = int(hit_info.get("shot_id", -1))
+	var weapon_def: Object = _lookup_weapon_def(weapon_id, hit_info)
+	var is_ranged_hit: bool = (
+		_read_bool_prop(hit_info, weapon_def, "is_ranged", false)
+		or weapon_id in ["silenced_pistol", "ak47", "barrett_50cal"]
+	)
+	var is_heavy_swing: bool = (
+		not is_ranged_hit
+		and bool(hit_info.get("is_heavy_swing", hit_info.get("heavy_swing", hit_info.get("is_charged_heavy", false))))
+	)
+	var is_backstab: bool = false
+	if not is_ranged_hit:
+		var alert_or_cheap_immune: bool = (
+			brain.state in [NPCBrain3D.State.CALLING_POLICE_5S, NPCBrain3D.State.COMBAT_CHASE]
+			or brain.current_target_player != null
+			or (brain.immune_to_cheap_melee_ko and weapon_id in ["fists", "bat", "pan", "crowbar"])
+		)
+		if not alert_or_cheap_immune:
+			if hit_info.has("is_backstab") or hit_info.has("backstab"):
+				is_backstab = bool(hit_info.get("is_backstab", hit_info.get("backstab", false)))
+			elif hit_info.get("attacker_pos", null) is Vector3:
+				is_backstab = brain.is_unaware_for_backstab(hit_info["attacker_pos"] as Vector3, weapon_id)
 
 	# If invoked on a remote Co-op client, forward authoritative hit calculation to Host!
 	if not bool(hit_info.get("_from_network_rpc", false)) and brain.should_forward_client_action_to_host():
-		brain.request_weapon_hit_on_host(weapon_id, effective_is_head, attacker_peer_id, impulse, shot_id)
+		var client_raw_dmg: float = float(hit_info["damage"]) if hit_info.has("damage") else -1.0
+		brain.request_weapon_hit_on_host(
+			weapon_id,
+			effective_is_head,
+			attacker_peer_id,
+			impulse,
+			shot_id,
+			is_backstab,
+			is_heavy_swing,
+			client_raw_dmg
+		)
 		return {
 			"handled": true,
 			"forwarded_to_host": true,
 			"weapon_id": weapon_id,
 			"is_head": effective_is_head,
+			"is_backstab": is_backstab,
+			"is_heavy_swing": is_heavy_swing,
 		}
-
-	var weapon_def: Object = _lookup_weapon_def(weapon_id, hit_info)
 
 	if shot_id >= 0 and brain.was_hit_by_shot_id(shot_id):
 		return {
@@ -145,15 +176,25 @@ func take_weapon_hit(hit_info: Dictionary = {}) -> Dictionary:
 		return dead_res
 
 	var was_incapacitated: bool = brain.is_incapacitated_non_lethal()
+	if was_incapacitated:
+		is_backstab = false
 
 	var knockout_on_standing: bool = _read_bool_prop(hit_info, weapon_def, "knockout_on_standing", false)
 	var lethal_on_knocked_out: bool = _read_bool_prop(hit_info, weapon_def, "lethal_on_knocked_out", false)
 	var is_lethal: bool = _read_bool_prop(hit_info, weapon_def, "is_lethal", false)
 	var headshot_oneshot: bool = _read_bool_prop(hit_info, weapon_def, "headshot_oneshot", false)
 	var raw_damage: float = _read_damage_prop(hit_info, weapon_def, 25.0)
+	var combat_mult: float = 1.0
+	if not is_ranged_hit:
+		if hit_info.has("damage_multiplier"):
+			combat_mult = maxf(float(hit_info["damage_multiplier"]), 0.1)
+		else:
+			combat_mult = (1.40 if is_heavy_swing else 1.0) * (1.60 if is_backstab else 1.0)
 	var blocked_by_armor: bool = false
+	var prev_call_timer: float = brain.call_timer
+	var was_calling_before: bool = (brain.state == NPCBrain3D.State.CALLING_POLICE_5S)
 
-	# Canonical GDD + Wave 1 Tiered Balance Rules:
+	# Canonical GDD + Wave 1 Tiered Balance + Season 5 Heavy/Backstab Rules:
 	# Civilian (100 HP / 100 KO), Guard (130 HP / 100 KO), Police (150 HP / 105 KO),
 	# SWAT (240 HP / 240 KO + riot helmet immune_to_cheap_melee_ko = true)
 	match weapon_id:
@@ -163,15 +204,15 @@ func take_weapon_hit(hit_info: Dictionary = {}) -> Dictionary:
 			if was_incapacitated:
 				brain.eliminate_npc(impulse, attacker_peer_id, weapon_id)
 			else:
-				var hammer_ko_dmg: float = maxf(raw_damage, 110.0)
+				var hammer_ko_dmg: float = maxf(raw_damage, 110.0 * combat_mult)
 				brain.apply_non_lethal_stun_damage(hammer_ko_dmg, impulse, attacker_peer_id, weapon_id, true)
 		"barrett_50cal":
 			# .50 BMG oneshots EVERY target including 240 HP SWAT through walls!
 			brain.eliminate_npc(impulse, attacker_peer_id, weapon_id)
 		"katana":
-			# 1-hit lethal on Civilian/Guard/Police (<= 150 HP); 2 slashes on armored 240 HP SWAT
+			# 1-hit lethal on Civilian/Guard/Police (<= 150 HP); 2 slashes on armored 240 HP SWAT (1 if heavy+backstab!)
 			if brain.has_riot_helmet:
-				var kat_swat_dmg: float = 150.0 if effective_is_head else 125.0
+				var kat_swat_dmg: float = (150.0 if effective_is_head else 125.0) * combat_mult
 				brain.apply_lethal_damage(kat_swat_dmg, impulse, attacker_peer_id, weapon_id)
 			else:
 				brain.eliminate_npc(impulse, attacker_peer_id, weapon_id)
@@ -186,18 +227,18 @@ func take_weapon_hit(hit_info: Dictionary = {}) -> Dictionary:
 				brain.apply_lethal_damage(50.0, impulse, attacker_peer_id, weapon_id)
 		"axe":
 			# 75 dmg -> 2 hits kill Civilian (100), Guard (130), and Police (150); 4 hits kill SWAT (240)
-			var axe_dmg: float = maxf(raw_damage, 75.0)
+			var axe_dmg: float = maxf(raw_damage, 75.0 * combat_mult)
 			brain.apply_lethal_damage(axe_dmg, impulse, attacker_peer_id, weapon_id)
 		"knife":
-			# 34 body dmg (3 hits Civilian); 2.0x headshot multiplier = 68 dmg (2 headshots kill Civilian & Guard!)
-			var knife_dmg: float = 68.0 if effective_is_head else 34.0
+			# 34 body dmg (3 hits Civilian); 2.0x headshot multiplier = 68 dmg (scaled by heavy/backstab!)
+			var knife_dmg: float = (68.0 if effective_is_head else 34.0) * combat_mult
 			brain.apply_lethal_damage(knife_dmg, impulse, attacker_peer_id, weapon_id)
 		"fists":
 			if brain.immune_to_cheap_melee_ko:
 				blocked_by_armor = true
 				brain.on_cheap_melee_deflected(impulse, attacker_peer_id)
 			else:
-				var fist_dmg: float = 34.0 if effective_is_head else 25.0
+				var fist_dmg: float = (34.0 if effective_is_head else 25.0) * combat_mult
 				brain.apply_non_lethal_stun_damage(fist_dmg, impulse, attacker_peer_id, weapon_id)
 		"bat", "pan", "crowbar":
 			if brain.immune_to_cheap_melee_ko:
@@ -206,20 +247,33 @@ func take_weapon_hit(hit_info: Dictionary = {}) -> Dictionary:
 			elif knockout_on_standing:
 				brain.knockout_npc(impulse, brain.ko_duration_seconds, attacker_peer_id, weapon_id)
 			else:
-				var base_blunt: float = maxf(raw_damage, 50.0)
-				var blunt_dmg: float = maxf(base_blunt, 62.5) if effective_is_head else base_blunt
+				var unspotted_ambush: bool = (
+					is_backstab
+					and brain.state in [
+						NPCBrain3D.State.SLEEPING,
+						NPCBrain3D.State.IDLE_PATROL,
+						NPCBrain3D.State.ALERT_PATROL,
+						NPCBrain3D.State.INVESTIGATING,
+					]
+					and brain.current_target_player == null
+				)
+				var base_blunt: float = maxf(raw_damage, 50.0 * combat_mult)
+				var blunt_dmg: float = maxf(base_blunt, 62.5 * combat_mult) if effective_is_head else base_blunt
+				if unspotted_ambush:
+					blunt_dmg = maxf(blunt_dmg, 105.0)
 				brain.apply_non_lethal_stun_damage(blunt_dmg, impulse, attacker_peer_id, weapon_id)
 		_:
 			if knockout_on_standing and lethal_on_knocked_out:
 				if was_incapacitated:
 					brain.eliminate_npc(impulse, attacker_peer_id, weapon_id)
 				else:
-					brain.apply_non_lethal_stun_damage(maxf(raw_damage, 110.0), impulse, attacker_peer_id, weapon_id, true)
+					brain.apply_non_lethal_stun_damage(maxf(raw_damage, 110.0 * combat_mult), impulse, attacker_peer_id, weapon_id, true)
 			elif is_lethal:
 				if effective_is_head and headshot_oneshot and not brain.has_riot_helmet:
 					brain.eliminate_npc(impulse, attacker_peer_id, weapon_id)
 				else:
-					brain.apply_lethal_damage(raw_damage, impulse, attacker_peer_id, weapon_id)
+					var scaled_raw: float = raw_damage if hit_info.has("damage") else (raw_damage * combat_mult)
+					brain.apply_lethal_damage(scaled_raw, impulse, attacker_peer_id, weapon_id)
 			else:
 				if brain.immune_to_cheap_melee_ko:
 					blocked_by_armor = true
@@ -227,15 +281,32 @@ func take_weapon_hit(hit_info: Dictionary = {}) -> Dictionary:
 				elif knockout_on_standing:
 					brain.knockout_npc(impulse, brain.ko_duration_seconds, attacker_peer_id, weapon_id)
 				else:
-					var stun_dmg: float = raw_damage * (1.25 if effective_is_head else 1.0)
+					var stun_base: float = raw_damage if hit_info.has("damage") else (raw_damage * combat_mult)
+					var stun_dmg: float = stun_base * (1.25 if effective_is_head else 1.0)
 					brain.apply_non_lethal_stun_damage(stun_dmg, impulse, attacker_peer_id, weapon_id)
 
+	if not blocked_by_armor and not brain.is_incapacitated() and (is_heavy_swing or is_backstab):
+		brain.apply_combat_stagger(
+			1.22 if is_heavy_swing else 1.05,
+			0.72 if is_heavy_swing else 0.65,
+			impulse * 0.60,
+			1.45 if is_heavy_swing else 1.20
+		)
+
 	brain.trigger_hit_flinch(impact_world_pos, effective_is_head, blocked_by_armor)
+	var call_was_interrupted: bool = was_calling_before and (
+		brain.is_incapacitated() or brain.call_timer < prev_call_timer - 0.01
+	)
 
 	var result: Dictionary = {
 		"handled": true,
 		"weapon_id": weapon_id,
 		"is_head": effective_is_head,
+		"is_backstab": is_backstab,
+		"is_heavy_swing": is_heavy_swing,
+		"staggered": brain.is_combat_staggered(),
+		"call_interrupted": call_was_interrupted,
+		"call_timer": brain.call_timer,
 		"state": brain.state,
 		"hp": brain.hp,
 		"ko_hp": brain.ko_hp,
@@ -271,6 +342,62 @@ func apply_ping_highlight(duration: float = 5.0) -> void:
 	var alt_owner: Node3D = _resolve_custom_owner()
 	if alt_owner != null and alt_owner.has_method("apply_ping_highlight"):
 		alt_owner.call("apply_ping_highlight", duration)
+
+
+func is_unaware_for_backstab(attacker_pos: Vector3 = Vector3.INF, weapon_id: String = "") -> bool:
+	var brain: NPCBrain3D = _resolve_brain()
+	if brain != null:
+		return brain.is_unaware_for_backstab(attacker_pos, weapon_id)
+	var alt_owner: Node3D = _resolve_custom_owner()
+	if alt_owner != null and alt_owner.has_method("is_unaware_for_backstab"):
+		var arity: Vector2i = NPCBrain3D.get_cached_method_arity(alt_owner, "is_unaware_for_backstab")
+		if arity.y >= 2:
+			return bool(alt_owner.call("is_unaware_for_backstab", attacker_pos, weapon_id))
+		return bool(alt_owner.call("is_unaware_for_backstab", attacker_pos))
+	return false
+
+
+func can_be_backstabbed(attacker_pos: Vector3 = Vector3.INF, weapon_id: String = "") -> bool:
+	return is_unaware_for_backstab(attacker_pos, weapon_id)
+
+
+func apply_combat_stagger(
+	duration: float = 0.85,
+	slow_ratio: float = 0.60,
+	knockback_dir: Vector3 = Vector3.ZERO,
+	interrupt_call_sec: float = 1.05
+) -> Dictionary:
+	var brain: NPCBrain3D = _resolve_brain()
+	if brain != null:
+		return brain.apply_combat_stagger(duration, slow_ratio, knockback_dir, interrupt_call_sec)
+	var alt_owner: Node3D = _resolve_custom_owner()
+	if alt_owner != null and alt_owner.has_method("apply_combat_stagger"):
+		var res: Variant = alt_owner.call("apply_combat_stagger", duration, slow_ratio, knockback_dir, interrupt_call_sec)
+		return res as Dictionary if res is Dictionary else {"handled": true}
+	return {"handled": false, "reason": "no_npc_brain"}
+
+
+func receive_shove_impact(
+	shove_dir: Vector3,
+	attacker_peer_id: int = 1,
+	from_behind: bool = false
+) -> Dictionary:
+	var brain: NPCBrain3D = _resolve_brain()
+	if brain != null:
+		return brain.receive_shove_impact(shove_dir, attacker_peer_id, from_behind)
+	var alt_owner: Node3D = _resolve_custom_owner()
+	if alt_owner != null and alt_owner.has_method("receive_shove_impact"):
+		var res: Variant = alt_owner.call("receive_shove_impact", shove_dir, attacker_peer_id, from_behind)
+		return res as Dictionary if res is Dictionary else {"handled": true}
+	return {"handled": false, "reason": "no_npc_brain"}
+
+
+func apply_shove_impact(
+	shove_dir: Vector3,
+	attacker_peer_id: int = 1,
+	from_behind: bool = false
+) -> Dictionary:
+	return receive_shove_impact(shove_dir, attacker_peer_id, from_behind)
 
 
 func apply_vehicle_impact(
