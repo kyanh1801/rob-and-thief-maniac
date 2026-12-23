@@ -64,7 +64,7 @@ text = "[ESC] Đóng"
 
 [node name="TabButtonsRow" type="HBoxContainer" parent="RootControl/CenterContainer/WindowCard/MainVBox"]
 layout_mode = 2
-theme_override_constants/separation = 8
+theme_override_constants/separation = 6
 
 [node name="BtnTabShop" type="Button" parent="RootControl/CenterContainer/WindowCard/MainVBox/TabButtonsRow"]
 custom_minimum_size = Vector2(0, 40)
@@ -94,7 +94,13 @@ text = "4. HỢP ĐỒNG ĐÊM"
 custom_minimum_size = Vector2(0, 40)
 layout_mode = 2
 size_flags_horizontal = 3
-text = "5. NÂNG CẤP XE TẢI"
+text = "5. NÂNG CẤP XE"
+
+[node name="BtnTabBlackBay" type="Button" parent="RootControl/CenterContainer/WindowCard/MainVBox/TabButtonsRow"]
+custom_minimum_size = Vector2(0, 40)
+layout_mode = 2
+size_flags_horizontal = 3
+text = "6. BLACKBAY & KHO"
 
 [node name="ContentStack" type="Control" parent="RootControl/CenterContainer/WindowCard/MainVBox"]
 layout_mode = 2
@@ -242,6 +248,38 @@ size_flags_vertical = 3
 layout_mode = 2
 size_flags_horizontal = 3
 theme_override_constants/separation = 10
+
+[node name="BlackBayView" type="VBoxContainer" parent="RootControl/CenterContainer/WindowCard/MainVBox/ContentStack"]
+visible = false
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+theme_override_constants/separation = 8
+
+[node name="BlackBayHeaderNote" type="Label" parent="RootControl/CenterContainer/WindowCard/MainVBox/ContentStack/BlackBayView"]
+layout_mode = 2
+theme_override_colors/font_color = Color(0.36, 0.96, 0.68, 1)
+theme_override_font_sizes/font_size = 13
+text = "CHỢ ĐEN BLACKBAY (4 ĐƠN X1.75-X2.00 XOAY VÒNG MỖI NGÀY)  |  TỦ KHO STASH BÍ MẬT CHỐNG WIPE (8 Ô)"
+
+[node name="BlackBayScroll" type="ScrollContainer" parent="RootControl/CenterContainer/WindowCard/MainVBox/ContentStack/BlackBayView"]
+layout_mode = 2
+size_flags_vertical = 3
+
+[node name="BlackBayContentVBox" type="VBoxContainer" parent="RootControl/CenterContainer/WindowCard/MainVBox/ContentStack/BlackBayView/BlackBayScroll"]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_constants/separation = 10
+
+[node name="BlackBayOrdersGrid" type="GridContainer" parent="RootControl/CenterContainer/WindowCard/MainVBox/ContentStack/BlackBayView/BlackBayScroll/BlackBayContentVBox"]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_constants/h_separation = 10
+theme_override_constants/v_separation = 8
+columns = 2
 
 [node name="FeedbackLabel" type="Label" parent="RootControl/CenterContainer/WindowCard/MainVBox"]
 layout_mode = 2

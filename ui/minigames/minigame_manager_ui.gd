@@ -14,6 +14,9 @@ const PosSwiperScript: GDScript = preload("res://ui/minigames/pos_card_swiper_ui
 const RepairBenchScript: GDScript = preload("res://ui/minigames/repair_bench_minigame_ui.gd")
 const GlassCutScript: GDScript = preload("res://ui/minigames/glass_cut_minigame_ui.gd")
 const CyberDecoderScript: GDScript = preload("res://ui/minigames/cyber_decoder_minigame_ui.gd")
+const PickpocketScript: GDScript = preload("res://ui/minigames/pickpocket_minigame_ui.gd")
+const StreetAtmScript: GDScript = preload("res://ui/minigames/street_atm_minigame_ui.gd")
+const SmartAlarmWireScript: GDScript = preload("res://ui/minigames/smart_alarm_wire_minigame_ui.gd")
 
 var is_open: bool = false
 var active_minigame_id: String = ""
@@ -25,11 +28,16 @@ var pos_swiper_ui: PanelContainer = null
 var repair_bench_ui: PanelContainer = null
 var glass_cut_ui: PanelContainer = null
 var cyber_decoder_ui: PanelContainer = null
+var pickpocket_ui: PanelContainer = null
+var street_atm_ui: PanelContainer = null
+var smart_alarm_wire_ui: PanelContainer = null
 
 var _dimmer: ColorRect = null
 var _center: CenterContainer = null
 var _pending_on_complete: Callable = Callable()
 var _pending_on_cancel: Callable = Callable()
+var _result_close_timer: float = 0.0
+var _result_close_succeeded: bool = false
 
 
 func _ready() -> void:
@@ -103,6 +111,44 @@ func _build_children() -> void:
 	cyber_decoder_ui.connect("cyber_decode_canceled", _on_any_canceled)
 	_center.add_child(cyber_decoder_ui)
 
+	pickpocket_ui = PickpocketScript.new()
+	pickpocket_ui.name = "PickpocketMinigameUI"
+	pickpocket_ui.visible = false
+	pickpocket_ui.connect("pickpocket_completed", _on_pickpocket_completed)
+	pickpocket_ui.connect("pickpocket_failed", _on_pickpocket_failed)
+	pickpocket_ui.connect("pickpocket_canceled", _on_any_canceled)
+	_center.add_child(pickpocket_ui)
+
+	street_atm_ui = StreetAtmScript.new()
+	street_atm_ui.name = "StreetAtmMinigameUI"
+	street_atm_ui.visible = false
+	street_atm_ui.connect("atm_skim_completed", _on_street_atm_completed)
+	street_atm_ui.connect("atm_skim_failed", _on_street_atm_failed)
+	street_atm_ui.connect("atm_skim_canceled", _on_any_canceled)
+	_center.add_child(street_atm_ui)
+
+	smart_alarm_wire_ui = SmartAlarmWireScript.new()
+	smart_alarm_wire_ui.name = "SmartAlarmWireMinigameUI"
+	smart_alarm_wire_ui.visible = false
+	smart_alarm_wire_ui.connect("smart_alarm_wire_cut", _on_smart_alarm_wire_cut)
+	smart_alarm_wire_ui.connect("smart_alarm_wire_canceled", _on_any_canceled)
+	_center.add_child(smart_alarm_wire_ui)
+
+
+func _get_all_minigame_panels() -> Array[Control]:
+	return [
+		lockpick_ui,
+		safe_crack_ui,
+		hotwire_ui,
+		pos_swiper_ui,
+		repair_bench_ui,
+		glass_cut_ui,
+		cyber_decoder_ui,
+		pickpocket_ui,
+		street_atm_ui,
+		smart_alarm_wire_ui,
+	]
+
 
 func is_minigame_active() -> bool:
 	return is_open and visible
@@ -124,6 +170,12 @@ func get_active_minigame_control() -> Control:
 			return glass_cut_ui
 		"cyber_decoder":
 			return cyber_decoder_ui
+		"pickpocket":
+			return pickpocket_ui
+		"street_atm":
+			return street_atm_ui
+		"smart_alarm_wire":
+			return smart_alarm_wire_ui
 	return null
 
 
@@ -156,7 +208,7 @@ func _input(event: InputEvent) -> void:
 			if get_viewport() != null:
 				get_viewport().set_input_as_handled()
 			return
-		if kc == KEY_ENTER or kc == KEY_KP_ENTER:
+		if kc == KEY_ENTER or kc == KEY_KP_ENTER or kc in [KEY_W, KEY_A, KEY_S, KEY_D, KEY_SPACE]:
 			if get_viewport() != null:
 				get_viewport().set_input_as_handled()
 			return
@@ -177,18 +229,45 @@ func _unhandled_input(event: InputEvent) -> void:
 			if kc == KEY_ESCAPE:
 				cancel_active_minigame()
 				get_viewport().set_input_as_handled()
-			elif kc == KEY_ENTER or kc == KEY_KP_ENTER:
+			elif kc == KEY_ENTER or kc == KEY_KP_ENTER or kc in [KEY_W, KEY_A, KEY_S, KEY_D, KEY_SPACE]:
 				get_viewport().set_input_as_handled()
 
 
+func _process(delta: float) -> void:
+	if _result_close_timer > 0.0:
+		_result_close_timer -= delta
+		if _result_close_timer <= 0.0:
+			_result_close_timer = 0.0
+			close_all_minigames(_result_close_succeeded)
+
+
+func _finish_or_schedule_result_hold(succeeded: bool) -> void:
+	var active_ctrl: Control = get_active_minigame_control()
+	if active_ctrl != null and active_ctrl.has_method("is_holding_result_feedback") and bool(active_ctrl.call("is_holding_result_feedback")):
+		_result_close_succeeded = succeeded
+		_result_close_timer = 0.35
+		return
+	close_all_minigames(succeeded)
+
+
+static func _get_method_arg_count_for_obj(obj: Object, method_name: String) -> int:
+	if obj == null:
+		return -1
+	for md: Dictionary in obj.get_method_list():
+		if str(md.get("name", "")) == method_name:
+			return (md.get("args", []) as Array).size()
+	return -1
+
+
 func _activate_modal(id: String, on_complete: Callable, on_cancel: Callable) -> void:
+	_result_close_timer = 0.0
 	if get_tree() != null:
 		var hud_n: Node = get_tree().get_first_node_in_group("hud")
 		if hud_n != null and "_chat_open" in hud_n and bool(hud_n.get("_chat_open")) and hud_n.has_method("_set_chat_focus"):
 			hud_n.call("_set_chat_focus", false)
 	if get_viewport() != null:
 		get_viewport().gui_release_focus()
-	for c: Control in [lockpick_ui, safe_crack_ui, hotwire_ui, pos_swiper_ui, repair_bench_ui, glass_cut_ui, cyber_decoder_ui]:
+	for c: Control in _get_all_minigame_panels():
 		if c != null:
 			c.visible = false
 	active_minigame_id = id
@@ -203,8 +282,9 @@ func _activate_modal(id: String, on_complete: Callable, on_cancel: Callable) -> 
 
 
 func close_all_minigames(succeeded: bool = false) -> void:
+	_result_close_timer = 0.0
 	var prev_id: String = active_minigame_id
-	for c: Control in [lockpick_ui, safe_crack_ui, hotwire_ui, pos_swiper_ui, repair_bench_ui, glass_cut_ui, cyber_decoder_ui]:
+	for c: Control in _get_all_minigame_panels():
 		if c != null:
 			c.visible = false
 	is_open = false
@@ -248,6 +328,9 @@ static func _invoke_callback_safe(cb: Callable, arg0: Variant = null, arg1: Vari
 
 func cancel_active_minigame() -> void:
 	if not is_minigame_active():
+		return
+	if _result_close_timer > 0.0:
+		close_all_minigames(_result_close_succeeded)
 		return
 	var cb: Callable = _pending_on_cancel
 	_pending_on_complete = Callable()
@@ -443,6 +526,99 @@ func start_cyber_decoder_minigame(
 	return open_cyber_decoder_minigame(target_station, peer_id, on_complete, on_cancel)
 
 
+func open_pickpocket_minigame(
+	target_npc: Object = null,
+	peer_id: int = 1,
+	on_complete: Callable = Callable(),
+	on_cancel: Callable = Callable()
+) -> Control:
+	var ply: Node = _find_peer_player(peer_id)
+	if ply != null and "_pickpocket_session_resolved" in ply:
+		ply.set("_pickpocket_session_resolved", false)
+	_activate_modal("pickpocket", on_complete, on_cancel)
+	pickpocket_ui.call("open_session", target_npc, peer_id)
+	return pickpocket_ui
+
+
+func start_pickpocket_minigame(
+	target_npc: Object = null,
+	peer_id: int = 1,
+	on_complete: Callable = Callable(),
+	on_cancel: Callable = Callable()
+) -> Control:
+	return open_pickpocket_minigame(target_npc, peer_id, on_complete, on_cancel)
+
+
+func open_pickpocket(
+	target_npc: Object = null,
+	peer_id: int = 1,
+	on_complete: Callable = Callable(),
+	on_cancel: Callable = Callable()
+) -> Control:
+	return open_pickpocket_minigame(target_npc, peer_id, on_complete, on_cancel)
+
+
+func open_street_atm_minigame(
+	target_atm: Object = null,
+	peer_id: int = 1,
+	on_complete: Callable = Callable(),
+	on_cancel: Callable = Callable()
+) -> Control:
+	_activate_modal("street_atm", on_complete, on_cancel)
+	var persisted_strikes: int = 0
+	if target_atm != null and is_instance_valid(target_atm) and "skim_fail_strikes" in target_atm:
+		persisted_strikes = int(target_atm.get("skim_fail_strikes"))
+	street_atm_ui.call("open_session", target_atm, peer_id, persisted_strikes)
+	return street_atm_ui
+
+
+func open_atm_skimmer_minigame(
+	target_atm: Object = null,
+	peer_id: int = 1,
+	on_complete: Callable = Callable(),
+	on_cancel: Callable = Callable()
+) -> Control:
+	return open_street_atm_minigame(target_atm, peer_id, on_complete, on_cancel)
+
+
+func start_street_atm_minigame(
+	target_atm: Object = null,
+	peer_id: int = 1,
+	on_complete: Callable = Callable(),
+	on_cancel: Callable = Callable()
+) -> Control:
+	return open_street_atm_minigame(target_atm, peer_id, on_complete, on_cancel)
+
+
+func open_smart_alarm_wire_minigame(
+	target_box: Object = null,
+	peer_id: int = 1,
+	on_complete: Callable = Callable(),
+	on_cancel: Callable = Callable()
+) -> Control:
+	_activate_modal("smart_alarm_wire", on_complete, on_cancel)
+	smart_alarm_wire_ui.call("open_session", target_box, peer_id)
+	return smart_alarm_wire_ui
+
+
+func open_wire_cut_minigame(
+	target_box: Object = null,
+	peer_id: int = 1,
+	on_complete: Callable = Callable(),
+	on_cancel: Callable = Callable()
+) -> Control:
+	return open_smart_alarm_wire_minigame(target_box, peer_id, on_complete, on_cancel)
+
+
+func open_smart_alarm_minigame(
+	target_box: Object = null,
+	peer_id: int = 1,
+	on_complete: Callable = Callable(),
+	on_cancel: Callable = Callable()
+) -> Control:
+	return open_smart_alarm_wire_minigame(target_box, peer_id, on_complete, on_cancel)
+
+
 # --- Internal Completion Handlers ---
 
 func _on_lockpick_completed(target_door: Object, peer_id: int) -> void:
@@ -565,3 +741,129 @@ func _on_cyber_decode_completed(target_station: Object, peer_id: int) -> void:
 			target_station.call("complete_decode_from_minigame", peer_id)
 		elif target_station.has_method("decode_all_eligible_items"):
 			target_station.call("decode_all_eligible_items", peer_id)
+
+
+func _find_peer_player(peer_id: int) -> Node:
+	if get_tree() == null:
+		return null
+	for n: Node in get_tree().get_nodes_in_group("players"):
+		if n != null and is_instance_valid(n) and "peer_id" in n and int(n.get("peer_id")) == peer_id:
+			return n
+	return null
+
+
+func _on_pickpocket_completed(target_npc: Object, peer_id: int) -> void:
+	if active_minigame_id != "pickpocket":
+		return
+	var cb: Callable = _pending_on_complete
+	_pending_on_complete = Callable()
+	_pending_on_cancel = Callable()
+	_finish_or_schedule_result_hold(true)
+	if cb.is_valid():
+		_invoke_callback_safe(cb, peer_id, target_npc)
+		return
+	var ply: Node = _find_peer_player(peer_id)
+	if ply != null:
+		if ply.has_method("complete_pickpocket_on_target"):
+			ply.call("complete_pickpocket_on_target", target_npc)
+			return
+		elif ply.has_method("complete_pickpocket_from_minigame"):
+			ply.call("complete_pickpocket_from_minigame", peer_id)
+			return
+	if target_npc != null and is_instance_valid(target_npc):
+		if target_npc.has_method("complete_pickpocket_from_minigame"):
+			target_npc.call("complete_pickpocket_from_minigame", peer_id)
+		elif target_npc.has_method("complete_pickpocket"):
+			target_npc.call("complete_pickpocket", peer_id)
+
+
+func _on_pickpocket_failed(target_npc: Object, peer_id: int) -> void:
+	if active_minigame_id != "pickpocket":
+		return
+	var cb: Callable = _pending_on_cancel
+	_pending_on_complete = Callable()
+	_pending_on_cancel = Callable()
+	var fail_reason: String = "missed_sweet_spot"
+	if pickpocket_ui != null and "last_failure_reason_code" in pickpocket_ui:
+		var raw_r: String = str(pickpocket_ui.get("last_failure_reason_code")).strip_edges()
+		if not raw_r.is_empty():
+			fail_reason = raw_r
+	_finish_or_schedule_result_hold(false)
+	if cb.is_valid():
+		_invoke_callback_safe(cb, peer_id, target_npc)
+		return
+	var ply: Node = _find_peer_player(peer_id)
+	if ply != null:
+		if ply.has_method("fail_pickpocket_on_target"):
+			var argc_fail: int = _get_method_arg_count_for_obj(ply, "fail_pickpocket_on_target")
+			if argc_fail >= 2:
+				ply.call("fail_pickpocket_on_target", target_npc, fail_reason)
+			else:
+				ply.call("fail_pickpocket_on_target", target_npc)
+			return
+		elif ply.has_method("fail_pickpocket_from_minigame"):
+			ply.call("fail_pickpocket_from_minigame", peer_id)
+			return
+	if target_npc != null and is_instance_valid(target_npc):
+		if target_npc.has_method("fail_pickpocket_from_minigame"):
+			target_npc.call("fail_pickpocket_from_minigame", peer_id)
+		elif target_npc.has_method("on_pickpocket_failed"):
+			target_npc.call("on_pickpocket_failed", peer_id)
+
+
+func _on_street_atm_completed(target_atm: Object, peer_id: int) -> void:
+	if active_minigame_id != "street_atm":
+		return
+	var cb: Callable = _pending_on_complete
+	_pending_on_complete = Callable()
+	_pending_on_cancel = Callable()
+	_finish_or_schedule_result_hold(true)
+	if cb.is_valid():
+		_invoke_callback_safe(cb, peer_id, target_atm)
+		return
+	if target_atm != null and is_instance_valid(target_atm):
+		if target_atm.has_method("complete_atm_skim_from_minigame"):
+			target_atm.call("complete_atm_skim_from_minigame", peer_id)
+		elif target_atm.has_method("complete_atm_skim"):
+			target_atm.call("complete_atm_skim", peer_id)
+
+
+func _on_street_atm_failed(target_atm: Object, peer_id: int) -> void:
+	if active_minigame_id != "street_atm":
+		return
+	var cb: Callable = _pending_on_cancel
+	_pending_on_complete = Callable()
+	_pending_on_cancel = Callable()
+	_finish_or_schedule_result_hold(false)
+	if cb.is_valid():
+		_invoke_callback_safe(cb, peer_id, target_atm)
+		return
+	if target_atm != null and is_instance_valid(target_atm):
+		if target_atm.has_method("fail_atm_skim_from_minigame"):
+			target_atm.call("fail_atm_skim_from_minigame", peer_id)
+		elif target_atm.has_method("on_atm_skim_failed"):
+			target_atm.call("on_atm_skim_failed", peer_id)
+
+
+func _on_smart_alarm_wire_cut(target_box: Object, wire_idx: int, is_correct: bool, peer_id: int) -> void:
+	if active_minigame_id != "smart_alarm_wire":
+		return
+	var cb_ok: Callable = _pending_on_complete
+	var cb_fail: Callable = _pending_on_cancel
+	_pending_on_complete = Callable()
+	_pending_on_cancel = Callable()
+	_finish_or_schedule_result_hold(is_correct)
+	if target_box != null and is_instance_valid(target_box):
+		if target_box.has_method("cut_alarm_wire"):
+			target_box.call("cut_alarm_wire", wire_idx, peer_id)
+		elif target_box.has_method("complete_wire_cut_from_minigame"):
+			target_box.call("complete_wire_cut_from_minigame", wire_idx, peer_id)
+	var chosen_cb: Callable = cb_ok if is_correct else cb_fail
+	if chosen_cb.is_valid():
+		var argc: int = chosen_cb.get_argument_count()
+		if argc >= 2:
+			chosen_cb.call(wire_idx, is_correct)
+		elif argc == 1:
+			chosen_cb.call(wire_idx)
+		else:
+			chosen_cb.call()

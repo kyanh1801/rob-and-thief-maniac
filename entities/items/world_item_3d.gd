@@ -29,6 +29,7 @@ const BASE_LIGHT_ITEM_VISIBILITY_RANGE_M: float = 42.0
 @export var stack_count: int = 1
 @export var brought_before_heist: bool = false
 @export var prior_night_extracted: bool = false
+@export var stashed_from_prior_night: bool = false
 @export var is_fragile: bool = false
 @export var condition_pct: float = 100.0
 @export var card_hidden_balance: int = -1
@@ -102,6 +103,7 @@ func setup_from_item_id(
 ) -> void:
 	item_id = p_item_id
 	brought_before_heist = p_brought_before_heist
+	stashed_from_prior_night = false
 	display_name_vi = ""
 	base_value = -1
 	utility_type = ""
@@ -124,9 +126,21 @@ func setup_from_item_id(
 
 
 func configure_from_slot_dict(slot_data: Dictionary) -> void:
+	var prev_item_id: String = item_id
 	item_id = str(slot_data.get("item_id", item_id))
+	if item_id != prev_item_id:
+		display_name_vi = ""
+		base_value = -1
+		utility_type = ""
+		is_fragile = false
+	if slot_data.has("display_name_vi") and not str(slot_data["display_name_vi"]).is_empty():
+		display_name_vi = str(slot_data["display_name_vi"])
 	brought_before_heist = bool(slot_data.get("brought_before_heist", brought_before_heist))
 	prior_night_extracted = bool(slot_data.get("prior_night_extracted", prior_night_extracted))
+	stashed_from_prior_night = bool(slot_data.get("stashed_from_prior_night", stashed_from_prior_night))
+	if stashed_from_prior_night:
+		prior_night_extracted = true
+		brought_before_heist = true
 	if prior_night_extracted:
 		brought_before_heist = true
 	stack_count = maxi(1, int(slot_data.get("count", 1)))
@@ -163,8 +177,9 @@ func to_slot_dict() -> Dictionary:
 		"is_decoded_boosted": is_decoded_boosted,
 		"card_hidden_balance": get_or_roll_card_balance() if ModelLoaderHelper.is_bank_card_item(self, item_id) else -1,
 		"is_stolen_loot": is_stolen_loot,
-		"brought_before_heist": brought_before_heist or prior_night_extracted,
-		"prior_night_extracted": prior_night_extracted or (brought_before_heist and is_stolen_loot),
+		"brought_before_heist": brought_before_heist or prior_night_extracted or stashed_from_prior_night,
+		"prior_night_extracted": prior_night_extracted or stashed_from_prior_night or (brought_before_heist and is_stolen_loot),
+		"stashed_from_prior_night": stashed_from_prior_night,
 		"special_clue_id": special_clue_id,
 		"count": stack_count,
 	}
@@ -275,6 +290,49 @@ func is_light_carryable_loot() -> bool:
 	)
 
 
+func is_blackbay_target_item() -> bool:
+	if not is_stolen_loot or item_id.is_empty():
+		return false
+	var gs: Node = ModelLoaderHelper.get_autoload(self, "GameSession")
+	if gs == null:
+		return false
+	if gs.has_method("is_blackbay_target_item"):
+		return bool(gs.call("is_blackbay_target_item", item_id))
+	if gs.has_method("has_active_blackbay_order_for_item"):
+		return bool(gs.call("has_active_blackbay_order_for_item", item_id))
+	if gs.has_method("get_blackbay_multiplier_for_item"):
+		return float(gs.call("get_blackbay_multiplier_for_item", item_id)) > 1.01
+	return false
+
+
+func is_blackbay_order_match() -> bool:
+	return is_blackbay_target_item()
+
+
+func get_blackbay_multiplier() -> float:
+	if not is_stolen_loot or item_id.is_empty():
+		return 1.0
+	var gs: Node = ModelLoaderHelper.get_autoload(self, "GameSession")
+	if gs != null and gs.has_method("get_blackbay_multiplier_for_item"):
+		var mult: float = float(gs.call("get_blackbay_multiplier_for_item", item_id))
+		return maxf(1.0, mult)
+	return 1.85 if is_blackbay_target_item() else 1.0
+
+
+func get_blackbay_badge_text() -> String:
+	if not is_stolen_loot or item_id.is_empty():
+		return ""
+	var gs: Node = ModelLoaderHelper.get_autoload(self, "GameSession")
+	if gs != null and gs.has_method("get_blackbay_badge_text"):
+		var badge: String = str(gs.call("get_blackbay_badge_text", item_id)).strip_edges()
+		if not badge.is_empty():
+			return badge
+	var mult: float = get_blackbay_multiplier()
+	if mult > 1.01:
+		return "[BLACKBAY x%.2f]" % mult
+	return ""
+
+
 func get_interaction_prompt() -> String:
 	var label: String = display_name_vi if not display_name_vi.is_empty() else item_id
 	if ModelLoaderHelper.is_duffle_bag_item(item_id) and not carried_duffle_payload.is_empty():
@@ -284,6 +342,9 @@ func get_interaction_prompt() -> String:
 		cond_suffix = " [Độ mới: %d%%]" % roundi(condition_pct)
 	if is_decoded_boosted:
 		cond_suffix += " [Giải mã x1.35]"
+	var bb_badge: String = get_blackbay_badge_text()
+	if not bb_badge.is_empty():
+		cond_suffix += " " + bb_badge
 	if is_heavy_two_handed:
 		return "[E] Bê %s%s (Vật nặng 2 tay)" % [label, cond_suffix]
 	if is_light_carryable_loot():

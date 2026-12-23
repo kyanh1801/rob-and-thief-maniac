@@ -417,6 +417,25 @@ func execute_primary_action(
 		cooldown_timer = 0.045
 		return torch_res
 
+	if active_item_id == "recon_drone":
+		if owner_player != null and owner_player.has_method("launch_recon_drone"):
+			var drone_node: Variant = owner_player.call("launch_recon_drone", false)
+			var drone_ok: bool = (drone_node != null)
+			if drone_ok:
+				cooldown_timer = 0.35
+			return {"ok": drone_ok, "mode": "recon_drone", "drone": drone_node}
+		return {"ok": false, "mode": "recon_drone"}
+
+	if active_item_id in ["signal_cloner", "signal_hijacker"]:
+		var clone_ok: bool = use_signal_cloner_ray(origin, dir)
+		cooldown_timer = 0.35
+		return {"ok": clone_ok, "mode": "signal_cloner"}
+
+	if active_item_id == "micro_camera":
+		var cam_node: Node3D = use_micro_camera_ray(origin, dir)
+		cooldown_timer = 0.35
+		return {"ok": cam_node != null, "mode": "micro_camera", "camera": cam_node}
+
 	var weapon_id: String = active_item_id if is_known_weapon(active_item_id) else "fists"
 	var stats: Dictionary = get_weapon_stats(weapon_id)
 	var is_ranged: bool = bool(stats.get("is_ranged", false))
@@ -2559,6 +2578,168 @@ func use_hacker_deck_secondary_fake_alarm(origin: Vector3, dir: Vector3) -> bool
 			hacker_action_performed.emit("fake_camera_alarm", cam, 0)
 			return true
 	return false
+
+
+func use_signal_cloner_ray(origin: Vector3, dir: Vector3) -> bool:
+	if not is_inside_tree() or get_tree() == null:
+		return false
+	var peer_id: int = _get_owner_peer_id()
+	var norm_dir: Vector3 = dir.normalized()
+	if norm_dir.length_squared() < 0.0001:
+		norm_dir = Vector3.FORWARD
+
+	# 1. Direct RF Key-Fob Relay Scan (<= 9.5m through windows/walls toward a StealableCar3D!)
+	var best_car: Node3D = null
+	var best_score: float = INF
+	for c_node: Node in get_tree().get_nodes_in_group("stealable_car"):
+		if not (c_node is Node3D) or not is_instance_valid(c_node) or not (c_node as Node3D).is_inside_tree():
+			continue
+		if bool(c_node.get("is_sold")) or bool(c_node.get("is_being_stripped")):
+			continue
+		var c3d: Node3D = c_node as Node3D
+		var c_pt: Vector3 = c3d.global_position + Vector3(0.0, 0.75, 0.0)
+		var d: float = origin.distance_to(c_pt)
+		if d > 9.5:
+			continue
+		var dot_val: float = norm_dir.dot((c_pt - origin) / maxf(d, 0.05))
+		if d > 3.2 and dot_val < 0.32:
+			continue
+		var already_cloned: bool = bool(c_node.get("is_signal_cloned"))
+		var score: float = d - dot_val * 2.5 + (25.0 if already_cloned else 0.0)
+		if score < best_score:
+			best_score = score
+			best_car = c3d
+
+	# 2. Through-Window Resident Keyfob Relay (<= 9.5m from house owner -> relays to nearest parked StealableCar3D <= 28m!)
+	if best_car == null:
+		var relay_resident: Node3D = null
+		var best_res_d: float = 9.5
+		for n_node: Node in get_tree().get_nodes_in_group("npc"):
+			if not (n_node is Node3D) or not is_instance_valid(n_node) or not (n_node as Node3D).is_inside_tree():
+				continue
+			var n3d: Node3D = n_node as Node3D
+			var n_pt: Vector3 = n3d.global_position + Vector3(0.0, 1.0, 0.0)
+			var nd: float = origin.distance_to(n_pt)
+			if nd <= best_res_d and norm_dir.dot((n_pt - origin) / maxf(nd, 0.05)) >= 0.38:
+				best_res_d = nd
+				relay_resident = n3d
+		if relay_resident != null:
+			var res_house: String = str(relay_resident.get("house_id")) if ("house_id" in relay_resident) else ""
+			var best_car_d: float = 28.0
+			for c_node2: Node in get_tree().get_nodes_in_group("stealable_car"):
+				if not (c_node2 is Node3D) or not is_instance_valid(c_node2) or not (c_node2 as Node3D).is_inside_tree():
+					continue
+				if bool(c_node2.get("is_sold")) or bool(c_node2.get("is_being_stripped")):
+					continue
+				var c3d2: Node3D = c_node2 as Node3D
+				var cd: float = relay_resident.global_position.distance_to(c3d2.global_position)
+				var c_house: String = str(c_node2.get("linked_house_id")) if ("linked_house_id" in c_node2) else ""
+				if not res_house.is_empty() and c_house == res_house:
+					best_car = c3d2
+					break
+				if cd <= best_car_d:
+					best_car_d = cd
+					best_car = c3d2
+
+	if best_car == null or not best_car.has_method("clone_key_fob_signal"):
+		ModelLoaderHelper.play_sfx_ui(self, "reload_click", -5.0)
+		_notify_owner("Không bắt được sóng Khóa Từ RF trong tầm 9.5m — Hãy đứng gần xe hơi hoặc cửa sổ chủ nhà!")
+		return false
+
+	var ok: bool = bool(best_car.call("clone_key_fob_signal", peer_id))
+	if ok:
+		apply_ping_outline(best_car, 8.0)
+		if owner_player != null and owner_player.has_method("play_viewmodel_attack_anim"):
+			owner_player.call("play_viewmodel_attack_anim", "signal_cloner", false)
+		var car_lbl: String = str(best_car.get("display_name_vi")) if ("display_name_vi" in best_car) else "Xe hơi"
+		_notify_owner("Đã sao chép sóng Khóa Từ RF (%s) — Mở cửa lái êm 0 tiếng ồn!" % car_lbl)
+		hacker_action_performed.emit("signal_clone_car", best_car, 0)
+	return ok
+
+
+func use_micro_camera_ray(origin: Vector3, dir: Vector3) -> Node3D:
+	var world: World3D = _resolve_world_3d()
+	if world == null:
+		return null
+	var norm_dir: Vector3 = dir.normalized()
+	if norm_dir.length_squared() < 0.0001:
+		norm_dir = Vector3.FORWARD
+	var excluded: Array[RID] = []
+	if owner_player is CollisionObject3D:
+		excluded.append((owner_player as CollisionObject3D).get_rid())
+
+	var q := PhysicsRayQueryParameters3D.create(
+		origin,
+		origin + norm_dir * 3.2,
+		LAYER_WORLD_WALL | LAYER_DOOR_BREAKABLE
+	)
+	q.collide_with_bodies = true
+	q.collide_with_areas = false
+	q.exclude = excluded
+	var hit: Dictionary = world.direct_space_state.intersect_ray(q)
+	if hit.is_empty():
+		_notify_owner("Hãy nhắm gần vào Hộp thư hoặc Tường nhà (<= 3.2m) để gắn Camera Siêu Nhỏ!")
+		return null
+
+	var col: Variant = hit.get("collider")
+	if col is Node and (col as Node).is_in_group("micro_camera") and not bool((col as Node).get("is_planted")):
+		if (col as Node).has_method("try_plant_from_player") and bool((col as Node).call("try_plant_from_player", owner_player)):
+			return col as Node3D
+		return null
+
+	var peer_id: int = _get_owner_peer_id()
+	var consumed: bool = false
+	if owner_player != null and owner_player.has_method("consume_hotbar_item_by_id"):
+		consumed = bool(owner_player.call("consume_hotbar_item_by_id", "micro_camera"))
+	else:
+		var pps: Node = ModelLoaderHelper.get_autoload(self, "PlayerProfileStore")
+		if pps != null and pps.has_method("remove_hotbar_item"):
+			consumed = bool(pps.call("remove_hotbar_item", peer_id, "micro_camera"))
+	if not consumed:
+		return null
+
+	var cam_ps: PackedScene = load("res://entities/security/micro_camera_3d.tscn") as PackedScene
+	var target_parent: Node = (
+		get_tree().current_scene
+		if (is_inside_tree() and get_tree() != null and get_tree().current_scene != null)
+		else (owner_player.get_parent() if owner_player != null else get_parent())
+	)
+	if cam_ps == null or target_parent == null:
+		return null
+
+	var hit_pos: Vector3 = hit["position"] as Vector3
+	var hit_nrm: Vector3 = (hit.get("normal", -norm_dir) as Vector3).normalized()
+	if hit_nrm.length_squared() < 0.01:
+		hit_nrm = -norm_dir
+
+	var cam_inst: Node3D = cam_ps.instantiate() as Node3D
+	cam_inst.name = "PlantedMicroCamera_%d_%d" % [peer_id, Time.get_ticks_msec()]
+	cam_inst.set("is_dynamic_wall_plant", true)
+	cam_inst.set("house_id", _infer_nearest_house_id(hit_pos))
+	target_parent.add_child(cam_inst)
+	cam_inst.global_position = hit_pos + hit_nrm * 0.04
+	var look_tgt: Vector3 = cam_inst.global_position + hit_nrm
+	if absf(hit_nrm.dot(Vector3.UP)) < 0.96:
+		cam_inst.look_at(look_tgt, Vector3.UP)
+	if cam_inst.has_method("plant_camera_authoritative"):
+		cam_inst.call("plant_camera_authoritative", peer_id, owner_player)
+	return cam_inst
+
+
+func _infer_nearest_house_id(world_pt: Vector3) -> String:
+	if not is_inside_tree() or get_tree() == null:
+		return "house_1"
+	var best_id: String = "house_1"
+	var best_d: float = 26.0
+	for grp: String in ["micro_camera", "smart_alarm_box", "spare_key_pickup"]:
+		for n: Node in get_tree().get_nodes_in_group(grp):
+			if n is Node3D and is_instance_valid(n) and (n as Node3D).is_inside_tree() and ("house_id" in n):
+				var hid: String = str(n.get("house_id"))
+				var d: float = world_pt.distance_to((n as Node3D).global_position)
+				if not hid.is_empty() and d < best_d:
+					best_d = d
+					best_id = hid
+	return best_id
 
 
 func _consume_or_auto_reload_ammo(weapon_id: String, stats: Dictionary) -> bool:

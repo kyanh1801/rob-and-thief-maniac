@@ -12,6 +12,7 @@ signal early_retreat_pressed(peer_id: int)
 signal team_wipe_cargo_processed(deleted_stolen_count: int, preserved_count: int)
 signal command_desk_opened(peer_id: int, tab_index: int)
 signal supply_tray_item_delivered(item_id: String, spawned_item: WorldItem3D, buyer_peer_id: int)
+signal van_overwatch_drone_launched(drone: Node3D, peer_id: int)
 
 const LAYER_WORLD_WALL: int = 1 << 0
 const LAYER_DOOR_BREAKABLE: int = 1 << 1
@@ -94,6 +95,28 @@ class VanCommandDeskBody3D:
 	func use_utility(player: Node = null) -> bool:
 		if van_owner != null and is_instance_valid(van_owner):
 			return van_owner.open_command_desk(player, 4)
+		return false
+
+
+class VanDroneDockBody3D:
+	extends StaticBody3D
+
+	var van_owner: TeamVan3D = null
+
+	func _ready() -> void:
+		add_to_group("interactable")
+		add_to_group("van_drone_dock")
+		collision_layer = LAYER_DOOR_BREAKABLE
+		collision_mask = LAYER_WORLD_WALL
+
+	func get_interaction_prompt(_player: Node = null) -> String:
+		if van_owner != null and van_owner.is_in_hideout:
+			return "Bệ Phóng Drone Trinh Sát Xe Tải (Chỉ kích hoạt khi vào Bản đồ Phi vụ)"
+		return "[E] Phóng Drone Trinh Sát Trên Nóc Xe Tải (Overwatch 58m — Quét Lịch Trình & Dây Báo Động)"
+
+	func interact(player: Node = null) -> bool:
+		if van_owner != null and is_instance_valid(van_owner):
+			return van_owner.launch_van_overwatch_drone(player) != null
 		return false
 
 
@@ -434,6 +457,25 @@ func use_utility(player: Node = null) -> bool:
 
 func press_early_retreat_button(player: Node = null) -> bool:
 	return press_early_retreat(player)
+
+
+func launch_van_overwatch_drone(player: Node) -> Node3D:
+	if player == null or not is_instance_valid(player):
+		return null
+	if is_in_hideout:
+		if player.has_method("notify_message"):
+			player.call("notify_message", "Bệ Phóng Drone Trên Nóc Xe Tải chỉ cất cánh khi đang trong phi vụ đêm!")
+		return null
+	if not player.has_method("launch_recon_drone"):
+		return null
+	var roof_launch_pos: Vector3 = to_global(Vector3(0.0, 3.88, -0.45)) if is_inside_tree() else (position + Vector3(0.0, 3.88, -0.45))
+	var launch_yaw: float = (global_rotation.y + PI) if is_inside_tree() else (rotation.y + PI)
+	var drone_v: Variant = player.call("launch_recon_drone", true, roof_launch_pos, launch_yaw)
+	if drone_v is Node3D and is_instance_valid(drone_v):
+		var pid: int = int(player.get("peer_id")) if ("peer_id" in player) else 1
+		van_overwatch_drone_launched.emit(drone_v as Node3D, pid)
+		return drone_v as Node3D
+	return null
 
 
 func trigger_early_retreat() -> bool:
@@ -1092,6 +1134,31 @@ func _ensure_nodes() -> void:
 		mcs.shape = mbox
 	mbox.size = Vector3(0.24, 0.52, 1.24)
 	mcs.position = Vector3(-0.22, 1.11, -0.30)
+
+	# 5b. Dedicated VanDroneDock on forward-left console corner so players can launch Overwatch Drone without disturbing VanCommandDesk [E]/[F]!
+	var drone_dock: VanDroneDockBody3D = get_node_or_null("VanDroneDock") as VanDroneDockBody3D
+	if drone_dock == null:
+		drone_dock = VanDroneDockBody3D.new()
+		drone_dock.name = "VanDroneDock"
+		add_child(drone_dock)
+	drone_dock.van_owner = self
+	drone_dock.position = Vector3(-0.98, 1.44, -1.24)
+	var dd_cs: CollisionShape3D = drone_dock.get_node_or_null("CollisionShape3D") as CollisionShape3D
+	if dd_cs == null:
+		dd_cs = CollisionShape3D.new()
+		dd_cs.name = "CollisionShape3D"
+		var dd_box := BoxShape3D.new()
+		dd_box.size = Vector3(0.34, 0.22, 0.34)
+		dd_cs.shape = dd_box
+		drone_dock.add_child(dd_cs)
+	if drone_dock.get_node_or_null("DockVisual") == null:
+		var dvis := Node3D.new()
+		dvis.name = "DockVisual"
+		drone_dock.add_child(dvis)
+		var pad_mat: StandardMaterial3D = ModelLoaderHelper.make_flat_material(
+			Color(0.18, 0.86, 0.96), 0.30, 0.28, Color(0.06, 0.42, 0.52)
+		)
+		_make_mesh_box(dvis, "DroneDockPad", Vector3(0.28, 0.04, 0.28), Vector3.ZERO, pad_mat)
 
 	# 6. Rich Walk-In Interior Dressing (Command Desk, Pegboard, Padded Loot Rack, Diegetic CargoTallyBoard, LEDs & Upgrades)
 	_build_mobile_ops_interior(visual_root, use_walkin_fallback_hull)

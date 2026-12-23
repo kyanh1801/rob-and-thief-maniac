@@ -33,6 +33,7 @@ func _ready() -> void:
 	MapArchBuilder.register_tree_exit_cleanup(get_tree())
 	add_to_group("heist_map")
 	_footprint_exclusions.clear()
+	_stamp_scene_house_ids()
 	_build_environment_and_architecture()
 	_build_district_navigation_region()
 	update_sky_for_night_progress(0.0)
@@ -136,7 +137,21 @@ func update_sky_for_night_progress(progress_0_to_1: float) -> void:
 
 
 func _exit_tree() -> void:
-	var sm: Node = AutoloadBridge.get_autoload(get_tree(), "SettingsManager") if get_tree() != null else null
+	var tree: SceneTree = get_tree()
+	var gs: Node = AutoloadBridge.get_autoload(tree, "GameSession") if tree != null else null
+	if gs != null and gs.has_signal("night_ended"):
+		var ncb: Callable = Callable(self, "_on_session_night_ended")
+		if gs.is_connected("night_ended", ncb):
+			gs.disconnect("night_ended", ncb)
+	var nm: Node = AutoloadBridge.get_autoload(tree, "NetworkManager") if tree != null else null
+	if nm != null:
+		var pcb: Callable = Callable(self, "_on_peers_changed")
+		if nm.has_signal("peer_list_changed") and nm.is_connected("peer_list_changed", pcb):
+			nm.disconnect("peer_list_changed", pcb)
+		var icb: Callable = Callable(self, "_on_player_info_updated")
+		if nm.has_signal("player_info_updated") and nm.is_connected("player_info_updated", icb):
+			nm.disconnect("player_info_updated", icb)
+	var sm: Node = AutoloadBridge.get_autoload(tree, "SettingsManager") if tree != null else null
 	if sm != null and sm.has_signal("settings_changed"):
 		var scb: Callable = Callable(self, "_on_settings_changed")
 		if sm.is_connected("settings_changed", scb):
@@ -233,13 +248,16 @@ func _on_session_night_ended(_reason: String, was_team_wipe: bool) -> void:
 
 
 func _persist_van_cargo_to_session(was_team_wipe: bool) -> void:
-	if _cargo_saved_on_exit or team_van == null:
+	if _cargo_saved_on_exit or team_van == null or not is_inside_tree():
+		return
+	var tree: SceneTree = get_tree()
+	if tree == null:
 		return
 	_cargo_saved_on_exit = true
 	if was_team_wipe:
 		team_van.on_team_wipe()
 	var manifest: Array[Dictionary] = team_van.export_cargo_manifest(false)
-	var gs: Node = AutoloadBridge.get_autoload(get_tree(), "GameSession")
+	var gs: Node = AutoloadBridge.get_autoload(tree, "GameSession")
 	if gs != null:
 		if gs.has_method("set_van_cargo_manifest"):
 			gs.call("set_van_cargo_manifest", manifest)
@@ -281,7 +299,166 @@ func _spawn_wave5_interactable(
 		inst.add_to_group("nav_wall_obstacle")
 		inst.set_meta("nav_box_size", nav_obstacle_size)
 	parent.add_child(inst)
+	_enforce_frame0_light_fade_recursive(inst, 24.0, 8.0)
 	return inst
+
+
+func _enforce_frame0_light_fade_recursive(node: Node, fade_begin: float = 24.0, fade_len: float = 8.0) -> void:
+	if node is Light3D:
+		MapArchBuilder.configure_light_distance_fade(node as Light3D, fade_begin, fade_len)
+	for ch: Node in node.get_children():
+		_enforce_frame0_light_fade_recursive(ch, fade_begin, fade_len)
+
+
+func _spawn_season6_interactable_or_prop(
+	parent: Node3D,
+	scene_path: String,
+	script_path: String,
+	fallback_glb: String,
+	node_name: String,
+	local_pos: Vector3,
+	rot_y_deg: float,
+	props: Dictionary = {},
+	fallback_size: Vector3 = Vector3(0.6, 1.0, 0.6),
+	fallback_col: Color = Color(0.26, 0.34, 0.42),
+	nav_obstacle_size: Vector3 = Vector3.ZERO
+) -> Node3D:
+	var inst: Node3D = _spawn_wave5_interactable(parent, scene_path, script_path, node_name, local_pos, rot_y_deg, props, nav_obstacle_size)
+	if inst != null:
+		return inst
+	var prop: Node3D = MapArchBuilder.add_scenic_prop(
+		parent,
+		node_name,
+		local_pos,
+		rot_y_deg,
+		fallback_glb,
+		fallback_size,
+		fallback_col,
+		nav_obstacle_size.length_squared() > 0.01,
+		nav_obstacle_size.length_squared() > 0.01
+	)
+	if prop != null:
+		for k: Variant in props.keys():
+			prop.set_meta(str(k), props[k])
+	return prop
+
+
+func _spawn_street_atm_kiosk(arch: Node3D, node_name: String, world_pos: Vector3, rot_y_deg: float) -> Node3D:
+	var atm: Node3D = _spawn_season6_interactable_or_prop(
+		arch,
+		"res://entities/world/street_atm_3d.tscn",
+		"res://entities/world/street_atm_3d.gd",
+		"res://assets/models/props/street_atm.glb",
+		node_name,
+		world_pos,
+		rot_y_deg,
+		{},
+		Vector3(0.84, 1.72, 0.62),
+		Color(0.14, 0.36, 0.44),
+		Vector3(0.92, 1.80, 0.72)
+	)
+	if atm != null:
+		_enforce_frame0_light_fade_recursive(atm, 24.0, 8.0)
+	return atm
+
+
+func _spawn_chop_bay_hydraulic_lift(arch: Node3D, world_pos: Vector3) -> Node3D:
+	var lift: Node3D = _spawn_season6_interactable_or_prop(
+		self,
+		"res://entities/vehicles/hydraulic_car_lift_3d.tscn",
+		"res://entities/vehicles/hydraulic_car_lift_3d.gd",
+		"res://assets/models/props/hydraulic_car_lift.glb",
+		"HydraulicCarLift3D",
+		world_pos,
+		0.0,
+		{},
+		Vector3(3.20, 2.38, 4.56),
+		Color(0.18, 0.44, 0.68),
+		Vector3.ZERO
+	)
+	if lift != null:
+		_enforce_frame0_light_fade_recursive(lift, 26.0, 8.0)
+	var bay_lamp: OmniLight3D = OmniLight3D.new()
+	bay_lamp.name = "HydraulicLiftBayGlow"
+	bay_lamp.position = world_pos + Vector3(0.0, 3.35, 0.0)
+	bay_lamp.light_color = Color(0.76, 0.92, 1.0)
+	bay_lamp.light_energy = 1.05
+	bay_lamp.light_specular = 0.22
+	bay_lamp.omni_range = 8.4
+	MapArchBuilder.configure_light_distance_fade(bay_lamp, 24.0, 8.0)
+	arch.add_child(bay_lamp)
+	return lift
+
+
+func _link_spare_key_to_door(key_node: Node3D, door_node: Node3D, house_id_str: String) -> void:
+	if key_node == null or not is_instance_valid(key_node):
+		return
+	if "house_id" in key_node:
+		key_node.set("house_id", house_id_str)
+	if door_node == null or not is_instance_valid(door_node):
+		return
+	if "house_id" in door_node:
+		door_node.set("house_id", house_id_str)
+	door_node.set_meta("house_id", house_id_str)
+	if "linked_door_paths" in key_node and door_node.is_inside_tree() and key_node.is_inside_tree():
+		var paths: Array[NodePath] = [key_node.get_path_to(door_node)]
+		key_node.set("linked_door_paths", paths)
+	for prop_n: String in ["linked_door", "target_door"]:
+		if prop_n in key_node:
+			key_node.set(prop_n, door_node)
+	if key_node.has_method("bind_target_door"):
+		key_node.call("bind_target_door", door_node)
+
+
+func _stamp_scene_house_ids() -> void:
+	for ch: Node in get_children():
+		if not (ch is Node3D):
+			continue
+		var cname: String = ch.name
+		if (
+			cname.begins_with("SuburbanHouse_")
+			or cname.begins_with("RichHouse_")
+			or cname.begins_with("Mansion_")
+		):
+			_stamp_house_id_recursive(ch, cname)
+
+
+func _stamp_house_id_recursive(node: Node, hid: String) -> void:
+	node.set_meta("house_id", hid)
+	if "house_id" in node:
+		var cur_h: String = str(node.get("house_id")).strip_edges()
+		if cur_h.is_empty() or cur_h == "house_1" or cur_h == "villa_1":
+			node.set("house_id", hid)
+	for sub: Node in node.get_children():
+		_stamp_house_id_recursive(sub, hid)
+
+
+func _link_smart_alarm_to_laser(alarm_box: Node3D, laser_node: Node3D, house_id_str: String) -> void:
+	if alarm_box == null or not is_instance_valid(alarm_box) or laser_node == null or not is_instance_valid(laser_node):
+		return
+	if "house_id" in alarm_box:
+		alarm_box.set("house_id", house_id_str)
+	if "linked_laser_paths" in alarm_box and alarm_box.is_inside_tree() and laser_node.is_inside_tree():
+		var existing_paths: Array[NodePath] = []
+		var raw_p: Variant = alarm_box.get("linked_laser_paths")
+		if raw_p is Array:
+			for np_v: Variant in (raw_p as Array):
+				if np_v is NodePath:
+					existing_paths.append(np_v as NodePath)
+		var next_np: NodePath = alarm_box.get_path_to(laser_node)
+		if not existing_paths.has(next_np):
+			existing_paths.append(next_np)
+		alarm_box.set("linked_laser_paths", existing_paths)
+	for prop_l: String in ["linked_lasers", "target_lasers"]:
+		if prop_l in alarm_box and typeof(alarm_box.get(prop_l)) == TYPE_ARRAY:
+			var arr_l: Array = (alarm_box.get(prop_l) as Array).duplicate()
+			if not arr_l.has(laser_node):
+				arr_l.append(laser_node)
+			alarm_box.set(prop_l, arr_l)
+	if alarm_box.has_method("bind_laser_tripwire"):
+		alarm_box.call("bind_laser_tripwire", laser_node)
+	elif alarm_box.has_method("add_linked_laser"):
+		alarm_box.call("add_linked_laser", laser_node)
 
 
 func _configure_light_zone_world_aabb(ctrl_node: Node3D, world_aabb: AABB) -> void:
@@ -384,13 +561,14 @@ func _build_street_spine(arch: Node3D, z_terrain_min: float, road_north_cutoff_z
 		lamp_z -= 16.0
 		idx += 1
 
-	# Chop Shop exclusion rect & flush asphalt apron turnout at x = -10.4 (0 overlap with SidewalkWest/CurbWest/StreetLamp!)
-	_footprint_exclusions.append(Rect2(-13.9, z_max - 14.5, 8.6, 11.6))
+	# Chop Shop + Season 6 HydraulicCarLift3D unified exclusion rect & flush asphalt apron turnout at x = -10.4 (0 overlap with SidewalkWest/CurbWest/StreetLamp!)
+	_footprint_exclusions.append(Rect2(-14.2, z_max - 20.8, 8.9, 17.9))
 	var chop_apron_mat: StandardMaterial3D = MapArchBuilder.make_textured_mat("asphalt_road.png", Color(0.28, 0.30, 0.35), 0.34, 0.88, 0.04)
 	MapArchBuilder.tag_footstep_surface(
-		MapArchBuilder.add_static_box(arch, "ChopShopDriveApron", Vector3(-9.95, -0.02, z_max - 9.0), Vector3(4.6, 0.06, 7.0), chop_apron_mat, true, false),
+		MapArchBuilder.add_static_box(arch, "ChopShopDriveApron", Vector3(-10.15, -0.02, z_max - 12.8), Vector3(5.0, 0.06, 14.8), chop_apron_mat, true, false),
 		"asphalt"
 	)
+	_spawn_chop_bay_hydraulic_lift(arch, Vector3(-10.4, 0.0, z_max - 16.8))
 	# South Avenue Horizon Extension beyond TeamVan3D (`z = z_max .. z_max + 20m`) so backward street view never drops off abruptly
 	MapArchBuilder.tag_footstep_surface(
 		MapArchBuilder.add_static_box(arch, "SouthHorizonRoad", Vector3(0.0, -0.02, z_max + 10.0), Vector3(11.0, 0.06, 20.0), chop_apron_mat, true, false),
@@ -511,7 +689,9 @@ func _build_suburban_house_shell(
 	face_east: bool,
 	wall_color: Color,
 	drawer_loot: PackedStringArray = PackedStringArray(["debit_card", "gold_ring"]),
-	cabinet_loot: PackedStringArray = PackedStringArray(["gold_watch", "cash_bundle"])
+	cabinet_loot: PackedStringArray = PackedStringArray(["gold_watch", "cash_bundle"]),
+	scene_house_id: String = "",
+	spare_key_kind: String = "doormat"
 ) -> void:
 	_footprint_exclusions.append(Rect2(center.x - 6.8, center.z - 5.8, 13.6, 11.6))
 
@@ -575,7 +755,8 @@ func _build_suburban_house_shell(
 		MapArchBuilder.add_static_box(h_root, "PorchStep", Vector3(front_sign * 5.75, 0.035, 0.0), Vector3(1.4, 0.070, 2.4), stone_mat, true, false),
 		"concrete"
 	)
-	MapArchBuilder.add_static_box(h_root, "PorchWelcomeMat", Vector3(front_sign * 5.45, 0.073, 0.0), Vector3(0.56, 0.012, 0.92), rug_mat, false)
+	if spare_key_kind != "doormat":
+		MapArchBuilder.add_static_box(h_root, "PorchWelcomeMat", Vector3(front_sign * 5.45, 0.073, 0.0), Vector3(0.56, 0.012, 0.92), rug_mat, false)
 	MapArchBuilder.add_static_box(h_root, "PorchCanopy", Vector3(front_sign * 5.65, 2.62, 0.0), Vector3(1.2, 0.12, 2.3), trim_mat, false)
 	for pz_col: float in [-1.04, 1.04]:
 		var col_tag: String = "N" if pz_col < 0.0 else "S"
@@ -754,6 +935,48 @@ func _build_suburban_house_shell(
 	MapArchBuilder.add_scenic_prop(
 		h_root, "StreetMailbox", Vector3(front_sign * 8.1, 0.0, -1.8), -front_sign * 90.0, "res://assets/models/props/street_mailbox.glb", Vector3(0.38, 1.15, 0.38), Color(0.22, 0.38, 0.68), true, true
 	)
+	var eff_sub_id: String = scene_house_id if not scene_house_id.is_empty() else house_name.trim_suffix("_Shell")
+	var sub_door: Node3D = get_node_or_null("%s/FrontDoor" % eff_sub_id) as Node3D
+	# Season 6: Mailbox MicroCamera3D mount anchor (pinhole -Z lens aimed straight toward house!)
+	_spawn_season6_interactable_or_prop(
+		h_root,
+		"res://entities/security/micro_camera_3d.tscn",
+		"res://entities/security/micro_camera_3d.gd",
+		"res://assets/models/tools/micro_camera.glb",
+		"MailboxMicroCamera",
+		Vector3(front_sign * 8.10, 1.16, -1.80),
+		front_sign * 90.0,
+		{"house_id": eff_sub_id, "is_planted": false},
+		Vector3(0.10, 0.08, 0.10),
+		Color(0.16, 0.20, 0.26)
+	)
+	# Season 6: Grounded Hidden Outdoor SpareKeyPickup3D (0.0mm mid-air levitation on porch/mailbox stone plinth!)
+	var sk_pos: Vector3 = Vector3(front_sign * 5.48, 0.071, 0.0)
+	var sk_label_vi: String = "Thảm chùi chân hiên nhà"
+	if spare_key_kind == "mailbox":
+		MapArchBuilder.add_static_box(h_root, "MailboxBaseSlab", Vector3(front_sign * 8.04, 0.022, -1.72), Vector3(0.72, 0.044, 0.72), stone_mat, false)
+		sk_pos = Vector3(front_sign * 7.88, 0.045, -1.58)
+		sk_label_vi = "Bệ đá chân hòm thư cổng"
+	elif spare_key_kind == "planter":
+		MapArchBuilder.add_scenic_prop(
+			h_root, "PorchKeyPlanter", Vector3(front_sign * 5.42, 0.070, 0.76), 0.0,
+			"res://assets/models/props/potted_plant.glb", Vector3(0.38, 0.72, 0.38), Color(0.24, 0.52, 0.28), false
+		)
+		sk_pos = Vector3(front_sign * 5.56, 0.071, 0.52)
+		sk_label_vi = "Đáy chậu cây cảnh hiên nhà"
+	var sub_key_node: Node3D = _spawn_season6_interactable_or_prop(
+		h_root,
+		"res://entities/world/spare_key_pickup_3d.tscn",
+		"res://entities/world/spare_key_pickup_3d.gd",
+		"res://assets/models/loot/spare_key.glb",
+		"OutdoorSpareKey",
+		sk_pos,
+		0.0,
+		{"house_id": eff_sub_id, "hiding_spot_kind": spare_key_kind, "hiding_spot_label_vi": sk_label_vi},
+		Vector3(0.16, 0.04, 0.18),
+		Color(0.92, 0.76, 0.26)
+	)
+	_link_spare_key_to_door(sub_key_node, sub_door, eff_sub_id)
 	MapArchBuilder.add_scenic_prop(
 		h_root, "YardTrashBin", Vector3(front_sign * 5.55, 0.0, -3.7), 0.0, "res://assets/models/props/trash_bin.glb", Vector3(0.52, 0.95, 0.52), Color(0.24, 0.32, 0.26), true, true
 	)
@@ -773,7 +996,10 @@ func _build_rich_villa_shell(
 	face_east: bool,
 	pin_code: String = "4826",
 	safe_combo: PackedInt32Array = PackedInt32Array([24, 68, 15]),
-	safe_loot: PackedStringArray = PackedStringArray(["black_card", "crypto_wallet", "cash_bundle"])
+	safe_loot: PackedStringArray = PackedStringArray(["black_card", "crypto_wallet", "cash_bundle"]),
+	scene_villa_id: String = "",
+	spare_key_kind: String = "planter",
+	wire_correct_idx: int = 1
 ) -> void:
 	_footprint_exclusions.append(Rect2(center.x - 8.2, center.z - 13.0, 16.4, 19.6))
 
@@ -873,7 +1099,8 @@ func _build_rich_villa_shell(
 		MapArchBuilder.add_static_box(v_root, "EntryPorchSlab", Vector3(front_sign * 7.25, 0.035, 0.0), Vector3(1.5, 0.070, 3.2), stone_brick_mat, true, false),
 		"concrete"
 	)
-	MapArchBuilder.add_static_box(v_root, "VillaWelcomeMat", Vector3(front_sign * 6.95, 0.073, 0.0), Vector3(0.64, 0.014, 1.15), rug_mat, false)
+	if spare_key_kind != "doormat":
+		MapArchBuilder.add_static_box(v_root, "VillaWelcomeMat", Vector3(front_sign * 6.95, 0.073, 0.0), Vector3(0.64, 0.014, 1.15), rug_mat, false)
 	# Wave Q3 #334 #4 Fix: Place VillaFoyerPlantN beside front doorway (`z = +1.45`, 5.85m clear of VillaFridge -> 0.00 m^3 overlap!)
 	MapArchBuilder.add_scenic_prop(v_root, "VillaFoyerPlantN", Vector3(front_sign * 5.75, 0.0, 1.45), 0.0, "res://assets/models/props/potted_plant.glb", Vector3(0.45, 0.95, 0.45), Color(0.22, 0.50, 0.26), true)
 	MapArchBuilder.add_scenic_prop(v_root, "VillaFoyerPlantS", Vector3(front_sign * 5.75, 0.0, 4.65), 0.0, "res://assets/models/props/potted_plant.glb", Vector3(0.45, 0.95, 0.45), Color(0.22, 0.50, 0.26), true)
@@ -1162,6 +1389,66 @@ func _build_rich_villa_shell(
 	MapArchBuilder.add_scenic_prop(
 		v_root, "VillaMailbox", Vector3(front_sign * 10.95, 0.0, 2.25), -front_sign * 90.0, "res://assets/models/props/street_mailbox.glb", Vector3(0.38, 1.15, 0.38), Color(0.18, 0.20, 0.26), true, true
 	)
+	var eff_villa_id: String = (
+		scene_villa_id
+		if not scene_villa_id.is_empty()
+		else villa_name.trim_suffix("_East_Shell").trim_suffix("_West_Shell").trim_suffix("_Shell")
+	)
+	var villa_door: Node3D = (
+		get_node_or_null("%s/VillaFrontDoor" % eff_villa_id)
+		if get_node_or_null("%s/VillaFrontDoor" % eff_villa_id) != null
+		else get_node_or_null("%s/FrontDoor" % eff_villa_id)
+	) as Node3D
+	# Season 6: Villa Mailbox MicroCamera3D mount anchor (lens aimed straight toward villa foyer & yard!)
+	_spawn_season6_interactable_or_prop(
+		v_root,
+		"res://entities/security/micro_camera_3d.tscn",
+		"res://entities/security/micro_camera_3d.gd",
+		"res://assets/models/tools/micro_camera.glb",
+		"VillaMailboxMicroCamera",
+		Vector3(front_sign * 10.95, 1.16, 2.25),
+		front_sign * 90.0,
+		{"house_id": eff_villa_id, "is_planted": false},
+		Vector3(0.10, 0.08, 0.10),
+		Color(0.16, 0.20, 0.26)
+	)
+	# Season 6: Grounded Hidden Outdoor SpareKeyPickup3D on Villa porch slab (0.0mm mid-air levitation!)
+	var v_sk_pos: Vector3 = Vector3(front_sign * 6.98, 0.071, 0.0)
+	var v_sk_label: String = "Thảm thêu hiên biệt thự"
+	if spare_key_kind == "planter":
+		MapArchBuilder.add_scenic_prop(
+			v_root, "VillaPorchKeyPlanter", Vector3(front_sign * 7.02, 0.070, -1.02), 0.0,
+			"res://assets/models/props/potted_plant.glb", Vector3(0.40, 0.76, 0.40), Color(0.22, 0.50, 0.26), false
+		)
+		v_sk_pos = Vector3(front_sign * 7.18, 0.071, -0.78)
+		v_sk_label = "Đáy chậu cảnh hiên biệt thự"
+	var villa_key_node: Node3D = _spawn_season6_interactable_or_prop(
+		v_root,
+		"res://entities/world/spare_key_pickup_3d.tscn",
+		"res://entities/world/spare_key_pickup_3d.gd",
+		"res://assets/models/loot/spare_key.glb",
+		"VillaOutdoorSpareKey",
+		v_sk_pos,
+		0.0,
+		{"house_id": eff_villa_id, "hiding_spot_kind": spare_key_kind, "hiding_spot_label_vi": v_sk_label},
+		Vector3(0.16, 0.04, 0.18),
+		Color(0.95, 0.80, 0.28)
+	)
+	_link_spare_key_to_door(villa_key_node, villa_door, eff_villa_id)
+	# Season 6: Exterior SmartAlarmBox3D Wire-Cut Sabotage Box (linked ONLY to VillaVaultLaser, NEVER to VillaBreakerBox!)
+	var v_smart_alarm: Node3D = _spawn_season6_interactable_or_prop(
+		v_root,
+		"res://entities/security/smart_alarm_box_3d.tscn",
+		"res://entities/security/smart_alarm_box_3d.gd",
+		"res://assets/models/props/breaker_box.glb",
+		"VillaSmartAlarmBox",
+		Vector3(front_sign * 6.70, 1.42, 4.68),
+		front_sign * 90.0,
+		{"house_id": eff_villa_id, "correct_wire_index": wire_correct_idx},
+		Vector3(0.36, 0.48, 0.16),
+		Color(0.18, 0.34, 0.46)
+	)
+	_link_smart_alarm_to_laser(v_smart_alarm, v_laser, eff_villa_id)
 	MapArchBuilder.add_scenic_prop(
 		v_root, "VillaGardenPine", Vector3(vault_side * 8.4, 0.0, 2.5), 15.0, "res://assets/models/props/pine_tree.glb", Vector3(0.5, 2.4, 0.5), Color(0.16, 0.42, 0.22), true, true, 1.15
 	)
@@ -1173,27 +1460,36 @@ func _build_suburb_01_geometry(arch: Node3D) -> void:
 
 	_build_suburban_house_shell(
 		arch, "SuburbanHouse_01_Shell", Vector3(-16.0, 0.0, 27.0), true, Color(0.46, 0.52, 0.60),
-		PackedStringArray(["debit_card", "gold_ring"]), PackedStringArray(["gold_watch", "cash_bundle"])
+		PackedStringArray(["debit_card", "gold_ring"]), PackedStringArray(["gold_watch", "cash_bundle"]),
+		"SuburbanHouse_01", "doormat"
 	)
 	_build_suburban_house_shell(
 		arch, "SuburbanHouse_02_Shell", Vector3(16.0, 0.0, 27.0), false, Color(0.56, 0.48, 0.40),
-		PackedStringArray(["arcade_voucher", "gold_ring"]), PackedStringArray(["debit_card", "gold_watch"])
+		PackedStringArray(["arcade_voucher", "gold_ring"]), PackedStringArray(["debit_card", "gold_watch"]),
+		"SuburbanHouse_02", "mailbox"
 	)
 	_build_suburban_house_shell(
 		arch, "SuburbanHouse_03_Shell", Vector3(-16.0, 0.0, 8.0), true, Color(0.44, 0.55, 0.48),
-		PackedStringArray(["debit_card", "arcade_voucher"]), PackedStringArray(["gold_ring", "cash_bundle"])
+		PackedStringArray(["debit_card", "arcade_voucher"]), PackedStringArray(["gold_ring", "cash_bundle"]),
+		"SuburbanHouse_03", "planter"
 	)
 
 	_build_rich_villa_shell(
 		arch, "RichHouse_01_East_Shell", Vector3(19.0, 0.0, 6.0), false, "4826",
-		PackedInt32Array([24, 68, 15]), PackedStringArray(["black_card", "crypto_wallet", "cash_bundle"])
+		PackedInt32Array([24, 68, 15]), PackedStringArray(["black_card", "crypto_wallet", "cash_bundle"]),
+		"RichHouse_01", "planter", 1
 	)
 	_build_rich_villa_shell(
 		arch, "RichHouse_02_West_Shell", Vector3(-19.0, 0.0, -14.0), true, "7391",
-		PackedInt32Array([42, 15, 80]), PackedStringArray(["gold_card", "black_card", "cash_bundle"])
+		PackedInt32Array([42, 15, 80]), PackedStringArray(["gold_card", "black_card", "cash_bundle"]),
+		"RichHouse_02", "doormat", 2
 	)
 
-	MapArchBuilder.add_scenic_prop(arch, "LotPine_SW", Vector3(-13.5, 0.0, 39.0), 10.0, "res://assets/models/props/pine_tree.glb", Vector3(0.5, 2.2, 0.5), Color(0.16, 0.42, 0.22), true, true)
+	_spawn_street_atm_kiosk(arch, "StreetATM_SouthEast", Vector3(7.35, 0.05, 34.0), 90.0)
+	_spawn_street_atm_kiosk(arch, "StreetATM_MidWest", Vector3(-7.35, 0.05, 19.8), -90.0)
+	_spawn_street_atm_kiosk(arch, "StreetATM_NorthEast", Vector3(7.35, 0.05, -10.5), 90.0)
+
+	MapArchBuilder.add_scenic_prop(arch, "LotPine_SW", Vector3(-16.8, 0.0, 39.0), 10.0, "res://assets/models/props/pine_tree.glb", Vector3(0.5, 2.2, 0.5), Color(0.16, 0.42, 0.22), true, true)
 	MapArchBuilder.add_scenic_prop(arch, "LotOak_SE", Vector3(13.5, 0.0, 38.5), -20.0, "res://assets/models/props/oak_tree.glb", Vector3(0.5, 2.2, 0.5), Color(0.20, 0.46, 0.24), true, true)
 	MapArchBuilder.add_scenic_prop(arch, "LotPine_MidE", Vector3(15.0, 0.0, 18.0), 32.0, "res://assets/models/props/pine_tree.glb", Vector3(0.5, 2.2, 0.5), Color(0.16, 0.42, 0.22), true, true)
 	MapArchBuilder.add_scenic_prop(arch, "LotOak_NorthE", Vector3(14.5, 0.0, -16.0), -14.0, "res://assets/models/props/oak_tree.glb", Vector3(0.5, 2.2, 0.5), Color(0.20, 0.46, 0.24), true, true)
@@ -1225,18 +1521,25 @@ func _build_mansion_district_geometry(arch: Node3D) -> void:
 
 	_build_rich_villa_shell(
 		arch, "Mansion_East_A_Shell", Vector3(19.0, 0.0, 22.0), false, "5194",
-		PackedInt32Array([30, 75, 12]), PackedStringArray(["black_card", "crypto_wallet", "cash_bundle"])
+		PackedInt32Array([30, 75, 12]), PackedStringArray(["black_card", "crypto_wallet", "cash_bundle"]),
+		"Mansion_East_A", "planter", 1
 	)
 	_build_rich_villa_shell(
 		arch, "Mansion_West_B_Shell", Vector3(-19.0, 0.0, 18.0), true, "8642",
-		PackedInt32Array([18, 64, 36]), PackedStringArray(["black_card", "gold_card", "cash_bundle"])
+		PackedInt32Array([18, 64, 36]), PackedStringArray(["black_card", "gold_card", "cash_bundle"]),
+		"Mansion_West_B", "doormat", 0
 	)
 	_build_rich_villa_shell(
 		arch, "Mansion_East_C_Shell", Vector3(19.0, 0.0, -8.0), false, "9037",
-		PackedInt32Array([55, 20, 88]), PackedStringArray(["black_card", "crypto_wallet", "gold_card"])
+		PackedInt32Array([55, 20, 88]), PackedStringArray(["black_card", "crypto_wallet", "gold_card"]),
+		"Mansion_East_C", "planter", 2
 	)
 
-	MapArchBuilder.add_scenic_prop(arch, "BoulevardPine1", Vector3(-13.5, 0.0, 35.0), 15.0, "res://assets/models/props/pine_tree.glb", Vector3(0.5, 2.2, 0.5), Color(0.16, 0.42, 0.22), true, true, 1.15)
+	_spawn_street_atm_kiosk(arch, "StreetATM_BoulevardSE", Vector3(7.35, 0.05, 33.5), 90.0)
+	_spawn_street_atm_kiosk(arch, "StreetATM_BoulevardMidW", Vector3(-7.35, 0.05, 2.5), -90.0)
+	_spawn_street_atm_kiosk(arch, "StreetATM_BoulevardNE", Vector3(7.35, 0.05, -24.5), 90.0)
+
+	MapArchBuilder.add_scenic_prop(arch, "BoulevardPine1", Vector3(-16.8, 0.0, 35.0), 15.0, "res://assets/models/props/pine_tree.glb", Vector3(0.5, 2.2, 0.5), Color(0.16, 0.42, 0.22), true, true, 1.15)
 	MapArchBuilder.add_scenic_prop(arch, "BoulevardOak2", Vector3(13.5, 0.0, 36.0), -25.0, "res://assets/models/props/oak_tree.glb", Vector3(0.5, 2.2, 0.5), Color(0.20, 0.46, 0.24), true, true, 1.15)
 	MapArchBuilder.add_scenic_prop(arch, "BoulevardPine3", Vector3(-14.5, 0.0, -24.0), 40.0, "res://assets/models/props/pine_tree.glb", Vector3(0.5, 2.2, 0.5), Color(0.16, 0.42, 0.22), true, true, 1.15)
 
@@ -1356,13 +1659,16 @@ func _build_secret_vault_exterior_spine(arch: Node3D) -> void:
 	MapArchBuilder.add_street_lamp(arch, "StreetLamp_NorthW", Vector3(-7.2, 0.0, -16.0))
 	MapArchBuilder.add_street_lamp(arch, "StreetLamp_NorthE", Vector3(7.2, 0.0, -30.0))
 
-	_footprint_exclusions.append(Rect2(-13.9, z_max - 14.5, 8.6, 11.6))
+	_footprint_exclusions.append(Rect2(-14.2, 33.2, 8.9, 17.9))
 	_footprint_exclusions.append(Rect2(-15.5, 16.0, 31.0, 11.2))
 	var chop_apron_sv: StandardMaterial3D = MapArchBuilder.make_textured_mat("asphalt_road.png", Color(0.28, 0.30, 0.35), 0.34, 0.88, 0.04)
 	MapArchBuilder.tag_footstep_surface(
-		MapArchBuilder.add_static_box(arch, "ChopShopDriveApron", Vector3(-9.95, -0.02, 45.0), Vector3(4.6, 0.06, 7.0), chop_apron_sv, true, false),
+		MapArchBuilder.add_static_box(arch, "ChopShopDriveApron", Vector3(-10.15, -0.02, 41.2), Vector3(5.0, 0.06, 14.8), chop_apron_sv, true, false),
 		"asphalt"
 	)
+	_spawn_chop_bay_hydraulic_lift(arch, Vector3(-10.4, 0.0, 37.2))
+	_spawn_street_atm_kiosk(arch, "StreetATM_VaultPlazaW", Vector3(-7.35, 0.05, 32.5), -90.0)
+	_spawn_street_atm_kiosk(arch, "StreetATM_VaultPlazaE", Vector3(7.35, 0.05, 43.0), 90.0)
 	MapArchBuilder.tag_footstep_surface(
 		MapArchBuilder.add_static_box(arch, "SouthHorizonRoad", Vector3(0.0, -0.02, 62.0), Vector3(11.0, 0.06, 20.0), chop_apron_sv, true, false),
 		"asphalt"
@@ -1525,6 +1831,20 @@ func _build_secret_vault_geometry(arch: Node3D) -> void:
 	)
 	_align_laser_tripwire_and_link_breaker(v_laser_n, false, vb_node)
 	MapArchBuilder.add_laser_hazard_floor_striping(vault, "VaultLaserHazardNorth", Vector3(0.0, 0.0, -10.2), false, 2.72, 0.62)
+	var vault_smart_alarm: Node3D = _spawn_season6_interactable_or_prop(
+		vault,
+		"res://entities/security/smart_alarm_box_3d.tscn",
+		"res://entities/security/smart_alarm_box_3d.gd",
+		"res://assets/models/props/breaker_box.glb",
+		"VaultSmartAlarmBox",
+		Vector3(2.85, 1.42, 12.26),
+		0.0,
+		{"house_id": "SecretVaultComplex", "correct_wire_index": 0},
+		Vector3(0.36, 0.48, 0.16),
+		Color(0.18, 0.34, 0.46)
+	)
+	_link_smart_alarm_to_laser(vault_smart_alarm, v_laser_s, "SecretVaultComplex")
+	_link_smart_alarm_to_laser(vault_smart_alarm, v_laser_n, "SecretVaultComplex")
 
 	# Structural Steel Blast Ribs spaced cleanly at `z in [-7.6, -2.1, +2.1, +7.6]` (`0.00 m^3` overlap with `z = 0.0` VaultGoldPillarL/R, safes & lockers!)
 	var blast_rib_mat: StandardMaterial3D = MapArchBuilder.make_flat_mat(Color(0.18, 0.21, 0.27), 0.46, 0.76)

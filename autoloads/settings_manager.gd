@@ -993,6 +993,14 @@ func get_action_prompt_bracket(action_name: String) -> String:
 	return "[%s]" % get_action_key_label(action_name)
 
 
+func get_keybind_display_label(action_name: String) -> String:
+	return get_action_key_label(action_name)
+
+
+func get_keybind_label(action_name: String) -> String:
+	return get_action_key_label(action_name)
+
+
 func is_valid_rebind_event(event: InputEvent) -> bool:
 	return not input_event_to_binding_code(event).is_empty()
 

@@ -31,6 +31,9 @@ const ORDERED_SHOP_IDS: Array[Dictionary] = [
 	{"id": "spike_strip", "cat": "Phục kích xe bọc thép"},
 	{"id": "blowtorch", "cat": "Phá két & Xe bọc thép"},
 	{"id": "hacker_deck", "cat": "Công nghệ cao"},
+	{"id": "micro_camera", "cat": "Trinh sát ngầm"},
+	{"id": "signal_cloner", "cat": "Sao chép khóa xe"},
+	{"id": "recon_drone", "cat": "Flycam trinh sát"},
 	{"id": "armor_1", "cat": "Áo giáp (15% Giảm ST)"},
 	{"id": "armor_2", "cat": "Áo giáp (30% Giảm ST)"},
 	{"id": "armor_3", "cat": "Áo giáp (45% Giảm ST)"},
@@ -124,6 +127,7 @@ var _btn_shop_intel: Button = null
 @onready var btn_tab_maps: Button = $RootControl/CenterContainer/WindowCard/MainVBox/TabButtonsRow/BtnTabMaps
 @onready var btn_tab_contracts: Button = get_node_or_null("RootControl/CenterContainer/WindowCard/MainVBox/TabButtonsRow/BtnTabContracts") as Button
 @onready var btn_tab_van_upgrades: Button = get_node_or_null("RootControl/CenterContainer/WindowCard/MainVBox/TabButtonsRow/BtnTabVanUpgrades") as Button
+@onready var btn_tab_blackbay: Button = get_node_or_null("RootControl/CenterContainer/WindowCard/MainVBox/TabButtonsRow/BtnTabBlackBay") as Button
 
 @onready var shop_view: VBoxContainer = $RootControl/CenterContainer/WindowCard/MainVBox/ContentStack/ShopView
 @onready var chk_deliver_tray: Button = $RootControl/CenterContainer/WindowCard/MainVBox/ContentStack/ShopView/ShopTopBar/ChkDeliverTray
@@ -142,12 +146,18 @@ var _btn_shop_intel: Button = null
 @onready var van_upgrades_view: VBoxContainer = get_node_or_null("RootControl/CenterContainer/WindowCard/MainVBox/ContentStack/VanUpgradesView") as VBoxContainer
 @onready var van_upgrades_list: VBoxContainer = get_node_or_null("RootControl/CenterContainer/WindowCard/MainVBox/ContentStack/VanUpgradesView/VanUpgradesScroll/VanUpgradesList") as VBoxContainer
 
+@onready var blackbay_view: VBoxContainer = get_node_or_null("RootControl/CenterContainer/WindowCard/MainVBox/ContentStack/BlackBayView") as VBoxContainer
+@onready var blackbay_header_note: Label = get_node_or_null("RootControl/CenterContainer/WindowCard/MainVBox/ContentStack/BlackBayView/BlackBayHeaderNote") as Label
+@onready var blackbay_content_vbox: VBoxContainer = get_node_or_null("RootControl/CenterContainer/WindowCard/MainVBox/ContentStack/BlackBayView/BlackBayScroll/BlackBayContentVBox") as VBoxContainer
+@onready var blackbay_orders_grid: GridContainer = get_node_or_null("RootControl/CenterContainer/WindowCard/MainVBox/ContentStack/BlackBayView/BlackBayScroll/BlackBayContentVBox/BlackBayOrdersGrid") as GridContainer
+
 @onready var feedback_label: Label = $RootControl/CenterContainer/WindowCard/MainVBox/FeedbackLabel
 
 
 func _ready() -> void:
 	add_to_group("hideout_terminals_ui")
 	_ensure_van_upgrades_tab_nodes()
+	_ensure_blackbay_tab_nodes()
 	_apply_base_styles()
 	btn_close.pressed.connect(close_terminal)
 	btn_tab_shop.pressed.connect(func() -> void:
@@ -172,6 +182,11 @@ func _ready() -> void:
 			AutoloadBridge.play_ui_click(get_tree())
 			switch_tab(4)
 		)
+	if btn_tab_blackbay != null:
+		btn_tab_blackbay.pressed.connect(func() -> void:
+			AutoloadBridge.play_ui_click(get_tree())
+			switch_tab(5)
+		)
 	chk_deliver_tray.toggled.connect(_on_deliver_tray_toggled)
 	_ensure_shop_insider_intel_button()
 	_connect_live_session_signals()
@@ -183,13 +198,28 @@ func _ready() -> void:
 
 func _connect_live_session_signals() -> void:
 	var gs: Node = AutoloadBridge.get_autoload(get_tree(), "GameSession")
-	if gs != null and gs.has_signal("van_upgraded"):
+	if gs == null:
+		return
+	if gs.has_signal("van_upgraded"):
 		var cb: Callable = Callable(self, "_on_external_van_upgraded")
 		if not gs.is_connected("van_upgraded", cb):
 			gs.connect("van_upgraded", cb)
+	if gs.has_signal("blackbay_orders_updated"):
+		var cb_bb: Callable = Callable(self, "_on_external_blackbay_or_stash_updated")
+		if not gs.is_connected("blackbay_orders_updated", cb_bb):
+			gs.connect("blackbay_orders_updated", cb_bb)
+	if gs.has_signal("hideout_stash_updated"):
+		var cb_st: Callable = Callable(self, "_on_external_blackbay_or_stash_updated")
+		if not gs.is_connected("hideout_stash_updated", cb_st):
+			gs.connect("hideout_stash_updated", cb_st)
 
 
 func _on_external_van_upgraded(_uid: String, _lv: int, _pid: int) -> void:
+	if is_open:
+		refresh_all_tabs()
+
+
+func _on_external_blackbay_or_stash_updated(_payload: Variant = null) -> void:
 	if is_open:
 		refresh_all_tabs()
 
@@ -228,6 +258,51 @@ func _ensure_van_upgrades_tab_nodes() -> void:
 		van_upgrades_list.add_theme_constant_override("separation", 10)
 		sc.add_child(van_upgrades_list)
 		shop_view.get_parent().add_child(van_upgrades_view)
+
+
+func _ensure_blackbay_tab_nodes() -> void:
+	if btn_tab_blackbay == null and btn_tab_shop != null and btn_tab_shop.get_parent() != null:
+		btn_tab_blackbay = Button.new()
+		btn_tab_blackbay.name = "BtnTabBlackBay"
+		btn_tab_blackbay.custom_minimum_size = Vector2(0.0, 40.0)
+		btn_tab_blackbay.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		btn_tab_blackbay.text = "6. BLACKBAY & KHO"
+		btn_tab_shop.get_parent().add_child(btn_tab_blackbay)
+
+	if blackbay_view == null and shop_view != null and shop_view.get_parent() != null:
+		blackbay_view = VBoxContainer.new()
+		blackbay_view.name = "BlackBayView"
+		blackbay_view.visible = false
+		blackbay_view.set_anchors_preset(Control.PRESET_FULL_RECT)
+		blackbay_view.add_theme_constant_override("separation", 8)
+
+		blackbay_header_note = Label.new()
+		blackbay_header_note.name = "BlackBayHeaderNote"
+		blackbay_header_note.text = "CHỢ ĐEN BLACKBAY (4 ĐƠN X1.75-X2.00 XOAY VÒNG MỖI NGÀY)  |  TỦ KHO STASH BÍ MẬT CHỐNG WIPE (8 Ô)"
+		blackbay_header_note.add_theme_font_size_override("font_size", 13)
+		blackbay_header_note.add_theme_color_override("font_color", UIThemeBuilder.ACCENT_GREEN)
+		blackbay_view.add_child(blackbay_header_note)
+
+		var sc_bb: ScrollContainer = ScrollContainer.new()
+		sc_bb.name = "BlackBayScroll"
+		sc_bb.size_flags_vertical = Control.SIZE_EXPAND_FILL
+		blackbay_view.add_child(sc_bb)
+
+		blackbay_content_vbox = VBoxContainer.new()
+		blackbay_content_vbox.name = "BlackBayContentVBox"
+		blackbay_content_vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		blackbay_content_vbox.add_theme_constant_override("separation", 10)
+		sc_bb.add_child(blackbay_content_vbox)
+
+		blackbay_orders_grid = GridContainer.new()
+		blackbay_orders_grid.name = "BlackBayOrdersGrid"
+		blackbay_orders_grid.columns = 2
+		blackbay_orders_grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		blackbay_orders_grid.add_theme_constant_override("h_separation", 10)
+		blackbay_orders_grid.add_theme_constant_override("v_separation", 8)
+		blackbay_content_vbox.add_child(blackbay_orders_grid)
+
+		shop_view.get_parent().add_child(blackbay_view)
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -349,7 +424,7 @@ func close_terminal() -> void:
 
 
 func switch_tab(tab_idx: int) -> void:
-	active_tab_index = clampi(tab_idx, 0, 4)
+	active_tab_index = clampi(tab_idx, 0, 5)
 	shop_view.visible = (active_tab_index == 0)
 	skills_view.visible = (active_tab_index == 1)
 	maps_view.visible = (active_tab_index == 2)
@@ -357,38 +432,47 @@ func switch_tab(tab_idx: int) -> void:
 		contracts_view.visible = (active_tab_index == 3)
 	if van_upgrades_view != null:
 		van_upgrades_view.visible = (active_tab_index == 4)
+	if blackbay_view != null:
+		blackbay_view.visible = (active_tab_index == 5)
 
 	UIThemeBuilder.style_button(
 		btn_tab_shop,
 		UIThemeBuilder.ACCENT_GOLD if active_tab_index == 0 else UIThemeBuilder.BORDER_MUTED,
 		Color(0.22, 0.18, 0.08, 0.96) if active_tab_index == 0 else UIThemeBuilder.BG_CARD,
-		13
+		12
 	)
 	UIThemeBuilder.style_button(
 		btn_tab_skills,
 		UIThemeBuilder.ACCENT_CYAN if active_tab_index == 1 else UIThemeBuilder.BORDER_MUTED,
 		Color(0.08, 0.20, 0.28, 0.96) if active_tab_index == 1 else UIThemeBuilder.BG_CARD,
-		13
+		12
 	)
 	UIThemeBuilder.style_button(
 		btn_tab_maps,
 		UIThemeBuilder.ACCENT_GREEN if active_tab_index == 2 else UIThemeBuilder.BORDER_MUTED,
 		Color(0.09, 0.24, 0.16, 0.96) if active_tab_index == 2 else UIThemeBuilder.BG_CARD,
-		13
+		12
 	)
 	if btn_tab_contracts != null:
 		UIThemeBuilder.style_button(
 			btn_tab_contracts,
 			UIThemeBuilder.ACCENT_PURPLE if active_tab_index == 3 else UIThemeBuilder.BORDER_MUTED,
 			Color(0.19, 0.10, 0.26, 0.96) if active_tab_index == 3 else UIThemeBuilder.BG_CARD,
-			13
+			12
 		)
 	if btn_tab_van_upgrades != null:
 		UIThemeBuilder.style_button(
 			btn_tab_van_upgrades,
 			UIThemeBuilder.ACCENT_GREEN if active_tab_index == 4 else UIThemeBuilder.BORDER_MUTED,
 			Color(0.08, 0.24, 0.20, 0.96) if active_tab_index == 4 else UIThemeBuilder.BG_CARD,
-			13
+			12
+		)
+	if btn_tab_blackbay != null:
+		UIThemeBuilder.style_button(
+			btn_tab_blackbay,
+			UIThemeBuilder.ACCENT_GREEN if active_tab_index == 5 else UIThemeBuilder.BORDER_MUTED,
+			Color(0.07, 0.26, 0.18, 0.96) if active_tab_index == 5 else UIThemeBuilder.BG_CARD,
+			12
 		)
 	refresh_all_tabs()
 
@@ -403,6 +487,7 @@ func refresh_all_tabs() -> void:
 	_populate_maps_tab(peer_id, wallet)
 	_populate_contracts_tab(peer_id, wallet)
 	_populate_van_upgrades_tab(peer_id, wallet)
+	_populate_blackbay_tab(peer_id, wallet)
 
 
 func _set_feedback(msg: String, is_err: bool = false) -> void:
@@ -1652,5 +1737,391 @@ func purchase_van_upgrade_from_ui(upgrade_id: String, upgrade_name_vi: String = 
 		return true
 
 	_set_feedback("Chưa thể nâng cấp %s (kiểm tra số dư Ví Riêng hoặc cấp tối đa)!" % (upgrade_name_vi if not upgrade_name_vi.is_empty() else upgrade_id), true)
+	refresh_all_tabs()
+	return false
+
+
+func _peer_or_stash_has_stolen_item(gs: Node, peer_id: int, target_item_id: String) -> Dictionary:
+	if target_item_id.is_empty():
+		return {"available": false, "source_vi": "", "est_payout": 0}
+	var reg: Node = AutoloadBridge.get_autoload(get_tree(), "GameRegistry")
+	if reg != null and reg.has_method("is_stolen_loot") and not bool(reg.call("is_stolen_loot", target_item_id)):
+		return {"available": false, "source_vi": "", "est_payout": 0}
+
+	if gs != null and gs.has_method("get_hideout_stash_items"):
+		var stash_arr: Array = gs.call("get_hideout_stash_items") as Array
+		for s_var: Variant in stash_arr:
+			if s_var is Dictionary and String((s_var as Dictionary).get("item_id", "")) == target_item_id:
+				var sd: Dictionary = s_var as Dictionary
+				var sp: int = int(sd.get("blackbay_payout", 0))
+				if sp <= 0 and gs.has_method("compute_blackbay_payout"):
+					sp = int(gs.call("compute_blackbay_payout", target_item_id, float(sd.get("condition_pct", 100.0)), bool(sd.get("is_decoded_boosted", false))))
+				return {"available": true, "source_vi": "Kho Stash", "est_payout": sp}
+
+	var pps: Node = AutoloadBridge.get_autoload(get_tree(), "PlayerProfileStore")
+	if pps != null:
+		if pps.has_method("get_hotbar_items"):
+			var hb: Array = pps.call("get_hotbar_items", peer_id) as Array
+			for idx: int in range(hb.size()):
+				if String(hb[idx]) == target_item_id:
+					var cond: float = 100.0
+					var boosted: bool = false
+					if pps.has_method("get_hotbar_slot_meta"):
+						var sm: Dictionary = pps.call("get_hotbar_slot_meta", peer_id, idx) as Dictionary
+						cond = float(sm.get("condition_pct", 100.0))
+						boosted = bool(sm.get("is_decoded_boosted", false))
+					var hp: int = int(gs.call("compute_blackbay_payout", target_item_id, cond, boosted)) if (gs != null and gs.has_method("compute_blackbay_payout")) else 0
+					return {"available": true, "source_vi": "Túi Hotbar", "est_payout": hp}
+		if pps.has_method("get_duffle_items"):
+			var df: Array = pps.call("get_duffle_items", peer_id) as Array
+			for dv: Variant in df:
+				if dv is Dictionary and String((dv as Dictionary).get("item_id", "")) == target_item_id:
+					var dd: Dictionary = dv as Dictionary
+					var dp: int = int(gs.call("compute_blackbay_payout", target_item_id, float(dd.get("condition_pct", 100.0)), bool(dd.get("is_decoded_boosted", false)))) if (gs != null and gs.has_method("compute_blackbay_payout")) else 0
+					return {"available": true, "source_vi": "Túi Duffle", "est_payout": dp}
+		if pps.has_method("get_carried_item_meta"):
+			var cm: Dictionary = pps.call("get_carried_item_meta", peer_id) as Dictionary
+			if String(cm.get("item_id", "")) == target_item_id:
+				var cp: int = int(gs.call("compute_blackbay_payout", target_item_id, float(cm.get("condition_pct", 100.0)), bool(cm.get("is_decoded_boosted", false)))) if (gs != null and gs.has_method("compute_blackbay_payout")) else 0
+				return {"available": true, "source_vi": "Đang Bê Tay", "est_payout": cp}
+
+	if is_inside_tree() and get_tree() != null:
+		var tree: SceneTree = get_tree()
+		for van_n: Node in tree.get_nodes_in_group("team_van"):
+			if van_n == null or not is_instance_valid(van_n) or not van_n.has_method("get_cargo_items"):
+				continue
+			var clist: Array = van_n.call("get_cargo_items") as Array
+			for cv: Variant in clist:
+				if cv is Object and is_instance_valid(cv as Object) and "item_id" in (cv as Object):
+					var cobj: Object = cv as Object
+					if "is_sold_or_consumed" in cobj and bool(cobj.get("is_sold_or_consumed")):
+						continue
+					if String(cobj.get("item_id")) == target_item_id:
+						var vcond: float = float(cobj.get("condition_pct")) if "condition_pct" in cobj else 100.0
+						var vboost: bool = bool(cobj.get("is_decoded_boosted")) if "is_decoded_boosted" in cobj else false
+						var vp: int = int(gs.call("compute_blackbay_payout", target_item_id, vcond, vboost)) if (gs != null and gs.has_method("compute_blackbay_payout")) else 0
+						return {"available": true, "source_vi": "Khoang Xe Tải", "est_payout": vp}
+
+		var in_heist_now: bool = (gs != null and "is_in_heist_night" in gs and bool(gs.get("is_in_heist_night")))
+		var in_hideout_now: bool = (not in_heist_now) or (not tree.get_nodes_in_group("hideout_map").is_empty())
+		for wi_n: Node in tree.get_nodes_in_group("world_item"):
+			if wi_n == null or not is_instance_valid(wi_n) or wi_n.is_queued_for_deletion():
+				continue
+			if "is_sold_or_consumed" in wi_n and bool(wi_n.get("is_sold_or_consumed")):
+				continue
+			var wi_id: String = String(wi_n.get("item_id")) if "item_id" in wi_n else ""
+			if wi_id != target_item_id:
+				continue
+			if "is_stolen_loot" in wi_n and not bool(wi_n.get("is_stolen_loot")):
+				continue
+			var eligible_wi: bool = in_hideout_now
+			if not eligible_wi and wi_n is Node3D:
+				var wpos: Vector3 = (wi_n as Node3D).global_position
+				for agrp: String in ["team_van", "hydraulic_car_lift"]:
+					for anc_n: Node in tree.get_nodes_in_group(agrp):
+						if anc_n is Node3D and is_instance_valid(anc_n) and wpos.distance_to((anc_n as Node3D).global_position) <= 9.5:
+							eligible_wi = true
+							break
+					if eligible_wi:
+						break
+			if not eligible_wi:
+				continue
+			var wcond: float = float(wi_n.get("condition_pct")) if "condition_pct" in wi_n else 100.0
+			var wboost: bool = bool(wi_n.get("is_decoded_boosted")) if "is_decoded_boosted" in wi_n else false
+			var wp: int = int(gs.call("compute_blackbay_payout", target_item_id, wcond, wboost)) if (gs != null and gs.has_method("compute_blackbay_payout")) else 0
+			return {
+				"available": true,
+				"source_vi": "Sàn Kho Căn Cứ" if in_hideout_now else "Sàn Cạnh Xe Tải",
+				"est_payout": wp,
+			}
+
+	return {"available": false, "source_vi": "", "est_payout": 0}
+
+
+func _populate_blackbay_tab(peer_id: int, _wallet: int) -> void:
+	if blackbay_content_vbox == null or blackbay_orders_grid == null:
+		return
+	for child: Node in blackbay_orders_grid.get_children():
+		child.queue_free()
+	var old_stash_card: Node = blackbay_content_vbox.get_node_or_null("HideoutStashManagerCard")
+	if old_stash_card != null:
+		old_stash_card.free()
+
+	var gs: Node = AutoloadBridge.get_autoload(get_tree(), "GameSession")
+	var orders: Array[Dictionary] = []
+	var stash_items: Array[Dictionary] = []
+	var stash_cap: int = 8
+	if gs != null:
+		if gs.has_method("get_blackbay_orders"):
+			var raw_o: Variant = gs.call("get_blackbay_orders")
+			if raw_o is Array:
+				for ov: Variant in (raw_o as Array):
+					if ov is Dictionary:
+						orders.append(ov as Dictionary)
+		if gs.has_method("get_hideout_stash_items"):
+			var raw_s: Variant = gs.call("get_hideout_stash_items")
+			if raw_s is Array:
+				for sv: Variant in (raw_s as Array):
+					if sv is Dictionary:
+						stash_items.append(sv as Dictionary)
+		if gs.has_method("get_hideout_stash_capacity"):
+			stash_cap = maxi(int(gs.call("get_hideout_stash_capacity")), 1)
+
+	if blackbay_header_note != null:
+		blackbay_header_note.text = (
+			"CHỢ ĐEN BLACKBAY (4 ĐƠN X1.75-X2.00 XOAY VÒNG MỖI NGÀY — CẤM ĐỒ CỬA HÀNG)  |  TỦ KHO STASH CHỐNG WIPE: %d / %d Ô"
+			% [stash_items.size(), stash_cap]
+		)
+
+	for ord: Dictionary in orders:
+		var ord_id: String = String(ord.get("order_id", ""))
+		var client_vi: String = String(ord.get("client_alias_vi", "Khách Hàng Ẩn Danh"))
+		var item_id: String = String(ord.get("item_id", ""))
+		var item_name_vi: String = String(ord.get("item_name_vi", item_id))
+		var base_val: int = int(ord.get("base_value", 0))
+		var mult: float = float(ord.get("multiplier", 1.85))
+		var target_payout: int = int(ord.get("target_payout", roundi(float(base_val) * mult)))
+		var fulfilled: bool = bool(ord.get("fulfilled", false))
+		var paid_amt: int = int(ord.get("paid_amount", target_payout))
+		var avail_info: Dictionary = _peer_or_stash_has_stolen_item(gs, peer_id, item_id) if not fulfilled else {"available": false}
+		var has_match_now: bool = bool(avail_info.get("available", false))
+		var live_payout: int = maxi(int(avail_info.get("est_payout", target_payout)), 1) if has_match_now else target_payout
+
+		var ocard: PanelContainer = PanelContainer.new()
+		ocard.name = "BlackBayOrder_%s" % ord_id
+		ocard.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var bcol: Color = UIThemeBuilder.BORDER_MUTED if fulfilled else (UIThemeBuilder.ACCENT_GREEN if has_match_now else UIThemeBuilder.ACCENT_GOLD)
+		UIThemeBuilder.style_panel(ocard, UIThemeBuilder.BG_CARD, bcol, 2 if has_match_now else 1, 8, 9)
+
+		var ovbox: VBoxContainer = VBoxContainer.new()
+		ovbox.add_theme_constant_override("separation", 4)
+
+		var top_r: HBoxContainer = HBoxContainer.new()
+		var cl_lbl: Label = Label.new()
+		cl_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		cl_lbl.clip_text = true
+		cl_lbl.text = client_vi
+		cl_lbl.add_theme_font_size_override("font_size", 12)
+		cl_lbl.add_theme_color_override("font_color", UIThemeBuilder.ACCENT_CYAN)
+		top_r.add_child(cl_lbl)
+
+		var mult_lbl: Label = Label.new()
+		mult_lbl.text = "[BLACKBAY x%.2f]" % mult
+		mult_lbl.add_theme_font_size_override("font_size", 12)
+		mult_lbl.add_theme_color_override("font_color", UIThemeBuilder.ACCENT_GREEN)
+		top_r.add_child(mult_lbl)
+		ovbox.add_child(top_r)
+
+		var item_lbl: Label = Label.new()
+		item_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		item_lbl.text = "%s  (Gốc $%d -> BlackBay $%d)" % [item_name_vi, base_val, live_payout]
+		item_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		item_lbl.add_theme_font_size_override("font_size", 13)
+		item_lbl.add_theme_color_override("font_color", UIThemeBuilder.TEXT_PRIMARY if not fulfilled else UIThemeBuilder.TEXT_SECONDARY)
+		ovbox.add_child(item_lbl)
+
+		var btn_sell: Button = Button.new()
+		btn_sell.name = "BtnFulfill_%s" % ord_id
+		btn_sell.custom_minimum_size = Vector2(0.0, 32.0)
+		if fulfilled:
+			btn_sell.text = "[ĐÃ GIAO ĐƠN] ĐÃ NHẬN +$%d" % paid_amt
+			btn_sell.disabled = true
+			UIThemeBuilder.style_button(btn_sell, UIThemeBuilder.BORDER_MUTED, UIThemeBuilder.BG_DARK, 12)
+		elif has_match_now:
+			var src_vi: String = String(avail_info.get("source_vi", "Kho"))
+			btn_sell.text = "GIAO TỪ %s (+$%d)" % [src_vi.to_upper(), live_payout]
+			UIThemeBuilder.style_button(btn_sell, UIThemeBuilder.ACCENT_GREEN, Color(0.09, 0.25, 0.16, 0.96), 12)
+			var cap_oid: String = ord_id
+			btn_sell.pressed.connect(func() -> void: fulfill_blackbay_order_from_ui(cap_oid))
+		else:
+			btn_sell.text = "CHỜ SĂN MÓN NÀY TRONG ĐÊM / CẤT TỦ KHO"
+			btn_sell.disabled = true
+			UIThemeBuilder.style_button(btn_sell, UIThemeBuilder.BORDER_MUTED, UIThemeBuilder.BG_DARK, 12)
+		ovbox.add_child(btn_sell)
+
+		ocard.add_child(ovbox)
+		blackbay_orders_grid.add_child(ocard)
+
+	_append_hideout_stash_manager_card(gs, peer_id, stash_items, stash_cap)
+
+
+func _append_hideout_stash_manager_card(_gs: Node, peer_id: int, stash_items: Array[Dictionary], stash_cap: int) -> void:
+	if blackbay_content_vbox == null:
+		return
+	var scard: PanelContainer = PanelContainer.new()
+	scard.name = "HideoutStashManagerCard"
+	UIThemeBuilder.style_panel(scard, Color(0.05, 0.09, 0.14, 0.96), UIThemeBuilder.ACCENT_CYAN, 1, 8, 10)
+
+	var svbox: VBoxContainer = VBoxContainer.new()
+	svbox.add_theme_constant_override("separation", 6)
+
+	var hdr_r: HBoxContainer = HBoxContainer.new()
+	hdr_r.add_theme_constant_override("separation", 10)
+	var st_title: Label = Label.new()
+	st_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	st_title.text = "TỦ KHO STASH BÍ MẬT (%d / %d Ô — BẢO TOÀN KHI TEAM WIPE, CHỐNG RỬA HỢP ĐỒNG ĐÊM MỚI)" % [stash_items.size(), stash_cap]
+	st_title.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	st_title.add_theme_font_size_override("font_size", 13)
+	st_title.add_theme_color_override("font_color", UIThemeBuilder.ACCENT_GOLD)
+	hdr_r.add_child(st_title)
+
+	var pps: Node = AutoloadBridge.get_autoload(get_tree(), "PlayerProfileStore")
+	var reg: Node = AutoloadBridge.get_autoload(get_tree(), "GameRegistry")
+	var has_hotbar_stolen: bool = false
+	if pps != null and reg != null and pps.has_method("get_hotbar_items") and reg.has_method("is_stolen_loot"):
+		for s_id: Variant in (pps.call("get_hotbar_items", peer_id) as Array):
+			if not String(s_id).is_empty() and bool(reg.call("is_stolen_loot", String(s_id))):
+				has_hotbar_stolen = true
+				break
+
+	var btn_stash_hb: Button = Button.new()
+	btn_stash_hb.name = "BtnStashFromHotbar"
+	btn_stash_hb.custom_minimum_size = Vector2(260.0, 30.0)
+	btn_stash_hb.text = "CẤT 1 ĐỒ TRỘM TỪ HOTBAR VÀO KHO"
+	btn_stash_hb.disabled = (not has_hotbar_stolen or stash_items.size() >= stash_cap)
+	UIThemeBuilder.style_button(btn_stash_hb, UIThemeBuilder.ACCENT_CYAN, Color(0.08, 0.22, 0.28, 0.96), 12)
+	btn_stash_hb.pressed.connect(func() -> void: stash_hotbar_loot_from_ui(-1))
+	hdr_r.add_child(btn_stash_hb)
+	svbox.add_child(hdr_r)
+
+	if stash_items.is_empty():
+		var empty_lbl: Label = Label.new()
+		empty_lbl.text = "Kho Stash hiện đang trống (0/8). Bạn có thể cất chiến lợi phẩm tại Tủ Kho Căn Cứ [E] hoặc từ Hotbar để chờ khách BlackBay trả giá x1.75 - x2.00!"
+		empty_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		empty_lbl.add_theme_font_size_override("font_size", 12)
+		empty_lbl.add_theme_color_override("font_color", UIThemeBuilder.TEXT_SECONDARY)
+		svbox.add_child(empty_lbl)
+	else:
+		var sgrid: GridContainer = GridContainer.new()
+		sgrid.name = "HideoutStashGrid"
+		sgrid.columns = 2
+		sgrid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		sgrid.add_theme_constant_override("h_separation", 8)
+		sgrid.add_theme_constant_override("v_separation", 6)
+
+		for idx: int in range(stash_items.size()):
+			var entry: Dictionary = stash_items[idx]
+			var s_name: String = String(entry.get("item_name_vi", entry.get("item_id", "")))
+			var s_cond: int = roundi(float(entry.get("condition_pct", 100.0)))
+			var s_val: int = int(entry.get("effective_value", 0))
+			var s_heavy: bool = bool(entry.get("is_heavy_two_hand", false))
+			var s_bb: bool = bool(entry.get("is_blackbay_match", false))
+			var s_bb_mult: float = float(entry.get("blackbay_multiplier", 1.0))
+
+			var slot_panel: PanelContainer = PanelContainer.new()
+			slot_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			UIThemeBuilder.style_panel(
+				slot_panel,
+				Color(0.08, 0.13, 0.18, 0.94),
+				UIThemeBuilder.ACCENT_GREEN if s_bb else UIThemeBuilder.BORDER_MUTED,
+				1,
+				6,
+				8
+			)
+			var row_h: HBoxContainer = HBoxContainer.new()
+			row_h.add_theme_constant_override("separation", 8)
+
+			var info_v: VBoxContainer = VBoxContainer.new()
+			info_v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			info_v.add_theme_constant_override("separation", 2)
+
+			var desc_l: Label = Label.new()
+			desc_l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			desc_l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+			desc_l.text = "#%d %s" % [idx + 1, s_name]
+			desc_l.add_theme_font_size_override("font_size", 12)
+			desc_l.add_theme_color_override("font_color", UIThemeBuilder.ACCENT_GREEN if s_bb else UIThemeBuilder.TEXT_PRIMARY)
+			info_v.add_child(desc_l)
+
+			var meta_l: Label = Label.new()
+			meta_l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			meta_l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+			var tag_bb: String = ("  |  [BLACKBAY x%.2f]" % s_bb_mult) if s_bb else ""
+			meta_l.text = "Độ mới: %d%%  |  Giá: $%d%s" % [s_cond, s_val, tag_bb]
+			meta_l.add_theme_font_size_override("font_size", 11)
+			meta_l.add_theme_color_override("font_color", UIThemeBuilder.ACCENT_GREEN if s_bb else UIThemeBuilder.TEXT_SECONDARY)
+			info_v.add_child(meta_l)
+
+			row_h.add_child(info_v)
+
+			var btn_w: Button = Button.new()
+			btn_w.custom_minimum_size = Vector2(126.0, 32.0)
+			btn_w.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+			if s_heavy:
+				btn_w.text = "RÚT Ở TỦ KHO [F]"
+				btn_w.disabled = true
+				UIThemeBuilder.style_button(btn_w, UIThemeBuilder.BORDER_MUTED, UIThemeBuilder.BG_DARK, 11)
+			else:
+				btn_w.text = "RÚT VỀ HOTBAR"
+				UIThemeBuilder.style_button(btn_w, UIThemeBuilder.ACCENT_GOLD, Color(0.22, 0.17, 0.08, 0.95), 11)
+				var cap_sidx: int = idx
+				btn_w.pressed.connect(func() -> void: withdraw_stash_loot_from_ui(cap_sidx))
+			row_h.add_child(btn_w)
+			slot_panel.add_child(row_h)
+			sgrid.add_child(slot_panel)
+
+		svbox.add_child(sgrid)
+
+	scard.add_child(svbox)
+	blackbay_content_vbox.add_child(scard)
+
+
+func fulfill_blackbay_order_from_ui(order_id: String) -> bool:
+	AutoloadBridge.play_ui_click(get_tree())
+	var gs: Node = AutoloadBridge.get_autoload(get_tree(), "GameSession")
+	var peer_id: int = AutoloadBridge.get_local_peer_id(get_tree())
+	if gs == null or not gs.has_method("try_fulfill_blackbay_from_player_or_stash"):
+		return false
+	var res_v: Variant = gs.call("try_fulfill_blackbay_from_player_or_stash", order_id, peer_id)
+	if res_v is Dictionary:
+		var rd: Dictionary = res_v as Dictionary
+		if bool(rd.get("ok", rd.get("success", false))):
+			var payout: int = int(rd.get("payout", 0))
+			AutoloadBridge.play_sfx_ui(get_tree(), "cash_register", -2.0)
+			var local_ply: Node = _find_local_player(peer_id)
+			if local_ply != null and local_ply.has_method("refresh_from_profile"):
+				local_ply.call("refresh_from_profile")
+			_set_feedback("[BLACKBAY] Đã giao đơn hàng chợ đen thành công: +$%d vào Quota & chia hoa hồng Ví Riêng!" % payout, false)
+			refresh_all_tabs()
+			return true
+	_set_feedback("Không tìm thấy chiến lợi phẩm khớp đơn BlackBay này trong Kho Stash, Túi đồ hoặc Xe Tải!", true)
+	refresh_all_tabs()
+	return false
+
+
+func stash_hotbar_loot_from_ui(slot_index: int = -1) -> bool:
+	AutoloadBridge.play_ui_click(get_tree())
+	var gs: Node = AutoloadBridge.get_autoload(get_tree(), "GameSession")
+	var peer_id: int = AutoloadBridge.get_local_peer_id(get_tree())
+	if gs == null or not gs.has_method("stash_peer_selected_hotbar_item"):
+		return false
+	var res_v: Variant = gs.call("stash_peer_selected_hotbar_item", peer_id, slot_index)
+	if res_v is Dictionary and bool((res_v as Dictionary).get("ok", false)):
+		var local_ply: Node = _find_local_player(peer_id)
+		if local_ply != null and local_ply.has_method("refresh_from_profile"):
+			local_ply.call("refresh_from_profile")
+		_set_feedback("Đã cất chiến lợi phẩm vào Tủ Kho Stash Bí Mật (bảo toàn qua Team Wipe)!", false)
+		refresh_all_tabs()
+		return true
+	_set_feedback("Không thể cất vào Tủ Kho Stash (chỉ nhận đồ ăn trộm, tối đa 8 ô)!", true)
+	refresh_all_tabs()
+	return false
+
+
+func withdraw_stash_loot_from_ui(stash_index: int = -1) -> bool:
+	AutoloadBridge.play_ui_click(get_tree())
+	var gs: Node = AutoloadBridge.get_autoload(get_tree(), "GameSession")
+	var peer_id: int = AutoloadBridge.get_local_peer_id(get_tree())
+	if gs == null or not gs.has_method("withdraw_stash_to_peer_hotbar"):
+		return false
+	var res_v: Variant = gs.call("withdraw_stash_to_peer_hotbar", peer_id, stash_index)
+	if res_v is Dictionary and bool((res_v as Dictionary).get("ok", false)):
+		var local_ply: Node = _find_local_player(peer_id)
+		if local_ply != null and local_ply.has_method("refresh_from_profile"):
+			local_ply.call("refresh_from_profile")
+		_set_feedback("Đã rút chiến lợi phẩm từ Kho Stash về Hotbar!", false)
+		refresh_all_tabs()
+		return true
+	_set_feedback("Không thể rút về Hotbar (túi Hotbar đã đầy hoặc vật nặng 2 tay cần rút tại Tủ Kho 3D [F])!", true)
 	refresh_all_tabs()
 	return false

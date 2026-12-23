@@ -649,13 +649,16 @@ func _make_default_slot_meta() -> Dictionary:
 		"hidden_balance": 0,
 		"brought_before_heist": false,
 		"prior_night_extracted": false,
+		"stashed_from_prior_night": false,
 	}
 
 
 func _normalize_slot_meta_dict(raw: Dictionary) -> Dictionary:
 	var out: Dictionary = raw.duplicate(true)
+	var is_stashed: bool = bool(raw.get("stashed_from_prior_night", false))
 	var is_prior: bool = (
-		bool(raw.get("brought_before_heist", false))
+		is_stashed
+		or bool(raw.get("brought_before_heist", false))
 		or bool(raw.get("prior_night_extracted", false))
 	)
 	out["condition_pct"] = clampf(float(raw.get("condition_pct", 100.0)), 25.0, 100.0)
@@ -663,6 +666,7 @@ func _normalize_slot_meta_dict(raw: Dictionary) -> Dictionary:
 	out["hidden_balance"] = maxi(int(raw.get("hidden_balance", 0)), 0)
 	out["brought_before_heist"] = is_prior
 	out["prior_night_extracted"] = is_prior
+	out["stashed_from_prior_night"] = is_stashed
 	return out
 
 
@@ -678,14 +682,17 @@ func _normalize_duffle_entry(raw_entry: Variant) -> Dictionary:
 			"hidden_balance": 0,
 			"brought_before_heist": false,
 			"prior_night_extracted": false,
+			"stashed_from_prior_night": false,
 		}
 	if raw_entry is Dictionary:
 		var d: Dictionary = raw_entry as Dictionary
 		var d_id: String = String(d.get("item_id", ""))
 		if d_id.is_empty():
 			return {}
+		var is_stashed_d: bool = bool(d.get("stashed_from_prior_night", false))
 		var is_prior_d: bool = (
-			bool(d.get("brought_before_heist", false))
+			is_stashed_d
+			or bool(d.get("brought_before_heist", false))
 			or bool(d.get("prior_night_extracted", false))
 		)
 		var out: Dictionary = d.duplicate(true)
@@ -695,6 +702,7 @@ func _normalize_duffle_entry(raw_entry: Variant) -> Dictionary:
 		out["hidden_balance"] = maxi(int(d.get("hidden_balance", 0)), 0)
 		out["brought_before_heist"] = is_prior_d
 		out["prior_night_extracted"] = is_prior_d
+		out["stashed_from_prior_night"] = is_stashed_d
 		return out
 	if raw_entry is Object:
 		var obj: Object = raw_entry as Object
@@ -706,8 +714,13 @@ func _normalize_duffle_entry(raw_entry: Variant) -> Dictionary:
 		var o_cond: float = clampf(float(obj.get("condition_pct")), 25.0, 100.0) if "condition_pct" in obj else 100.0
 		var o_boost: bool = bool(obj.get("is_decoded_boosted")) if "is_decoded_boosted" in obj else false
 		var o_bal: int = maxi(int(obj.get("hidden_balance")), 0) if "hidden_balance" in obj else 0
+		var o_stashed: bool = (
+			("stashed_from_prior_night" in obj and bool(obj.get("stashed_from_prior_night")))
+			or (obj.has_meta("stashed_from_prior_night") and bool(obj.get_meta("stashed_from_prior_night")))
+		)
 		var o_pre: bool = (
-			("brought_before_heist" in obj and bool(obj.get("brought_before_heist")))
+			o_stashed
+			or ("brought_before_heist" in obj and bool(obj.get("brought_before_heist")))
 			or ("prior_night_extracted" in obj and bool(obj.get("prior_night_extracted")))
 			or (obj.has_meta("prior_night_extracted") and bool(obj.get_meta("prior_night_extracted")))
 			or (obj.has_meta("counted_in_prior_night") and bool(obj.get_meta("counted_in_prior_night")))
@@ -719,6 +732,7 @@ func _normalize_duffle_entry(raw_entry: Variant) -> Dictionary:
 			"hidden_balance": o_bal,
 			"brought_before_heist": o_pre,
 			"prior_night_extracted": o_pre,
+			"stashed_from_prior_night": o_stashed,
 		}
 	return {}
 
@@ -914,6 +928,18 @@ func has_tactical_duffle(peer_id: int = 1) -> bool:
 	return has_hotbar_item(peer_id, DUFFLE_ITEM_ID)
 
 
+func has_recon_drone(peer_id: int = 1) -> bool:
+	return has_hotbar_item(peer_id, "recon_drone")
+
+
+func has_signal_cloner(peer_id: int = 1) -> bool:
+	return has_hotbar_item(peer_id, "signal_cloner") or has_hotbar_item(peer_id, "signal_hijacker")
+
+
+func has_micro_camera(peer_id: int = 1) -> bool:
+	return has_hotbar_item(peer_id, "micro_camera")
+
+
 # --- 4-Slot Tactical Duffle Sub-Inventory & Decoded Boost (1.35x) Preservation ---
 
 func get_duffle_capacity(_peer_id: int = 1) -> int:
@@ -1056,21 +1082,26 @@ func set_carried_item_meta(
 	condition_pct: float = 100.0,
 	hidden_balance: int = 0,
 	brought_before_heist: bool = false,
-	prior_night_extracted: bool = false
+	prior_night_extracted: bool = false,
+	stashed_from_prior_night: bool = false
 ) -> void:
 	var prof: Dictionary = ensure_profile(peer_id)
 	if item_id.is_empty():
 		prof["carried_item_meta"] = {}
 	else:
 		var existing_prior: bool = false
+		var existing_stashed: bool = false
 		if prof.has("carried_item_meta") and prof["carried_item_meta"] is Dictionary:
 			var prev_m: Dictionary = prof["carried_item_meta"] as Dictionary
 			if String(prev_m.get("item_id", "")) == item_id:
+				existing_stashed = bool(prev_m.get("stashed_from_prior_night", false))
 				existing_prior = (
-					bool(prev_m.get("brought_before_heist", false))
+					existing_stashed
+					or bool(prev_m.get("brought_before_heist", false))
 					or bool(prev_m.get("prior_night_extracted", false))
 				)
-		var is_prior: bool = brought_before_heist or prior_night_extracted or existing_prior
+		var is_stashed: bool = stashed_from_prior_night or existing_stashed
+		var is_prior: bool = is_stashed or brought_before_heist or prior_night_extracted or existing_prior
 		prof["carried_item_meta"] = {
 			"item_id": item_id,
 			"condition_pct": clampf(condition_pct, 25.0, 100.0),
@@ -1078,6 +1109,7 @@ func set_carried_item_meta(
 			"hidden_balance": maxi(hidden_balance, 0),
 			"brought_before_heist": is_prior,
 			"prior_night_extracted": is_prior,
+			"stashed_from_prior_night": is_stashed,
 		}
 	profile_updated.emit(peer_id)
 	_sync_profile_mutation(peer_id)
@@ -1459,53 +1491,55 @@ func try_pickup_item(peer_id: int, item_id: String, item_meta: Dictionary = {}) 
 	var def: ItemDef = GameRegistry.get_item(item_id)
 	if def == null:
 		return false
+	var canonical_id: String = def.id
 	if def.is_heavy():
 		return false
-	if item_id == "lockpick":
+	if canonical_id == "lockpick":
 		add_lockpicks(peer_id, def.shop_stack_amount)
 		return true
-	if item_id == "ziptie":
+	if canonical_id == "ziptie":
 		add_zipties(peer_id, def.shop_stack_amount)
 		return true
-	if item_id == "glass_cutter":
+	if canonical_id == "glass_cutter":
 		set_has_glass_cutter(peer_id, true)
 		return true
-	if item_id == "stethoscope":
+	if canonical_id == "stethoscope":
 		set_has_stethoscope(peer_id, true)
 		return true
-	if item_id.begins_with("ammo_"):
-		add_ammo(peer_id, item_id, def.shop_stack_amount)
+	if canonical_id.begins_with("ammo_"):
+		add_ammo(peer_id, canonical_id, def.shop_stack_amount)
 		return true
-	return add_hotbar_item(peer_id, item_id, item_meta) >= 0
+	return add_hotbar_item(peer_id, canonical_id, item_meta) >= 0
 
 
 func purchase_shop_item(peer_id: int, item_id: String) -> bool:
 	var def: ItemDef = GameRegistry.get_item(item_id)
 	if def == null or not def.can_buy_in_shop:
 		return false
+	var canonical_id: String = def.id
 	if def.required_hacker_lv > get_hacker_level(peer_id):
 		return false
-	if item_id == "glass_cutter" and get_has_glass_cutter(peer_id):
+	if canonical_id == "glass_cutter" and get_has_glass_cutter(peer_id):
 		return false
-	if item_id == "stethoscope" and get_has_stethoscope(peer_id):
+	if canonical_id == "stethoscope" and get_has_stethoscope(peer_id):
 		return false
 	if def.occupies_hotbar and not has_hotbar_free_slot(peer_id):
 		return false
 	if not spend_wallet_cash(peer_id, def.shop_price):
 		return false
 
-	if item_id == "lockpick":
+	if canonical_id == "lockpick":
 		add_lockpicks(peer_id, def.shop_stack_amount)
-	elif item_id == "ziptie":
+	elif canonical_id == "ziptie":
 		add_zipties(peer_id, def.shop_stack_amount)
-	elif item_id == "glass_cutter":
+	elif canonical_id == "glass_cutter":
 		set_has_glass_cutter(peer_id, true)
-	elif item_id == "stethoscope":
+	elif canonical_id == "stethoscope":
 		set_has_stethoscope(peer_id, true)
-	elif item_id.begins_with("ammo_"):
-		add_ammo(peer_id, item_id, def.shop_stack_amount)
+	elif canonical_id.begins_with("ammo_"):
+		add_ammo(peer_id, canonical_id, def.shop_stack_amount)
 	else:
-		add_hotbar_item(peer_id, item_id)
+		add_hotbar_item(peer_id, canonical_id)
 		if not def.weapon_id.is_empty():
 			var w_def: WeaponDef = GameRegistry.get_weapon(def.weapon_id)
 			if w_def != null and w_def.is_ranged and w_def.mag_size > 0:
