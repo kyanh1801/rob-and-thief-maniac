@@ -132,6 +132,8 @@ func pull_lever(peer_id: int = 1) -> Dictionary:
 	var candidates: Array[WorldItem3D] = _gather_items_in_zone()
 	var sold_count: int = 0
 	var total_value: int = 0
+	var fresh_tonight_count: int = 0
+	var fresh_tonight_value: int = 0
 	var ignored_shop_count: int = 0
 	var clues_registered: Array[String] = []
 
@@ -155,6 +157,14 @@ func pull_lever(peer_id: int = 1) -> Dictionary:
 				var p_val: int = ModelLoaderHelper.compute_slot_dict_effective_value(self, pd)
 				total_value += p_val
 				sold_count += 1
+				var is_prior_p: bool = (
+					bool(pd.get("stashed_from_prior_night", false))
+					or bool(pd.get("prior_night_extracted", false))
+					or bool(pd.get("brought_before_heist", false))
+				)
+				if not is_prior_p:
+					fresh_tonight_value += p_val
+					fresh_tonight_count += 1
 				ModelLoaderHelper.record_item_condition_sample(self, float(pd.get("condition_pct", 100.0)))
 				var p_clue: String = str(pd.get("special_clue_id", ""))
 				var p_id: String = str(pd.get("item_id", ""))
@@ -176,6 +186,14 @@ func pull_lever(peer_id: int = 1) -> Dictionary:
 		var val: int = item.get_effective_value()
 		total_value += val
 		sold_count += 1
+		var is_prior_item: bool = (
+			("stashed_from_prior_night" in item and bool(item.get("stashed_from_prior_night")))
+			or ("prior_night_extracted" in item and bool(item.get("prior_night_extracted")))
+			or ("brought_before_heist" in item and bool(item.get("brought_before_heist")))
+		)
+		if not is_prior_item:
+			fresh_tonight_value += val
+			fresh_tonight_count += 1
 		if "condition_pct" in item:
 			ModelLoaderHelper.record_item_condition_sample(self, float(item.get("condition_pct")))
 
@@ -191,9 +209,11 @@ func pull_lever(peer_id: int = 1) -> Dictionary:
 
 	if total_value > 0:
 		ModelLoaderHelper.process_loot_sale(self, total_value)
-		ModelLoaderHelper.record_heist_stat(self, "loot_sold_or_secured_value", float(total_value))
+	if fresh_tonight_value > 0:
+		ModelLoaderHelper.record_heist_stat(self, "loot_sold_or_secured_value", float(fresh_tonight_value))
+	if fresh_tonight_count > 0:
+		ModelLoaderHelper.record_heist_stat(self, "items_stolen_count", float(fresh_tonight_count))
 	if sold_count > 0:
-		ModelLoaderHelper.record_heist_stat(self, "items_stolen_count", float(sold_count))
 		_spawn_cash_rain_fountain()
 
 	_update_pit_value_tag()

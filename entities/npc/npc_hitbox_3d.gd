@@ -400,6 +400,85 @@ func apply_shove_impact(
 	return receive_shove_impact(shove_dir, attacker_peer_id, from_behind)
 
 
+func can_be_pickpocketed_by(player: Node = null, max_distance: float = 1.90) -> bool:
+	var brain: NPCBrain3D = _resolve_brain()
+	if brain != null:
+		return brain.can_be_pickpocketed_by(player, max_distance)
+	var alt_owner: Node3D = _resolve_custom_owner()
+	if alt_owner != null and alt_owner.has_method("can_be_pickpocketed_by"):
+		return bool(alt_owner.call("can_be_pickpocketed_by", player, max_distance))
+	return false
+
+
+func can_be_pickpocketed(player: Node = null) -> bool:
+	return can_be_pickpocketed_by(player, 1.90)
+
+
+func get_pickpocket_prompt(player: Node = null) -> String:
+	var brain: NPCBrain3D = _resolve_brain()
+	if brain != null:
+		return brain.get_pickpocket_prompt(player)
+	return ""
+
+
+func complete_pickpocket(peer_id: int = 1, thief_node: Node = null) -> Dictionary:
+	var brain: NPCBrain3D = _resolve_brain()
+	if brain != null:
+		return brain.complete_pickpocket(peer_id, thief_node)
+	return {"ok": false, "reason": "no_npc_brain"}
+
+
+func complete_pickpocket_from_minigame(peer_id: int = 1) -> Dictionary:
+	return complete_pickpocket(peer_id, null)
+
+
+func on_pickpocket_failed(peer_id: int = 1, reason: String = "missed_sweet_spot", thief_node: Node = null) -> Dictionary:
+	var brain: NPCBrain3D = _resolve_brain()
+	if brain != null:
+		return brain.on_pickpocket_failed(peer_id, reason, thief_node)
+	return {"ok": false, "reason": "no_npc_brain"}
+
+
+func fail_pickpocket_from_minigame(peer_id: int = 1) -> Dictionary:
+	return on_pickpocket_failed(peer_id, "minigame_failed", null)
+
+
+func on_drone_spotted(drone_or_pos: Variant = null, max_spot_range: float = 3.8) -> bool:
+	var brain: NPCBrain3D = _resolve_brain()
+	if brain != null:
+		return brain.on_drone_spotted(drone_or_pos, max_spot_range)
+	var alt_owner: Node3D = _resolve_custom_owner()
+	if alt_owner != null and alt_owner.has_method("on_drone_spotted"):
+		return bool(alt_owner.call("on_drone_spotted", drone_or_pos, max_spot_range))
+	return false
+
+
+func on_drone_sonic_chirp(chirp_pos: Vector3, radius: float = 14.0, drone_owner_peer_id: int = 1) -> bool:
+	var brain: NPCBrain3D = _resolve_brain()
+	if brain != null:
+		return brain.on_drone_sonic_chirp(chirp_pos, radius, drone_owner_peer_id)
+	var alt_owner: Node3D = _resolve_custom_owner()
+	if alt_owner != null and alt_owner.has_method("on_drone_sonic_chirp"):
+		return bool(alt_owner.call("on_drone_sonic_chirp", chirp_pos, radius, drone_owner_peer_id))
+	return false
+
+
+func get_routine_intel_summary() -> Dictionary:
+	var brain: NPCBrain3D = _resolve_brain()
+	if brain != null:
+		return brain.get_routine_intel_summary()
+	var alt_owner: Node3D = _resolve_custom_owner()
+	if alt_owner != null and alt_owner.has_method("get_routine_intel_summary"):
+		var res: Variant = alt_owner.call("get_routine_intel_summary")
+		return res as Dictionary if res is Dictionary else {}
+	return {}
+
+
+func get_routine_intel_text() -> String:
+	var summary: Dictionary = get_routine_intel_summary()
+	return String(summary.get("intel_card_text", summary.get("summary_line_vi", "")))
+
+
 func apply_vehicle_impact(
 	impulse: Vector3 = Vector3.ZERO,
 	damage: float = 85.0,

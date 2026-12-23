@@ -60,6 +60,11 @@ signal hourly_routine_completed(npc: NPCBrain3D, hour: int)
 signal vehicle_impact_received(npc: NPCBrain3D, impulse: Vector3, damage: float, by_peer_id: int)
 signal combat_stagger_applied(npc: NPCBrain3D, duration: float, slow_ratio: float, call_pushback: float)
 signal shove_impact_received(npc: NPCBrain3D, shove_dir: Vector3, attacker_peer_id: int, from_behind: bool)
+signal pickpocket_completed(npc: NPCBrain3D, peer_id: int, reward: Dictionary)
+signal pickpocket_failed(npc: NPCBrain3D, peer_id: int, reason: String)
+signal drone_spotted(npc: NPCBrain3D, drone_pos: Vector3)
+signal drone_sonic_chirp_heard(npc: NPCBrain3D, chirp_pos: Vector3)
+signal flee_door_opened(npc: NPCBrain3D, door: Node3D)
 
 @export var role: NPCRole = NPCRole.CIVILIAN
 @export var npc_display_name_vi: String = "Dân Thường"
@@ -164,6 +169,12 @@ var _last_call_interrupt_requested: float = 0.0
 var _last_stagger_kb_msec: int = -9999
 var _swat_shove_dr_timer: float = 0.0
 var _call_fumble_flash_timer: float = 0.0
+var has_been_pickpocketed: bool = false
+var last_pickpocket_loot: Dictionary = {}
+var doors_opened_while_fleeing: int = 0
+var _shout_banner_timer: float = 0.0
+var _shout_banner_text: String = ""
+var _drone_spot_cooldown: float = 0.0
 var _ko_stars_root: Node3D = null
 var _ko_stars_phase: float = 0.0
 var _ragdoll_wall_bounced: bool = false
@@ -1264,6 +1275,8 @@ func hear_noise(noise_pos: Vector3, radius: float, source_type: String = "", _pe
 	if radius <= 0.0:
 		return false
 	var src_lower: String = source_type.to_lower()
+	if src_lower.contains("drone_chirp") or src_lower.contains("sonic_chirp"):
+		return on_drone_sonic_chirp(noise_pos, radius, _peer_id)
 	if src_lower == "npc_footstep" or src_lower == "ambient":
 		return false
 
@@ -1451,6 +1464,13 @@ func _physics_process(delta: float) -> void:
 		_call_fumble_flash_timer = maxf(0.0, _call_fumble_flash_timer - delta)
 		if _call_fumble_flash_timer <= 0.0 and state == State.CALLING_POLICE_5S:
 			_update_call_billboard()
+	if _shout_banner_timer > 0.0:
+		_shout_banner_timer = maxf(0.0, _shout_banner_timer - delta)
+		if _shout_banner_timer <= 0.0:
+			_shout_banner_text = ""
+			_update_call_billboard()
+	if _drone_spot_cooldown > 0.0:
+		_drone_spot_cooldown = maxf(0.0, _drone_spot_cooldown - delta)
 	if _panic_turn_slow_timer > 0.0:
 		_panic_turn_slow_timer = maxf(0.0, _panic_turn_slow_timer - delta)
 	if _panic_hesitate_timer > 0.0:
@@ -1747,6 +1767,15 @@ func _compute_nav_and_steered_dir(target_pos: Vector3, fallback_dir: Vector3, de
 				fwd_hit = low_hit
 	if fwd_hit.is_empty():
 		return steer_dir
+
+	# Season 6 (#438 Pillar 3 Fix): Panicked fleeing / chasing NPCs pop open closed unlocked doors instead of swerving away!
+	if state in [State.CALLING_POLICE_5S, State.COMBAT_CHASE]:
+		var fwd_col: Variant = fwd_hit.get("collider")
+		if _is_unlocked_fleeable_door(fwd_col):
+			var door_3d: Node3D = fwd_col as Node3D
+			if not bool(door_3d.get("is_open")):
+				_try_open_unlocked_door_while_fleeing(door_3d)
+			return steer_dir
 
 	var angles_deg: Array[float] = [32.0, -32.0, 68.0, -68.0, 105.0, -105.0]
 	var best_dir: Vector3 = Vector3.ZERO
@@ -2199,6 +2228,13 @@ func _process_vision_checks(delta: float) -> void:
 	)
 	if refresh_los_now:
 		_player_vision_timer = 0.12 + _get_stagger_phase(0.04)
+		if is_inside_tree() and get_tree() != null:
+			for dr_node: Node in get_cached_group_nodes(get_tree(), "recon_drone"):
+				if dr_node is Node3D and is_instance_valid(dr_node) and (dr_node as Node3D).visible:
+					if "is_active" in dr_node and not bool(dr_node.get("is_active")):
+						continue
+					if on_drone_spotted(dr_node as Node3D, 3.8):
+						break
 		var players: Array[Node3D] = _get_all_player_nodes()
 		for p: Node3D in players:
 			if _is_player_jailed(p) or _is_player_hidden_in_spot(p):
@@ -2225,6 +2261,8 @@ func _process_vision_checks(delta: float) -> void:
 			suspicion_level = maxf(suspicion_level, 0.35)
 		elif state == State.INVESTIGATING and _active_smoke_alarm_alert:
 			suspicion_level = maxf(suspicion_level, 0.50)
+		elif state == State.INVESTIGATING and _drone_spot_cooldown > 0.0:
+			suspicion_level = maxf(suspicion_level, 0.76)
 		elif state == State.INVESTIGATING and _active_decoy_lure:
 			suspicion_level = maxf(suspicion_level, 0.28)
 		elif _is_in_hourly_routine and _routine_power_cut and _hourly_routine_timer > 4.0:
@@ -2460,6 +2498,7 @@ func _move_panic_flee_human(delta: float) -> void:
 		visual_root.rotation.y = lerp_angle(visual_root.rotation.y, target_yaw, minf(1.0, yaw_rate * dt))
 
 	if is_inside_tree():
+		_probe_and_open_flee_doors_ahead(_panic_move_dir)
 		move_and_slide()
 		if is_on_wall():
 			_wall_rub_frames += 1
@@ -2539,14 +2578,40 @@ func _pick_next_erratic_panic_point() -> void:
 	var best_score: float = -999.0
 	var base_yaw: float = _rng.randf_range(0.0, TAU / 12.0)
 
+	var cand_dirs: Array[Vector3] = []
 	for i: int in range(12):
 		var yaw: float = base_yaw + float(i) * (TAU / 12.0)
-		var dir := Vector3(sin(yaw), 0.0, cos(yaw))
-		var hit: Dictionary = _cast_steer_ray(space, probe_origin, dir, 5.2, MASK_VISION_AND_COVER, excl)
-		var free_d: float = 5.2 if hit.is_empty() else maxf(0.0, probe_origin.distance_to(hit["position"] as Vector3) - 0.58)
+		cand_dirs.append(Vector3(sin(yaw), 0.0, cos(yaw)))
+
+	# Inject candidate vectors toward nearby unlocked BreakableDoor3D doorways so indoor callers escape closed rooms!
+	if get_tree() != null:
+		for d_node: Node in get_cached_group_nodes(get_tree(), "breakable_door"):
+			if _is_unlocked_fleeable_door(d_node):
+				var d3d: Node3D = d_node as Node3D
+				if d3d.is_inside_tree():
+					var to_door := Vector3(d3d.global_position.x - origin.x, 0.0, d3d.global_position.z - origin.z)
+					var d_len: float = to_door.length()
+					if d_len >= 0.45 and d_len <= 7.2:
+						cand_dirs.append(to_door / d_len)
+
+	for dir: Vector3 in cand_dirs:
+		var hit: Dictionary = _cast_steer_ray(space, probe_origin, dir, 5.6, MASK_VISION_AND_COVER, excl)
+		var free_d: float = 5.6
+		var doorway_escape_bonus: float = 0.0
+		if not hit.is_empty():
+			var hit_col: Variant = hit.get("collider")
+			if _is_unlocked_fleeable_door(hit_col) and hit_col is CollisionObject3D:
+				var excl_past_door: Array[RID] = [get_rid(), (hit_col as CollisionObject3D).get_rid()]
+				var beyond_hit: Dictionary = _cast_steer_ray(space, probe_origin, dir, 6.8, MASK_VISION_AND_COVER, excl_past_door)
+				var door_dist: float = probe_origin.distance_to(hit["position"] as Vector3)
+				free_d = 6.8 if beyond_hit.is_empty() else maxf(0.0, probe_origin.distance_to(beyond_hit["position"] as Vector3) - 0.55)
+				if free_d > door_dist + 0.90:
+					doorway_escape_bonus = 2.35
+			else:
+				free_d = maxf(0.0, probe_origin.distance_to(hit["position"] as Vector3) - 0.58)
 		if free_d < 1.05:
 			continue
-		var score: float = minf(free_d, 4.6)
+		var score: float = minf(free_d, 4.8) + doorway_escape_bonus
 		if has_threat:
 			var toward_threat_dot: float = dir.dot(to_threat_dir)
 			# Never sprint into or orbit through the player's nose; strongly favor away/corridor escape vectors!
@@ -2558,7 +2623,7 @@ func _pick_next_erratic_panic_point() -> void:
 			score += _panic_move_dir.dot(dir) * 1.10
 		if score > best_score:
 			best_score = score
-			best_pt = origin + dir * clampf(free_d * 0.85, 2.1, 4.4)
+			best_pt = origin + dir * clampf(free_d * 0.85, 2.1, 4.8)
 
 	if best_score <= -900.0:
 		_panic_target_pos = _pick_unobstructed_escape_point()
@@ -2629,7 +2694,8 @@ func _update_call_billboard() -> void:
 		return
 	var show_call: bool = (state == State.CALLING_POLICE_5S)
 	var show_cuff: bool = is_handcuffing and not is_incapacitated()
-	var active: bool = show_call or show_cuff
+	var show_shout: bool = (_shout_banner_timer > 0.0 and not _shout_banner_text.is_empty() and not is_incapacitated())
+	var active: bool = show_call or show_cuff or show_shout
 	call_billboard_root.visible = active
 	if not active:
 		return
@@ -2642,6 +2708,9 @@ func _update_call_billboard() -> void:
 			if _call_fumble_flash_timer > 0.0:
 				call_label_3d.modulate = Color(1.0, 0.82, 0.20, 1.0)
 				call_label_3d.text = "TUỘT ĐIỆN THOẠI! %.1fs" % remain
+			elif show_shout:
+				call_label_3d.modulate = Color(1.0, 0.34, 0.14, 1.0)
+				call_label_3d.text = "%s GỌI CS %.1fs" % [_shout_banner_text, remain]
 			else:
 				call_label_3d.modulate = Color(1.0, 0.28, 0.20, 1.0)
 				call_label_3d.text = "GỌI CẢNH SÁT %.1fs" % remain
@@ -2651,6 +2720,11 @@ func _update_call_billboard() -> void:
 			var cuff_remain: float = maxf(0.0, handcuff_windup_duration - handcuff_windup_timer)
 			call_label_3d.modulate = Color(0.35, 0.78, 1.0, 1.0)
 			call_label_3d.text = "ĐANG TRA CÒNG %.1fs" % cuff_remain
+	elif show_shout:
+		ratio = 1.0
+		if call_label_3d != null:
+			call_label_3d.modulate = Color(1.0, 0.42, 0.14, 1.0)
+			call_label_3d.text = _shout_banner_text
 
 	if call_bar_fill_pivot != null:
 		call_bar_fill_pivot.scale.x = maxf(ratio, 0.001)
@@ -3468,6 +3542,7 @@ func knockout_npc(
 	_ensure_ko_dizzy_stars()
 	_update_ko_dizzy_stars(0.0)
 	_update_physics_layers_for_state()
+	_record_pure_ghost_violence("npc_ko", "npcs_knocked_out")
 	_sync_major_state_to_peers(weapon_id)
 	npc_knocked_out.emit(self, ko_recovery_timer)
 
@@ -3554,8 +3629,21 @@ func eliminate_npc(
 	apply_ragdoll_impulse(impulse)
 	_spawn_dropped_weapon_props(impulse)
 	_update_physics_layers_for_state()
+	_record_pure_ghost_violence("npc_killed", "npcs_eliminated")
 	_sync_major_state_to_peers(weapon_id)
 	npc_eliminated.emit(self, weapon_id)
+
+
+func _record_pure_ghost_violence(violence_kind: String, fallback_stat_key: String) -> void:
+	if not is_inside_tree() or get_tree() == null or not is_network_authority():
+		return
+	var gs: Node = get_tree().root.get_node_or_null("GameSession")
+	if gs == null:
+		return
+	if gs.has_method("record_violence_or_destruction"):
+		gs.call("record_violence_or_destruction", violence_kind, 1)
+	elif gs.has_method("record_heist_stat"):
+		gs.call("record_heist_stat", fallback_stat_key, 1.0)
 
 
 func _recover_from_knockout() -> void:
@@ -4872,6 +4960,479 @@ func _rpc_sync_carry_and_cover(carried_now: bool, hidden_now: bool, world_pos: V
 		global_position = world_pos
 	set_hidden_in_cover(hidden_now)
 	_update_physics_layers_for_state()
+
+
+## Season 6: Host-Locked Crouch Pickpocketing, Recon Drone Spotting/Chirp, Routine Intel & Flee Door Escape
+
+func _trigger_overhead_shout_banner(text_vi: String, duration: float = 2.0) -> void:
+	_shout_banner_text = text_vi
+	_shout_banner_timer = maxf(duration, 0.3)
+	_update_call_billboard()
+
+
+func _is_unlocked_fleeable_door(obj: Variant) -> bool:
+	if obj == null or not (obj is Node3D) or not is_instance_valid(obj):
+		return false
+	var n: Node = obj as Node
+	if not n.is_in_group("breakable_door"):
+		return false
+	if n.is_in_group("cuttable_glass") or n.is_in_group("jail_cell_door"):
+		return false
+	if "is_broken" in n and bool(n.get("is_broken")):
+		return false
+	if "is_locked" in n and bool(n.get("is_locked")):
+		return false
+	return true
+
+
+func _try_open_unlocked_door_while_fleeing(door_node: Node3D) -> bool:
+	if not _is_unlocked_fleeable_door(door_node):
+		return false
+	if "is_open" in door_node and bool(door_node.get("is_open")):
+		return false
+	if not door_node.has_method("toggle_open"):
+		return false
+	door_node.call("toggle_open")
+	if "was_opened_by_intruder" in door_node:
+		door_node.set("was_opened_by_intruder", false)
+	doors_opened_while_fleeing += 1
+	flee_door_opened.emit(self, door_node)
+	return true
+
+
+func _probe_and_open_flee_doors_ahead(move_dir: Vector3) -> void:
+	if not is_inside_tree() or get_tree() == null:
+		return
+	var self_pos: Vector3 = _safe_world_pos()
+	var flat_dir := Vector3(move_dir.x, 0.0, move_dir.z)
+	if flat_dir.length_squared() > 0.0004:
+		flat_dir = flat_dir.normalized()
+	else:
+		flat_dir = Vector3.FORWARD
+
+	if get_world_3d() != null and get_world_3d().direct_space_state != null:
+		var space: PhysicsDirectSpaceState3D = get_world_3d().direct_space_state
+		var hit: Dictionary = _cast_steer_ray(
+			space,
+			self_pos + Vector3(0.0, 0.95, 0.0),
+			flat_dir,
+			1.68,
+			LAYER_DOOR_BREAKABLE,
+			[get_rid()]
+		)
+		if not hit.is_empty() and _is_unlocked_fleeable_door(hit.get("collider")):
+			_try_open_unlocked_door_while_fleeing(hit["collider"] as Node3D)
+
+	for d_node: Node in get_cached_group_nodes(get_tree(), "breakable_door"):
+		if not _is_unlocked_fleeable_door(d_node):
+			continue
+		var d3d: Node3D = d_node as Node3D
+		if not d3d.is_inside_tree() or ("is_open" in d3d and bool(d3d.get("is_open"))):
+			continue
+		var to_d := Vector3(d3d.global_position.x - self_pos.x, 0.0, d3d.global_position.z - self_pos.z)
+		var dist_h: float = to_d.length()
+		if dist_h <= 1.65 and (dist_h <= 0.65 or (to_d / dist_h).dot(flat_dir) >= -0.20):
+			_try_open_unlocked_door_while_fleeing(d3d)
+
+
+func can_be_pickpocketed_by(player: Node = null, max_distance: float = 1.90) -> bool:
+	if has_been_pickpocketed or is_incapacitated() or is_being_carried:
+		return false
+	if state in [State.CALLING_POLICE_5S, State.COMBAT_CHASE] or current_target_player != null or suspicion_level >= 0.80:
+		return false
+	if player != null:
+		if not is_instance_valid(player):
+			return false
+		if "is_crouching" in player and not bool(player.get("is_crouching")):
+			return false
+		if player is Node3D:
+			var p3d: Node3D = player as Node3D
+			if _is_player_jailed(p3d) or _is_player_downed_crawling(p3d):
+				return false
+			var p_pos: Vector3 = p3d.global_position if p3d.is_inside_tree() else p3d.position
+			var s_pos: Vector3 = _safe_world_pos()
+			if s_pos.distance_to(p_pos) > maxf(max_distance, 0.40):
+				return false
+			if is_inside_tree() and not _ray_unobstructed_by_wall(s_pos + Vector3(0.0, 0.95, 0.0), p_pos + Vector3(0.0, 0.65, 0.0)):
+				return false
+			if state != State.SLEEPING and visual_root != null:
+				var b: Basis = visual_root.global_transform.basis if visual_root.is_inside_tree() else (transform.basis * visual_root.transform.basis)
+				var npc_fwd := Vector3(-b.z.x, 0.0, -b.z.z)
+				var to_p := Vector3(p_pos.x - s_pos.x, 0.0, p_pos.z - s_pos.z)
+				if npc_fwd.length_squared() > 0.0004 and to_p.length_squared() > 0.0004:
+					if npc_fwd.normalized().dot(to_p.normalized()) > 0.30:
+						return false
+	return true
+
+
+func can_be_pickpocketed(player: Node = null) -> bool:
+	return can_be_pickpocketed_by(player, 1.90)
+
+
+func get_pickpocket_prompt(player: Node = null) -> String:
+	if not can_be_pickpocketed_by(player, 1.90):
+		return ""
+	return "[F] Móc túi êm (%s)" % npc_display_name_vi
+
+
+func complete_pickpocket(peer_id: int = 1, thief_node: Node = null) -> Dictionary:
+	if should_forward_client_action_to_host():
+		if _can_send_rpc():
+			_rpc_request_complete_pickpocket.rpc_id(1, peer_id)
+		return {"ok": true, "forwarded_to_host": true, "peer_id": peer_id}
+
+	if has_been_pickpocketed:
+		return {"ok": false, "already_pickpocketed": true, "reason": "Đã móc túi mục tiêu này rồi!"}
+	if is_incapacitated() or is_being_carried or state in [State.CALLING_POLICE_5S, State.COMBAT_CHASE] or current_target_player != null:
+		return {"ok": false, "reason": "Mục tiêu đã cảnh giác!"}
+	if thief_node != null and not can_be_pickpocketed_by(thief_node, 2.05):
+		return {"ok": false, "reason": "Ngoài tầm hoặc bị lộ góc nhìn!"}
+
+	# Host-authoritative 1-loot-per-NPC anti-farming lock!
+	has_been_pickpocketed = true
+
+	var eff_peer: int = maxi(peer_id, 1)
+	var cash_amt: int = _rng.randi_range(40, 75)
+	if role == NPCRole.GUARD or role == NPCRole.POLICE:
+		cash_amt = _rng.randi_range(65, 115)
+	elif role == NPCRole.SWAT:
+		cash_amt = _rng.randi_range(105, 165)
+
+	var pps: Node = get_tree().root.get_node_or_null("PlayerProfileStore") if (is_inside_tree() and get_tree() != null) else null
+	var gs: Node = get_tree().root.get_node_or_null("GameSession") if (is_inside_tree() and get_tree() != null) else null
+	var reg: Node = get_tree().root.get_node_or_null("GameRegistry") if (is_inside_tree() and get_tree() != null) else null
+
+	var self_pos: Vector3 = _safe_world_pos()
+	var nearby_locked_door: Node3D = null
+	var nearby_door_d: float = 24.0
+	var nearby_car: Node3D = null
+	var nearby_car_d: float = 28.0
+	if is_inside_tree() and get_tree() != null:
+		for dn: Node in get_cached_group_nodes(get_tree(), "breakable_door"):
+			if dn is Node3D and is_instance_valid(dn) and not dn.is_in_group("cuttable_glass") and not dn.is_in_group("jail_cell_door"):
+				if "is_locked" in dn and bool(dn.get("is_locked")):
+					var dd: float = self_pos.distance_to((dn as Node3D).global_position)
+					if dd < nearby_door_d:
+						nearby_door_d = dd
+						nearby_locked_door = dn as Node3D
+		for cn: Node in get_cached_group_nodes(get_tree(), "stealable_car"):
+			if cn is Node3D and is_instance_valid(cn):
+				var already_hw: bool = bool(cn.get("is_hotwired")) if ("is_hotwired" in cn) else false
+				var already_sold: bool = bool(cn.get("is_sold")) if ("is_sold" in cn) else false
+				if not already_hw and not already_sold:
+					var cd: float = self_pos.distance_to((cn as Node3D).global_position)
+					if cd < nearby_car_d:
+						nearby_car_d = cd
+						nearby_car = cn as Node3D
+
+	var reward_kind: String = "vip_card"
+	var granted_item_id: String = ""
+	var unlocked_door_flag: bool = false
+	var unlocked_car_flag: bool = false
+	var label_vi: String = ""
+	var roll: float = _rng.randf()
+
+	if nearby_locked_door != null and roll < 0.34:
+		reward_kind = "house_master_key"
+		nearby_locked_door.set("is_locked", false)
+		unlocked_door_flag = true
+		var inferred_house_id: String = "house_1"
+		if "house_id" in nearby_locked_door and not String(nearby_locked_door.get("house_id")).is_empty():
+			inferred_house_id = String(nearby_locked_door.get("house_id"))
+		elif nearby_locked_door.get_parent() != null:
+			inferred_house_id = String(nearby_locked_door.get_parent().name).to_lower()
+		if gs != null and gs.has_method("collect_house_spare_key"):
+			gs.call("collect_house_spare_key", inferred_house_id, eff_peer)
+		label_vi = "Chìa Khóa Chủ Nhà + $%d" % cash_amt
+	elif nearby_car != null and roll < 0.62:
+		reward_kind = "car_key_fob"
+		nearby_car.set("is_hotwired", true)
+		nearby_car.set_meta("cloned_by_fob", true)
+		unlocked_car_flag = true
+		label_vi = "Chìa Từ SmartKey Xe Hơi + $%d" % cash_amt
+	else:
+		var card_pool: Array[String] = ["debit_card", "bank_card", "cash_bundle"]
+		if role == NPCRole.GUARD or role == NPCRole.POLICE:
+			card_pool = ["bank_card", "gold_card", "cash_bundle"]
+		elif role == NPCRole.SWAT:
+			card_pool = ["gold_card", "black_card"]
+		var chosen_item: String = card_pool[_rng.randi_range(0, card_pool.size() - 1)]
+		if reg != null and reg.has_method("has_item") and not bool(reg.call("has_item", chosen_item)):
+			chosen_item = "bank_card"
+		reward_kind = "cash_bundle" if chosen_item == "cash_bundle" else "vip_card"
+		var added_slot: int = -1
+		if pps != null and pps.has_method("add_hotbar_item"):
+			added_slot = int(pps.call("add_hotbar_item", eff_peer, chosen_item))
+		if added_slot >= 0:
+			granted_item_id = chosen_item
+		else:
+			# Hotbar full: convert into bonus pocket cash so zero loot is ever lost!
+			cash_amt += 90
+		var item_name_vi: String = chosen_item
+		if reg != null and reg.has_method("get_item"):
+			var idef: Variant = reg.call("get_item", chosen_item)
+			if idef is Object and idef != null and "display_name_vi" in idef:
+				item_name_vi = String((idef as Object).get("display_name_vi"))
+		label_vi = ("%s + $%d" % [item_name_vi, cash_amt]) if not granted_item_id.is_empty() else ("Ví Tiền Đầy + $%d" % cash_amt)
+
+	if pps != null and pps.has_method("add_wallet_cash"):
+		pps.call("add_wallet_cash", eff_peer, cash_amt)
+
+	_play_sfx_3d("pickpocket_zip", self_pos + Vector3(0.0, 0.95, 0.0), -2.0)
+	_record_game_session_stat("pickpockets_succeeded", 1.0)
+	if gs != null and gs.has_method("record_tactical_counterplay"):
+		gs.call("record_tactical_counterplay", "pickpocket")
+
+	last_pickpocket_loot = {
+		"ok": true,
+		"peer_id": eff_peer,
+		"reward_kind": reward_kind,
+		"item_id": granted_item_id,
+		"cash_added": cash_amt,
+		"unlocked_door": unlocked_door_flag,
+		"unlocked_car": unlocked_car_flag,
+		"display_label_vi": label_vi,
+	}
+	if _can_send_rpc() and multiplayer.is_server():
+		_rpc_sync_pickpocket_state.rpc(true, last_pickpocket_loot)
+	pickpocket_completed.emit(self, eff_peer, last_pickpocket_loot)
+	return last_pickpocket_loot
+
+
+func complete_pickpocket_from_minigame(peer_id: int = 1) -> Dictionary:
+	return complete_pickpocket(peer_id, null)
+
+
+func on_pickpocket_failed(
+	peer_id: int = 1,
+	reason: String = "missed_sweet_spot",
+	thief_node: Node = null
+) -> Dictionary:
+	if should_forward_client_action_to_host():
+		if _can_send_rpc():
+			_rpc_request_fail_pickpocket.rpc_id(1, peer_id, reason)
+		return {"ok": true, "forwarded_to_host": true, "peer_id": peer_id}
+
+	if is_incapacitated():
+		return {"ok": false, "incapacitated": true}
+
+	_abort_hourly_household_routine()
+	has_woken_permanently = true
+	suspicion_level = 1.0
+	var pos: Vector3 = _safe_world_pos()
+	_trigger_overhead_shout_banner("TRỘM!", 2.2)
+	_play_sfx_3d("suspicion_sting", pos + Vector3(0.0, 1.4, 0.0), -1.0)
+
+	if is_inside_tree() and get_tree() != null:
+		var nb: Node = get_tree().root.get_node_or_null("NoiseBus")
+		if nb != null and nb.has_method("emit_noise"):
+			nb.call("emit_noise", pos, 10.5, "pickpocket_shout", maxi(peer_id, 1))
+
+	var culprit: Node3D = null
+	if thief_node is Node3D and is_instance_valid(thief_node):
+		culprit = thief_node as Node3D
+	else:
+		culprit = _find_player_by_peer_id(peer_id)
+
+	if culprit != null:
+		var c_pos: Vector3 = culprit.global_position if culprit.is_inside_tree() else culprit.position
+		_face_world_point(c_pos, 40.0, 1.0)
+		spot_player(culprit)
+	else:
+		if role in [NPCRole.CIVILIAN, NPCRole.GUARD]:
+			try_trigger_police_call(false, null)
+		else:
+			_set_state(State.COMBAT_CHASE)
+	_update_call_billboard()
+
+	if _can_send_rpc() and multiplayer.is_server():
+		_rpc_sync_pickpocket_failed.rpc(peer_id, reason)
+	pickpocket_failed.emit(self, peer_id, reason)
+	return {
+		"ok": true,
+		"alerted": true,
+		"shout": "TRỘM!",
+		"state": state,
+		"peer_id": peer_id,
+		"reason": reason,
+	}
+
+
+func fail_pickpocket(peer_id: int = 1, reason: String = "missed_sweet_spot", thief_node: Node = null) -> Dictionary:
+	return on_pickpocket_failed(peer_id, reason, thief_node)
+
+
+func fail_pickpocket_from_minigame(peer_id: int = 1) -> Dictionary:
+	return on_pickpocket_failed(peer_id, "minigame_failed", null)
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _rpc_request_complete_pickpocket(requester_peer_id: int) -> void:
+	if not is_network_authority():
+		return
+	var sender: int = multiplayer.get_remote_sender_id() if multiplayer != null else requester_peer_id
+	var pid: int = sender if sender > 0 else requester_peer_id
+	var ply: Node3D = _find_player_by_peer_id(pid)
+	complete_pickpocket(pid, ply)
+
+
+@rpc("authority", "call_remote", "reliable")
+func _rpc_sync_pickpocket_state(picked_now: bool, loot_dict: Dictionary) -> void:
+	has_been_pickpocketed = picked_now
+	last_pickpocket_loot = loot_dict
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _rpc_request_fail_pickpocket(requester_peer_id: int, reason: String) -> void:
+	if not is_network_authority():
+		return
+	var sender: int = multiplayer.get_remote_sender_id() if multiplayer != null else requester_peer_id
+	var pid: int = sender if sender > 0 else requester_peer_id
+	var ply: Node3D = _find_player_by_peer_id(pid)
+	on_pickpocket_failed(pid, reason, ply)
+
+
+@rpc("authority", "call_remote", "reliable")
+func _rpc_sync_pickpocket_failed(_peer_id: int, _reason: String) -> void:
+	_trigger_overhead_shout_banner("TRỘM!", 2.2)
+
+
+func on_drone_spotted(drone_or_pos: Variant = null, max_spot_range: float = 3.8) -> bool:
+	if is_incapacitated() or is_being_carried or state == State.SLEEPING or _drone_spot_cooldown > 0.0:
+		return false
+	var drone_pos: Vector3 = Vector3.INF
+	if drone_or_pos is Vector3:
+		drone_pos = drone_or_pos as Vector3
+	elif drone_or_pos is Node3D and is_instance_valid(drone_or_pos):
+		var d3d: Node3D = drone_or_pos as Node3D
+		drone_pos = d3d.global_position if d3d.is_inside_tree() else d3d.position
+	if drone_pos == Vector3.INF:
+		return false
+
+	var eye_pos: Vector3 = _safe_world_pos() + Vector3(0.0, 1.55, 0.0)
+	var to_drone: Vector3 = drone_pos - eye_pos
+	var dist: float = to_drone.length()
+	if dist > maxf(max_spot_range, 0.5):
+		return false
+
+	if dist >= 0.85 and visual_root != null:
+		var b: Basis = visual_root.global_transform.basis if visual_root.is_inside_tree() else (transform.basis * visual_root.transform.basis)
+		var flat_fwd := Vector3(-b.z.x, 0.0, -b.z.z)
+		var flat_to := Vector3(to_drone.x, 0.0, to_drone.z)
+		if flat_fwd.length_squared() > 0.0004 and flat_to.length_squared() > 0.0004:
+			if flat_fwd.normalized().dot(flat_to.normalized()) < cos(deg_to_rad(vision_fov_deg * 0.5)):
+				return false
+
+	if is_inside_tree() and not _ray_unobstructed_by_wall(eye_pos, drone_pos):
+		return false
+
+	_drone_spot_cooldown = 3.5
+	suspicion_level = maxf(suspicion_level, 0.78)
+	_trigger_overhead_shout_banner("DRONE?!", 1.6)
+	_play_sfx_3d("suspicion_sting", eye_pos, -2.5)
+	if state in [State.IDLE_PATROL, State.ALERT_PATROL, State.INVESTIGATING]:
+		investigate_point(Vector3(drone_pos.x, _safe_world_pos().y, drone_pos.z), 7.5)
+		_face_world_point(drone_pos, 16.0, 0.20)
+	_update_suspicion_billboard()
+	drone_spotted.emit(self, drone_pos)
+	return true
+
+
+func on_drone_sonic_chirp(chirp_pos: Vector3, radius: float = 14.0, _drone_owner_peer_id: int = 1) -> bool:
+	if is_incapacitated() or is_being_carried or radius <= 0.0:
+		return false
+	if state in [State.CALLING_POLICE_5S, State.COMBAT_CHASE]:
+		return false
+	var self_pos: Vector3 = _safe_world_pos()
+	var occluded: bool = is_noise_occluded_by_wall(chirp_pos)
+	var eff_radius: float = radius * (0.65 if occluded else 1.0)
+	if self_pos.distance_to(chirp_pos) > eff_radius:
+		return false
+
+	if state == State.SLEEPING:
+		wake_up_permanently(chirp_pos, "drone_chirp")
+	_apply_decoy_lure_investigation(chirp_pos)
+	investigate_timer = maxf(investigate_timer, 8.0)
+	suspicion_level = maxf(suspicion_level, 0.45)
+	_play_sfx_3d("drone_chirp", chirp_pos, -3.0)
+	_update_suspicion_billboard()
+	drone_sonic_chirp_heard.emit(self, chirp_pos)
+	return true
+
+
+func get_routine_intel_summary() -> Dictionary:
+	var role_id_str: String = "civilian"
+	var role_lbl: String = "Chủ Nhà"
+	var sched_vi: String = "Ngủ 21:00 | Dậy uống nước 01:00 & 03:00 (20s) | Dậy hẳn nếu ồn lớn"
+	var pocket_vi: String = "Túi áo: Tiền mặt, Chìa dự phòng / SmartKey xe / Thẻ NH"
+	match role:
+		NPCRole.GUARD:
+			role_id_str = "guard"
+			role_lbl = "Bảo Vệ Tuần Tra"
+			sched_vi = "Thức tuần tra 21:00-07:00 | Kiểm tra cửa mở, báo cháy & đồ quý bị mất"
+			pocket_vi = "Túi áo: Tiền mặt, Chìa cổng / Thẻ Vàng VIP"
+		NPCRole.POLICE:
+			role_id_str = "police"
+			role_lbl = "Cảnh Sát Khu Vực"
+			sched_vi = "Tuần tra phố & Đồn Cảnh Sát | Súng điện Taser & còng tay áp giải"
+			pocket_vi = "Túi áo: Tiền mặt / Thẻ Vàng VIP"
+		NPCRole.SWAT:
+			role_id_str = "swat"
+			role_lbl = "Đặc Nhiệm SWAT"
+			sched_vi = "Đội phản ứng 3 Sao | Giáp chống bạo động kháng đòn tù & kháng xô"
+			pocket_vi = "Túi áo: Tiền thưởng nóng / Thẻ Đen VIP"
+
+	if has_been_pickpocketed:
+		pocket_vi = "Túi áo: Đã móc sạch"
+
+	var st_lbl: String = "Tuần tra yên tĩnh"
+	match state:
+		State.SLEEPING:
+			st_lbl = "Đang ngủ say (21:00)"
+		State.IDLE_PATROL:
+			st_lbl = "Đi uống nước đêm (01:00 / 03:00)" if _is_in_hourly_routine else "Đi dạo trong nhà"
+		State.ALERT_PATROL:
+			st_lbl = "Tuần tra cảnh giác"
+		State.INVESTIGATING:
+			st_lbl = "Đang kiểm tra tiếng động"
+		State.CALLING_POLICE_5S:
+			st_lbl = "Đang gọi Cảnh Sát 911!"
+		State.COMBAT_CHASE:
+			st_lbl = "Đang truy đuổi mục tiêu!"
+		State.KNOCKED_OUT:
+			st_lbl = "Đang ngất tạm thời"
+		State.ZIP_TIED:
+			st_lbl = "Đã bị trói dây rút"
+		State.ELIMINATED:
+			st_lbl = "Đã bị hạ gục"
+
+	var pick_ok: bool = (
+		not has_been_pickpocketed
+		and not is_incapacitated()
+		and not is_being_carried
+		and state not in [State.CALLING_POLICE_5S, State.COMBAT_CHASE]
+		and current_target_player == null
+	)
+	var line_vi: String = "%s [%s] — %s | %s | %s" % [npc_display_name_vi, role_lbl, st_lbl, sched_vi, pocket_vi]
+	return {
+		"npc_name_vi": npc_display_name_vi,
+		"role_id": role_id_str,
+		"role_label_vi": role_lbl,
+		"state_id": int(state),
+		"state_label_vi": st_lbl,
+		"schedule_vi": sched_vi,
+		"pocket_intel_vi": pocket_vi,
+		"can_pickpocket": pick_ok,
+		"has_been_pickpocketed": has_been_pickpocketed,
+		"has_riot_armor": immune_to_cheap_melee_ko,
+		"summary_line_vi": line_vi,
+		"intel_card_text": line_vi,
+		"routine_summary": line_vi,
+	}
+
+
+func get_routine_intel_text() -> String:
+	return String(get_routine_intel_summary().get("intel_card_text", ""))
 
 
 func _broadcast_npc_net_tick(delta: float) -> void:

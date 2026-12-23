@@ -11,6 +11,49 @@ extends CanvasLayer
 
 const ARMOR_DR_TABLE: Array[int] = [0, 15, 30, 45]
 const CHAT_IDLE_FADE_SECONDS: float = 6.0
+const DroneOverwatchHudScript: GDScript = preload("res://ui/hud/drone_overwatch_hud.gd")
+
+
+class _BlackBayVectorBadge extends Control:
+	var multiplier: float = 1.0
+	var is_prompt_badge: bool = false
+
+	func _init(for_prompt: bool = false) -> void:
+		is_prompt_badge = for_prompt
+		mouse_filter = Control.MOUSE_FILTER_IGNORE
+		visible = false
+		if is_prompt_badge:
+			custom_minimum_size = Vector2(18.0, 14.0)
+			size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+			size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		else:
+			set_anchors_preset(Control.PRESET_FULL_RECT)
+
+	func set_multiplier(mult: float) -> void:
+		var active_now: bool = mult > 1.01
+		if visible != active_now or absf(multiplier - mult) > 0.005:
+			multiplier = mult
+			visible = active_now
+			queue_redraw()
+
+	func _draw() -> void:
+		if multiplier <= 1.01:
+			return
+		var env_w: float = 15.0 if is_prompt_badge else 12.0
+		var env_h: float = 10.0 if is_prompt_badge else 8.0
+		var pos: Vector2 = (
+			Vector2(maxf((size.x - env_w) * 0.5, 1.0), maxf((size.y - env_h) * 0.5, 1.0))
+			if is_prompt_badge
+			else Vector2(maxf(size.x - env_w - 3.0, 2.0), 3.0)
+		)
+		var r: Rect2 = Rect2(pos, Vector2(env_w, env_h))
+		draw_rect(r, Color(0.03, 0.24, 0.16, 0.96), true)
+		draw_rect(r, Color(0.20, 0.98, 0.64, 0.98), false, 1.3)
+		var tl: Vector2 = pos + Vector2(1.0, 1.2)
+		var tr: Vector2 = pos + Vector2(env_w - 1.0, 1.2)
+		var apex: Vector2 = pos + Vector2(env_w * 0.5, env_h * 0.58)
+		draw_line(tl, apex, Color(0.44, 1.0, 0.80, 0.98), 1.2, true)
+		draw_line(tr, apex, Color(0.44, 1.0, 0.80, 0.98), 1.2, true)
 
 @onready var root_control: Control = $RootControl
 @onready var damage_flash_root: Control = $DamageFlashOverlay
@@ -93,8 +136,12 @@ static var _cached_method_arity: Dictionary = {}
 
 var _slot_panels: Array[PanelContainer] = []
 var _slot_labels: Array[Label] = []
+var _slot_bb_badges: Array[Control] = []
 var _slot_selected_cache: Array[int] = []
 var _built_slot_count: int = 0
+var drone_overwatch_hud: Control = null
+var _drone_state_override: Dictionary = {}
+var _prompt_bb_badge: Control = null
 var _external_prompt_override: String = ""
 var _external_prompt_timer: float = 0.0
 var _toast_timer: float = 0.0
@@ -145,6 +192,25 @@ func _ready() -> void:
 	damage_flash_root.visible = false
 	if fps_overlay_card != null:
 		fps_overlay_card.visible = false
+	if root_control != null and drone_overwatch_hud == null:
+		drone_overwatch_hud = DroneOverwatchHudScript.new()
+		drone_overwatch_hud.name = "DroneOverwatchHUD"
+		root_control.add_child(drone_overwatch_hud)
+		root_control.move_child(drone_overwatch_hud, 0)
+	if prompt_card != null and prompt_label != null and _prompt_bb_badge == null:
+		var prompt_vbox: Node = prompt_label.get_parent()
+		var prompt_row: HBoxContainer = HBoxContainer.new()
+		prompt_row.name = "PromptMainRow"
+		prompt_row.alignment = BoxContainer.ALIGNMENT_CENTER
+		prompt_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		prompt_row.add_theme_constant_override("separation", 6)
+		prompt_vbox.add_child(prompt_row)
+		prompt_vbox.move_child(prompt_row, 0)
+		_prompt_bb_badge = _BlackBayVectorBadge.new(true)
+		_prompt_bb_badge.name = "PromptBlackBayBadge"
+		prompt_row.add_child(_prompt_bb_badge)
+		prompt_vbox.remove_child(prompt_label)
+		prompt_row.add_child(prompt_label)
 	_apply_chat_visual_state()
 
 	chat_input.text_submitted.connect(_on_chat_submitted)
@@ -221,7 +287,7 @@ func _unhandled_input(event: InputEvent) -> void:
 func _is_any_blocking_modal_active() -> bool:
 	var mg_open: bool = minigame_manager != null and minigame_manager.has_method("is_minigame_active") and bool(minigame_manager.call("is_minigame_active"))
 	var sum_open: bool = night_summary_modal != null and "is_open" in night_summary_modal and bool(night_summary_modal.get("is_open"))
-	return _is_terminal_open() or is_pause_open() or _is_settings_open() or mg_open or sum_open
+	return _is_terminal_open() or is_pause_open() or _is_settings_open() or mg_open or sum_open or is_drone_overwatch_active()
 
 
 func _handle_escape_or_pause() -> void:
@@ -265,6 +331,9 @@ func _handle_escape_or_pause() -> void:
 	if term != null and "is_open" in term and bool(term.get("is_open")):
 		if term.has_method("close_terminal"):
 			term.call("close_terminal")
+		return
+	if is_drone_overwatch_active():
+		_request_exit_active_drone()
 		return
 	toggle_pause_menu()
 
@@ -419,6 +488,8 @@ func _try_bind_settings_manager() -> void:
 func _on_settings_changed(section: String, _key: String, _val: Variant) -> void:
 	if section == "controls" or section == "keybinds" or section == "all":
 		_key_tag_cache.clear()
+		if is_drone_overwatch_active() and not _drone_state_override.is_empty():
+			set_drone_overwatch_state(_drone_state_override)
 	var sm: Node = AutoloadBridge.get_autoload(get_tree(), "SettingsManager")
 	_refresh_settings_flags_from_manager(sm)
 
@@ -559,14 +630,164 @@ func _process(delta: float) -> void:
 	_update_clock_and_economy(peer_id)
 	_update_player_vitals_and_mic(delta, peer_id, local_player)
 	_update_hotbar_and_utilities(peer_id, local_player)
+	_update_drone_overwatch(local_player)
 	_update_contextual_prompts(local_player)
 	_update_combat_reticle(local_player)
+
+
+func is_drone_overwatch_active() -> bool:
+	return drone_overwatch_hud != null and "is_drone_active" in drone_overwatch_hud and bool(drone_overwatch_hud.get("is_drone_active"))
+
+
+func _get_economy_card_bottom_y() -> float:
+	if economy_card != null:
+		return maxf(122.0, economy_card.position.y + economy_card.size.y)
+	return 122.0
+
+
+func _apply_drone_state_to_hud(d_state: Dictionary) -> void:
+	if drone_overwatch_hud == null or not drone_overwatch_hud.has_method("apply_drone_state"):
+		return
+	drone_overwatch_hud.call(
+		"apply_drone_state",
+		d_state,
+		_get_movement_keys_tag(),
+		_get_action_key_tag("reload", "R"),
+		_get_action_key_tag("jump", "SPACE"),
+		_get_action_key_tag("crouch", "CTRL"),
+		_get_action_key_tag("interact", "E"),
+		_get_economy_card_bottom_y()
+	)
+	_sync_on_foot_hud_for_drone_mode()
+
+
+func _sync_on_foot_hud_for_drone_mode() -> void:
+	var drone_active: bool = is_drone_overwatch_active()
+	if status_card != null:
+		status_card.visible = not drone_active
+	if hotbar_card != null:
+		hotbar_card.visible = not drone_active
+	if drone_active:
+		if prompt_card != null:
+			prompt_card.visible = false
+		if combat_fx_drawer != null and combat_fx_drawer.has_method("set_interactable_focus"):
+			combat_fx_drawer.call("set_interactable_focus", false, false)
+		if _chat_open:
+			_set_chat_focus(false)
+
+
+func set_drone_overwatch_state(state: Dictionary) -> void:
+	_drone_state_override = state.duplicate()
+	_apply_drone_state_to_hud(_drone_state_override)
+
+
+func get_drone_overwatch_snapshot() -> Dictionary:
+	if drone_overwatch_hud == null:
+		return {"active": false}
+	return {
+		"active": is_drone_overwatch_active(),
+		"battery_ratio": float(drone_overwatch_hud.get("battery_ratio")),
+		"signal_ratio": float(drone_overwatch_hud.get("signal_ratio")),
+		"distance_m": float(drone_overwatch_hud.get("distance_m")),
+		"max_range_m": float(drone_overwatch_hud.get("max_range_m")),
+		"chirp_ready": bool(drone_overwatch_hud.get("chirp_ready")),
+		"tagged_count": int(drone_overwatch_hud.get("tagged_count")),
+		"intel_card_text": str(drone_overwatch_hud.get("intel_card_text")),
+		"routine_summary_text": str(drone_overwatch_hud.get("routine_summary_text")) if ("routine_summary_text" in drone_overwatch_hud) else "",
+		"spotted_warning": bool(drone_overwatch_hud.get("spotted_warning")),
+	}
+
+
+func _request_exit_active_drone() -> void:
+	_drone_state_override.clear()
+	if _bound_player_ref != null and is_instance_valid(_bound_player_ref):
+		for m_name: String in ["exit_recon_drone", "recall_recon_drone", "stop_piloting_drone", "exit_drone"]:
+			if _bound_player_ref.has_method(m_name):
+				_bound_player_ref.call(m_name)
+				break
+	if get_tree() != null:
+		for dr: Node in get_tree().get_nodes_in_group("recon_drone"):
+			if dr != null and is_instance_valid(dr):
+				for dm: String in ["exit_drone_control", "recall_drone", "deactivate_drone"]:
+					if dr.has_method(dm):
+						dr.call(dm)
+						break
+	_apply_drone_state_to_hud({"active": false})
+
+
+func _update_drone_overwatch(local_player: Node) -> void:
+	if drone_overwatch_hud == null or not drone_overwatch_hud.has_method("apply_drone_state"):
+		return
+	if not root_control.visible:
+		_apply_drone_state_to_hud({"active": false})
+		return
+
+	var d_state: Dictionary = {}
+	if not _drone_state_override.is_empty():
+		d_state = _drone_state_override
+	elif local_player != null and is_instance_valid(local_player):
+		if local_player.has_method("get_recon_drone_hud_state"):
+			var raw_d: Variant = local_player.call("get_recon_drone_hud_state")
+			if raw_d is Dictionary:
+				d_state = raw_d as Dictionary
+		elif local_player.has_method("get_drone_hud_state"):
+			var raw_d2: Variant = local_player.call("get_drone_hud_state")
+			if raw_d2 is Dictionary:
+				d_state = raw_d2 as Dictionary
+		elif "is_piloting_recon_drone" in local_player and bool(local_player.get("is_piloting_recon_drone")):
+			d_state = {"active": true}
+
+	if d_state.is_empty() and get_tree() != null:
+		for dr: Node in get_tree().get_nodes_in_group("recon_drone"):
+			if dr != null and is_instance_valid(dr):
+				if dr.has_method("get_hud_state"):
+					var ds: Variant = dr.call("get_hud_state")
+					if ds is Dictionary and bool((ds as Dictionary).get("active", false)):
+						d_state = ds as Dictionary
+						break
+				elif "is_piloting_local" in dr and bool(dr.get("is_piloting_local")):
+					d_state = {"active": true}
+					break
+
+	_apply_drone_state_to_hud(d_state if not d_state.is_empty() else {"active": false})
+
+
+func get_item_blackbay_multiplier(item_id: String) -> float:
+	if item_id.is_empty() or get_tree() == null:
+		return 1.0
+	var reg: Node = AutoloadBridge.get_autoload(get_tree(), "GameRegistry")
+	if reg != null:
+		if reg.has_method("get_weapon") and reg.call("get_weapon", item_id) != null:
+			return 1.0
+		if reg.has_method("get_item"):
+			var idef: Variant = reg.call("get_item", item_id)
+			if idef != null and "is_stolen_loot" in idef and not bool(idef.get("is_stolen_loot")):
+				return 1.0
+	var gs: Node = AutoloadBridge.get_autoload(get_tree(), "GameSession")
+	if gs == null:
+		return 1.0
+	if gs.has_method("get_blackbay_multiplier_for_item"):
+		var mult_v: float = float(gs.call("get_blackbay_multiplier_for_item", item_id))
+		if mult_v > 1.01:
+			return mult_v
+	if gs.has_method("is_blackbay_target_item") and bool(gs.call("is_blackbay_target_item", item_id)):
+		return 1.85
+	return 1.0
+
+
+func has_hotbar_blackbay_badge(slot_index: int = -1) -> bool:
+	if slot_index >= 0 and slot_index < _slot_bb_badges.size():
+		return _slot_bb_badges[slot_index].visible
+	for b: Control in _slot_bb_badges:
+		if b != null and b.visible:
+			return true
+	return false
 
 
 func _update_combat_reticle(local_player: Node) -> void:
 	if combat_fx_drawer == null:
 		return
-	if local_player == null or not is_instance_valid(local_player) or not root_control.visible:
+	if local_player == null or not is_instance_valid(local_player) or not root_control.visible or is_drone_overwatch_active():
 		if combat_fx_drawer.has_method("reset_combat_reticle_state"):
 			combat_fx_drawer.call("reset_combat_reticle_state")
 		return
@@ -1243,16 +1464,19 @@ func _update_ammo_readout(peer_id: int, local_player: Node) -> void:
 			and bool(local_player.get("is_carrying_heavy"))
 		)
 		var pst: int = int(local_player.get("state")) if ("state" in local_player and typeof(local_player.get("state")) == TYPE_INT) else 0
+		var carried_bb_tag: String = _get_carried_loot_blackbay_tag(local_player)
 		if pst == 1 or carrying_flag:
 			var g_tag_h: String = _get_action_key_tag("drop_throw", "G")
-			_set_label_if_changed(ammo_label, "Hai tay đang bê vật nặng ([%s] Thả / Ném)" % g_tag_h)
-			ammo_label.add_theme_color_override("font_color", UIThemeBuilder.ACCENT_GOLD)
+			var heavy_txt: String = "Hai tay đang bê vật nặng ([%s] Thả / Ném)%s" % [g_tag_h, carried_bb_tag]
+			_set_label_if_changed(ammo_label, heavy_txt)
+			ammo_label.add_theme_color_override("font_color", Color(0.24, 0.98, 0.66) if not carried_bb_tag.is_empty() else UIThemeBuilder.ACCENT_GOLD)
 			return
 		elif _is_player_carrying_light_loot(local_player):
 			var g_tag_l: String = _get_action_key_tag("drop_throw", "G")
 			var b_tag_l: String = _get_action_key_tag("pocket_item", "B")
-			_set_label_if_changed(ammo_label, "Đang cầm vật nhẹ ([%s] Ném | [%s] Cất túi)" % [g_tag_l, b_tag_l])
-			ammo_label.add_theme_color_override("font_color", UIThemeBuilder.ACCENT_GOLD)
+			var light_txt: String = "Đang cầm vật nhẹ ([%s] Ném | [%s] Cất túi)%s" % [g_tag_l, b_tag_l, carried_bb_tag]
+			_set_label_if_changed(ammo_label, light_txt)
+			ammo_label.add_theme_color_override("font_color", Color(0.24, 0.98, 0.66) if not carried_bb_tag.is_empty() else UIThemeBuilder.ACCENT_GOLD)
 			return
 		elif pst == 2:
 			var v_tag_d: String = _get_action_key_tag("toggle_camera", "V")
@@ -1381,6 +1605,21 @@ func _derive_compact_stance_badge(player: Node) -> String:
 	return ""
 
 
+func _get_carried_loot_blackbay_tag(local_player: Node) -> String:
+	if local_player == null or not is_instance_valid(local_player):
+		return ""
+	for prop_name: String in ["carried_heavy_node", "carried_object", "carried_light_node", "carried_light_item"]:
+		if prop_name in local_player:
+			var cand: Variant = local_player.get(prop_name)
+			if typeof(cand) == TYPE_OBJECT and is_instance_valid(cand):
+				var obj: Object = cand as Object
+				if "item_id" in obj:
+					var mult: float = get_item_blackbay_multiplier(str(obj.get("item_id")))
+					if mult > 1.01:
+						return "  [BLACKBAY x%.2f]" % mult
+	return ""
+
+
 func _rebuild_hotbar_slots(slot_count: int) -> void:
 	if _built_slot_count == slot_count:
 		return
@@ -1389,6 +1628,7 @@ func _rebuild_hotbar_slots(slot_count: int) -> void:
 		child.queue_free()
 	_slot_panels.clear()
 	_slot_labels.clear()
+	_slot_bb_badges.clear()
 	_slot_selected_cache.clear()
 	_glass_cutter_style_state = -1
 
@@ -1398,19 +1638,27 @@ func _rebuild_hotbar_slots(slot_count: int) -> void:
 		var slot_panel: PanelContainer = PanelContainer.new()
 		slot_panel.custom_minimum_size = Vector2(slot_w, 50.0)
 		UIThemeBuilder.style_panel(slot_panel, UIThemeBuilder.BG_CARD, UIThemeBuilder.BORDER_MUTED, 1, 4, 3)
+		var slot_overlay_holder: Control = Control.new()
+		slot_overlay_holder.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		slot_overlay_holder.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		slot_overlay_holder.size_flags_vertical = Control.SIZE_EXPAND_FILL
 		var lbl: Label = Label.new()
-		lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		lbl.size_flags_vertical = Control.SIZE_EXPAND_FILL
+		lbl.set_anchors_preset(Control.PRESET_FULL_RECT)
 		lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 		lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		lbl.add_theme_font_size_override("font_size", 10)
 		lbl.text = "[%d]\nTrống" % key_num
-		slot_panel.add_child(lbl)
+		slot_overlay_holder.add_child(lbl)
+		var bb_badge: _BlackBayVectorBadge = _BlackBayVectorBadge.new(false)
+		bb_badge.name = "BlackBayVectorBadge"
+		slot_overlay_holder.add_child(bb_badge)
+		slot_panel.add_child(slot_overlay_holder)
 		hotbar_slots_row.add_child(slot_panel)
 		_slot_panels.append(slot_panel)
 		_slot_labels.append(lbl)
-		_slot_selected_cache.append(0)
+		_slot_bb_badges.append(bb_badge)
+		_slot_selected_cache.append(-1)
 
 
 func _update_hotbar_and_utilities(peer_id: int, local_player: Node) -> void:
@@ -1443,28 +1691,51 @@ func _update_hotbar_and_utilities(peer_id: int, local_player: Node) -> void:
 		var item_name: String = "Trống"
 		var raw_id: String = ""
 		if i < items_arr.size() and items_arr[i] != null:
-			raw_id = str(items_arr[i]) if typeof(items_arr[i]) == TYPE_STRING else ""
+			if typeof(items_arr[i]) == TYPE_STRING:
+				raw_id = str(items_arr[i])
+			elif items_arr[i] is Dictionary:
+				var id_d: Dictionary = items_arr[i] as Dictionary
+				raw_id = str(id_d.get("item_id", id_d.get("id", "")))
 			item_name = _resolve_item_short_name(items_arr[i])
+		var bb_mult: float = 1.0
 		if not raw_id.is_empty():
 			var finfo: Dictionary = _query_firearm_ammo(peer_id, local_player, raw_id)
 			if bool(finfo.get("is_ranged", false)):
 				item_name = "%s\n%d/%d" % [item_name, int(finfo["mag"]), int(finfo["reserve"])]
+			else:
+				bb_mult = get_item_blackbay_multiplier(raw_id)
+				if bb_mult > 1.01:
+					item_name = "%s\n[BB x%.2f]" % [item_name, bb_mult]
+
+		if i < _slot_bb_badges.size() and _slot_bb_badges[i] != null:
+			(_slot_bb_badges[i] as _BlackBayVectorBadge).set_multiplier(bb_mult)
 
 		var next_slot_txt: String = "[%d] %s" % [key_num, item_name] if item_name == "Trống" else "[%d]\n%s" % [key_num, item_name]
 		_set_label_if_changed(_slot_labels[i], next_slot_txt)
-		var sel_flag: int = 1 if is_sel else 0
+		var is_bb_slot: bool = bb_mult > 1.01
+		var sel_flag: int = (3 if is_bb_slot else 1) if is_sel else (2 if is_bb_slot else 0)
 		if i < _slot_selected_cache.size() and _slot_selected_cache[i] != sel_flag:
 			_slot_selected_cache[i] = sel_flag
 			if is_sel:
 				UIThemeBuilder.style_panel(
 					_slot_panels[i],
-					Color(0.20, 0.24, 0.14, 0.96),
-					UIThemeBuilder.ACCENT_GOLD,
+					Color(0.08, 0.24, 0.16, 0.96) if is_bb_slot else Color(0.20, 0.24, 0.14, 0.96),
+					Color(0.22, 0.98, 0.64) if is_bb_slot else UIThemeBuilder.ACCENT_GOLD,
 					2,
 					4,
 					3
 				)
-				_slot_labels[i].modulate = UIThemeBuilder.ACCENT_GOLD
+				_slot_labels[i].modulate = Color(0.32, 1.0, 0.72) if is_bb_slot else UIThemeBuilder.ACCENT_GOLD
+			elif is_bb_slot:
+				UIThemeBuilder.style_panel(
+					_slot_panels[i],
+					Color(0.05, 0.16, 0.12, 0.94),
+					Color(0.20, 0.92, 0.60),
+					2,
+					4,
+					3
+				)
+				_slot_labels[i].modulate = Color(0.38, 0.98, 0.74)
 			else:
 				UIThemeBuilder.style_panel(
 					_slot_panels[i],
@@ -1584,6 +1855,16 @@ func _resolve_item_short_name(entry: Variant) -> String:
 		"luxury_laptop": "Laptop VIP",
 		"spike_strip": "Bàn Đinh",
 		"bullion_crate": "Hòm Vàng",
+		"recon_drone": "Drone Trinh Sát",
+		"signal_cloner": "Máy Sao Khóa",
+		"signal_hijacker": "Máy Sao Khóa",
+		"micro_camera": "Cam Mini",
+		"car_v8_engine": "Động Cơ V8",
+		"car_turbo_kit": "Bộ Turbo",
+		"car_ecu_module": "Hộp ECU",
+		"car_alloy_wheels": "Mâm Đúc",
+		"atm_cash_cassette": "Hộc Tiền ATM",
+		"spare_key": "Chìa Khóa Phụ",
 		"secret_dossier_1": "Hồ Sơ #1",
 		"secret_dossier_2": "Hồ Sơ #2",
 		"secret_dossier_3": "Hồ Sơ #3",
@@ -1600,6 +1881,15 @@ func _resolve_item_short_name(entry: Variant) -> String:
 
 
 func _update_contextual_prompts(local_player: Node) -> void:
+	if is_drone_overwatch_active():
+		if prompt_card != null:
+			prompt_card.visible = false
+		if _prompt_bb_badge != null:
+			(_prompt_bb_badge as _BlackBayVectorBadge).set_multiplier(1.0)
+		if combat_fx_drawer != null and combat_fx_drawer.has_method("set_interactable_focus"):
+			combat_fx_drawer.call("set_interactable_focus", false, false)
+		return
+
 	var prompt_str: String = _external_prompt_override
 	var has_direct_interact_target: bool = not prompt_str.is_empty()
 	if prompt_str.is_empty() and _is_player_hidden_in_spot(local_player):
@@ -1618,6 +1908,9 @@ func _update_contextual_prompts(local_player: Node) -> void:
 		if not ray_prompt.is_empty():
 			prompt_str = ray_prompt
 			has_direct_interact_target = true
+
+	if _cached_in_hideout and prompt_str.contains("Cầu Nâng Thủy Lực Căn Cứ"):
+		prompt_str = "Cầu Nâng Kiểm Tra Xe (Chỉ rã xe ăn trộm tại Bãi Rã Xe trên bản đồ đêm)"
 
 	if prompt_str.is_empty() and _is_player_carrying_light_loot(local_player):
 		var pps_p: Node = AutoloadBridge.get_autoload(get_tree(), "PlayerProfileStore")
@@ -1644,15 +1937,34 @@ func _update_contextual_prompts(local_player: Node) -> void:
 	if combat_fx_drawer != null and combat_fx_drawer.has_method("set_interactable_focus"):
 		combat_fx_drawer.call("set_interactable_focus", has_direct_interact_target and root_control.visible, is_tech_target)
 
+	var is_blackbay_prompt: bool = prompt_str.contains("BLACKBAY")
+	if not is_blackbay_prompt and local_player != null:
+		var carried_bb: String = _get_carried_loot_blackbay_tag(local_player)
+		if not carried_bb.is_empty():
+			is_blackbay_prompt = true
+			if not prompt_str.is_empty() and not prompt_str.contains("[BLACKBAY"):
+				prompt_str += carried_bb
+
+	if _prompt_bb_badge != null:
+		(_prompt_bb_badge as _BlackBayVectorBadge).set_multiplier(1.85 if (is_blackbay_prompt and not prompt_str.is_empty()) else 1.0)
+
 	if not prompt_str.is_empty():
-		var desired_mode: int = 2 if is_tech_target else (1 if has_direct_interact_target else 0)
+		var desired_mode: int = 3 if is_blackbay_prompt else (2 if is_tech_target else (1 if has_direct_interact_target else 0))
 		if desired_mode != _prompt_style_mode:
 			_prompt_style_mode = desired_mode
-			var p_border: Color = UIThemeBuilder.ACCENT_CYAN if desired_mode == 2 else (UIThemeBuilder.ACCENT_GOLD if desired_mode == 1 else Color(0.88, 0.93, 1.0, 0.84))
-			UIThemeBuilder.style_panel(prompt_card, Color(0.04, 0.07, 0.12, 0.88), p_border, 1, 7, 6)
+			var p_border: Color = (
+				Color(0.20, 0.96, 0.64)
+				if desired_mode == 3
+				else (UIThemeBuilder.ACCENT_CYAN if desired_mode == 2 else (UIThemeBuilder.ACCENT_GOLD if desired_mode == 1 else Color(0.88, 0.93, 1.0, 0.84)))
+			)
+			var p_bg: Color = Color(0.03, 0.13, 0.10, 0.92) if desired_mode == 3 else Color(0.04, 0.07, 0.12, 0.88)
+			UIThemeBuilder.style_panel(prompt_card, p_bg, p_border, 2 if desired_mode == 3 else 1, 7, 6)
 		prompt_card.visible = true
 		_set_label_if_changed(prompt_label, prompt_str)
-		prompt_label.add_theme_color_override("font_color", UIThemeBuilder.ACCENT_CYAN if is_tech_target else UIThemeBuilder.ACCENT_GOLD)
+		prompt_label.add_theme_color_override(
+			"font_color",
+			Color(0.32, 1.0, 0.72) if is_blackbay_prompt else (UIThemeBuilder.ACCENT_CYAN if is_tech_target else UIThemeBuilder.ACCENT_GOLD)
+		)
 		sub_hints_label.visible = not (prompt_str.contains("Cất vào túi") or prompt_str.contains("Chui ra khỏi chỗ nấp"))
 	else:
 		prompt_card.visible = false

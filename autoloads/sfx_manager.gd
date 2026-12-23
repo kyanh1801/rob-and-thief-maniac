@@ -690,6 +690,72 @@ func _synthesize_fallback_stream(sfx_id: String) -> AudioStreamWAV:
 		end_freq = 130.0
 		noise_mix = 0.56
 		gain = 0.32
+	elif sfx_id == "melee_whoosh" or sfx_id == "melee_slash_whoosh":
+		duration = 0.18
+		base_freq = 420.0
+		end_freq = 150.0
+		noise_mix = 0.72
+		gain = 0.42
+	elif sfx_id == "shove_thud" or sfx_id == "shove_tackle":
+		duration = 0.20
+		base_freq = 175.0
+		end_freq = 58.0
+		noise_mix = 0.46
+		gain = 0.52
+	elif sfx_id == "heavy_thwack" or sfx_id == "heavy_impact":
+		duration = 0.26
+		base_freq = 220.0
+		end_freq = 46.0
+		noise_mix = 0.54
+		gain = 0.62
+	elif sfx_id == "backstab_crit" or sfx_id == "ambush_backstab":
+		duration = 0.24
+		base_freq = 1280.0
+		end_freq = 185.0
+		noise_mix = 0.32
+		gain = 0.56
+	elif sfx_id == "phone_fumble" or sfx_id == "call_interrupted":
+		duration = 0.22
+		base_freq = 1180.0
+		end_freq = 540.0
+		noise_mix = 0.48
+		gain = 0.44
+	elif sfx_id == "drone_hum" or sfx_id == "drone_rotor_hum":
+		duration = 0.36
+		base_freq = 186.0
+		end_freq = 192.0
+		noise_mix = 0.18
+		gain = 0.30
+	elif sfx_id == "drone_chirp" or sfx_id == "drone_sonic_chirp":
+		duration = 0.22
+		base_freq = 1720.0
+		end_freq = 3240.0
+		noise_mix = 0.06
+		gain = 0.46
+	elif sfx_id == "pickpocket_zip":
+		duration = 0.18
+		base_freq = 1480.0
+		end_freq = 2420.0
+		noise_mix = 0.64
+		gain = 0.38
+	elif sfx_id == "signal_clone" or sfx_id == "signal_hijack":
+		duration = 0.26
+		base_freq = 1120.0
+		end_freq = 1980.0
+		noise_mix = 0.14
+		gain = 0.44
+	elif sfx_id == "impact_wrench" or sfx_id == "chop_lift_wrench":
+		duration = 0.26
+		base_freq = 920.0
+		end_freq = 580.0
+		noise_mix = 0.58
+		gain = 0.54
+	elif sfx_id == "wire_snip" or sfx_id == "alarm_wire_cut":
+		duration = 0.14
+		base_freq = 2240.0
+		end_freq = 780.0
+		noise_mix = 0.44
+		gain = 0.46
 	elif sfx_id.contains("glass") or sfx_id.contains("door") or sfx_id == "heavy_thud":
 		duration = 0.22
 		base_freq = 220.0

@@ -1673,6 +1673,182 @@ def sfx_phone_fumble() -> List[float]:
     return out
 
 
+# =============================================================================
+# Season 6 Wave T1 — Thief Simulator 2 x Crime Simulator Burglary & Chop-Shop SFX
+# =============================================================================
+
+def sfx_drone_hum() -> List[float]:
+    """Smooth quiet tactical quadcopter brushless rotor hum + dual-blade harmonic purr."""
+    rng = random.Random(701)
+    dur = 0.48
+    n = int(dur * SAMPLE_RATE)
+    raw = [rng.uniform(-1.0, 1.0) for _ in range(n)]
+    rotor_air = biquad_bandpass(raw, 1450.0, q=2.2)
+    out = [0.0] * n
+    p1 = p2 = p3 = 0.0
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        # Gentle smooth fade-in/out envelope so looped or pulsed drone hover never clicks
+        env = math.sin(math.pi * clamp(t / dur, 0.0, 1.0)) ** 0.45
+        mod = 1.0 + 0.025 * math.sin(TWO_PI * 7.5 * t)
+        f1 = 186.0 * mod
+        f2 = 374.0 * mod
+        f3 = 558.0 * mod
+        p1 += TWO_PI * f1 / SAMPLE_RATE
+        p2 += TWO_PI * f2 / SAMPLE_RATE
+        p3 += TWO_PI * f3 / SAMPLE_RATE
+        blade_tone = 0.58 * math.sin(p1) + 0.34 * math.sin(p2) + 0.18 * math.sin(p3)
+        flutter = (0.72 + 0.28 * math.sin(TWO_PI * 28.0 * t)) * rotor_air[i] * 0.42
+        out[i] = soft_clip((blade_tone + flutter) * env, 1.45)
+    return out
+
+
+def sfx_drone_chirp() -> List[float]:
+    """Crisp dual-pulse ultrasonic piezo decoy chirp ([R] Sonic Chirp lure)."""
+    rng = random.Random(702)
+    dur = 0.30
+    n = int(dur * SAMPLE_RATE)
+    raw = [rng.uniform(-1.0, 1.0) for _ in range(n)]
+    sparkle = biquad_bandpass(raw, 3600.0, q=4.0)
+    out = [0.0] * n
+    p1 = p2 = 0.0
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        sig = 0.0
+        for onset, f_start, f_end in ((0.008, 1680.0, 2940.0), (0.125, 1920.0, 3420.0)):
+            if t >= onset:
+                dt = t - onset
+                if dt < 0.098:
+                    u = dt / 0.098
+                    freq = f_start + (f_end - f_start) * (u ** 0.75)
+                    p1 += TWO_PI * freq / SAMPLE_RATE
+                    p2 += TWO_PI * (freq * 1.5) / SAMPLE_RATE
+                    e = env_ad(dt, 0.005, 0.090, 1.5)
+                    sig += (0.74 * math.sin(p1) + 0.28 * math.sin(p2) + 0.22 * sparkle[i]) * e
+        out[i] = soft_clip(sig * 1.15, 1.55)
+    return out
+
+
+def sfx_pickpocket_zip() -> List[float]:
+    """Stealthy silk-pouch zipper slide + soft leather coin/key lift transient."""
+    rng = random.Random(703)
+    dur = 0.26
+    n = int(dur * SAMPLE_RATE)
+    raw = [rng.uniform(-1.0, 1.0) for _ in range(n)]
+    zip_teeth = biquad_bandpass(raw, 3250.0, q=2.8)
+    cloth_rub = biquad_bandpass(raw, 920.0, q=1.6)
+    out = [0.0] * n
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        # Rapid micro-ratchet zipper teeth modulation across first 150ms
+        zip_env = env_ad(t, 0.015, 0.145, 1.35)
+        teeth_mod = 0.55 + 0.45 * math.sin(TWO_PI * (145.0 + 90.0 * (t / dur)) * t)
+        zipper = zip_teeth[i] * teeth_mod * zip_env * 1.05
+        fabric = cloth_rub[i] * env_ad(t, 0.010, 0.190, 1.5) * 0.65
+        # Subtle brass key / card clink at completion (t=0.165s)
+        clink = 0.0
+        if t >= 0.162:
+            dt = t - 0.162
+            clink = (
+                0.55 * math.sin(TWO_PI * 2780.0 * dt)
+                + 0.35 * math.sin(TWO_PI * 4190.0 * dt)
+            ) * env_exp(dt, 0.0008, 0.028)
+        out[i] = soft_clip(zipper + fabric + clink, 1.65)
+    return out
+
+
+def sfx_signal_clone() -> List[float]:
+    """Rolling-code RF Key-Fob Relay capture: frequency-lock warble + double confirmation beep."""
+    rng = random.Random(704)
+    dur = 0.36
+    n = int(dur * SAMPLE_RATE)
+    raw = [rng.uniform(-1.0, 1.0) for _ in range(n)]
+    rf_static = biquad_bandpass(raw, 2450.0, q=3.2)
+    out = [0.0] * n
+    phase = 0.0
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        sig = 0.0
+        if t < 0.19:
+            # Fast rolling-code FSK data sweep locking onto 433MHz carrier harmonic
+            hop = int(t / 0.024)
+            f_hop = 920.0 + ((hop * 271) % 880)
+            phase += TWO_PI * f_hop / SAMPLE_RATE
+            e = env_ad(t, 0.010, 0.178, 1.2)
+            sig += (0.62 * math.sin(phase) + 0.38 * rf_static[i]) * e
+        for bt, bf in ((0.200, 1480.0), (0.268, 1980.0)):
+            if t >= bt:
+                dt = t - bt
+                e_b = env_exp(dt, 0.0015, 0.036)
+                sig += (0.78 * math.sin(TWO_PI * bf * dt) + 0.24 * math.sin(TWO_PI * bf * 2.0 * dt)) * e_b
+        out[i] = soft_clip(sig * 1.12, 1.60)
+    return out
+
+
+def sfx_impact_wrench() -> List[float]:
+    """Pneumatic chop-shop F1 pit-crew impact wrench burst (4 rapid metallic anvil hits + air exhaust)."""
+    rng = random.Random(705)
+    dur = 0.34
+    n = int(dur * SAMPLE_RATE)
+    raw = [rng.uniform(-1.0, 1.0) for _ in range(n)]
+    air_hiss = biquad_bandpass(raw, 2850.0, q=1.7)
+    anvil_mid = biquad_bandpass(raw, 1180.0, q=2.5)
+    out = [0.0] * n
+    p_mot = 0.0
+    hit_times = (0.012, 0.072, 0.132, 0.192)
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        # High-RPM air-turbine whine + pneumatic exhaust tail
+        f_mot = 540.0 + 210.0 * clamp(t / 0.22, 0.0, 1.0)
+        p_mot += TWO_PI * f_mot / SAMPLE_RATE
+        motor = (0.34 * math.sin(p_mot) + 0.52 * air_hiss[i]) * env_ad(t, 0.012, 0.305, 1.4)
+        # 4 sharp steel lug-nut hammer blows
+        blows = 0.0
+        for ht in hit_times:
+            if t >= ht:
+                dt = t - ht
+                e = env_exp(dt, 0.0005, 0.021)
+                ring = (
+                    0.65 * math.sin(TWO_PI * 1640.0 * dt)
+                    + 0.42 * math.sin(TWO_PI * 2520.0 * dt)
+                    + 0.78 * anvil_mid[i]
+                )
+                blows += ring * e
+        out[i] = soft_clip(motor + 0.95 * blows, 1.80)
+    return out
+
+
+def sfx_wire_snip() -> List[float]:
+    """Precision insulated-cutter copper alarm-wire snip + subtle micro-relay disarm click."""
+    rng = random.Random(706)
+    dur = 0.20
+    n = int(dur * SAMPLE_RATE)
+    raw = [rng.uniform(-1.0, 1.0) for _ in range(n)]
+    snap_hi = biquad_bandpass(raw, 3850.0, q=2.8)
+    jaw_mid = biquad_bandpass(raw, 1340.0, q=2.2)
+    out = [0.0] * n
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        # Crisp hardened-steel diagonal cutter jaw meet at t=0.008s
+        snip = 0.0
+        if t >= 0.006:
+            dt = t - 0.006
+            snip = (
+                0.95 * snap_hi[i] * env_exp(dt, 0.0004, 0.011)
+                + 0.72 * jaw_mid[i] * env_exp(dt, 0.0006, 0.018)
+                + 0.65 * math.sin(TWO_PI * (2420.0 * math.exp(-dt * 28.0) + 620.0) * dt) * env_exp(dt, 0.0004, 0.016)
+            )
+        # Quiet SmartAlarmBox internal relay disarm tick at t=0.088s
+        relay = 0.0
+        if t >= 0.088:
+            dt2 = t - 0.088
+            relay = (
+                0.48 * math.sin(TWO_PI * 1160.0 * dt2) + 0.40 * jaw_mid[i]
+            ) * env_exp(dt2, 0.0005, 0.014)
+        out[i] = soft_clip(1.20 * snip + relay, 1.72)
+    return out
+
+
 SFX_MANIFEST: List[Tuple[str, Callable[[], List[float]]]] = [
     ("step_walk.wav", sfx_step_walk),
     ("step_sprint.wav", sfx_step_sprint),
@@ -1747,6 +1923,12 @@ SFX_MANIFEST: List[Tuple[str, Callable[[], List[float]]]] = [
     ("heavy_thwack.wav", sfx_heavy_thwack),
     ("backstab_crit.wav", sfx_backstab_crit),
     ("phone_fumble.wav", sfx_phone_fumble),
+    ("drone_hum.wav", sfx_drone_hum),
+    ("drone_chirp.wav", sfx_drone_chirp),
+    ("pickpocket_zip.wav", sfx_pickpocket_zip),
+    ("signal_clone.wav", sfx_signal_clone),
+    ("impact_wrench.wav", sfx_impact_wrench),
+    ("wire_snip.wav", sfx_wire_snip),
 ]
 
 

@@ -34,6 +34,11 @@ signal bounty_contract_changed(contract_id: String, peer_id: int)
 signal tactical_counterplay_recorded(kind: String, total_count: int)
 signal armored_truck_breached_recorded(total_count: int)
 signal van_upgraded(upgrade_id: String, new_level: int, peer_id: int)
+signal blackbay_orders_updated(orders: Array[Dictionary])
+signal blackbay_order_fulfilled(order_id: String, item_id: String, payout: int, peer_id: int)
+signal hideout_stash_updated(stash_items: Array[Dictionary])
+signal spare_key_collected(house_id: String, peer_id: int)
+signal house_intel_revealed(house_id: String, intel_data: Dictionary)
 
 enum GameMode {
 	NORMAL = 0,
@@ -56,6 +61,27 @@ const DAILY_PERK_IDS: Array[String] = [
 	"police_bribe_shield",
 	"ghost_soles",
 	"golden_fence",
+]
+const MAX_HIDEOUT_STASH_SLOTS: int = 8
+const BLACKBAY_ORDER_COUNT: int = 4
+const PURE_GHOST_BONUS_PCT: float = 0.30
+const BLACKBAY_CAR_PART_POOL: Array[Dictionary] = [
+	{"item_id": "car_v8_engine", "client_vi": "Xưởng Độ Ngầm V8-Apex", "mult": 1.95},
+	{"item_id": "car_turbo_kit", "client_vi": "Tay Đua Đêm Đường Đèo", "mult": 1.90},
+	{"item_id": "car_ecu_module", "client_vi": "Chợ Đen Chip Xe Sang", "mult": 1.85},
+	{"item_id": "car_alloy_wheels", "client_vi": "Gara Mâm Đúc Bến Cảng", "mult": 1.80},
+]
+const BLACKBAY_VALUABLE_POOL: Array[Dictionary] = [
+	{"item_id": "gold_watch", "client_vi": "Nhà Sưu Tập Geneva", "mult": 1.80},
+	{"item_id": "luxury_laptop", "client_vi": "Nhóm Môi Giới Dữ Liệu", "mult": 1.85},
+	{"item_id": "crypto_wallet", "client_vi": "Sàn Rửa Tiền Lạnh", "mult": 1.95},
+	{"item_id": "atm_cash_cassette", "client_vi": "Đầu Nậu Rửa Tiền Mặt", "mult": 1.85},
+	{"item_id": "gold_card", "client_vi": " Đường Dây POS Hải Ngoại", "mult": 1.80},
+	{"item_id": "black_card", "client_vi": "Trùm Tín Dụng Đen", "mult": 2.00},
+	{"item_id": "flat_tv", "client_vi": "Kho Điện Máy Chợ Trời", "mult": 1.75},
+	{"item_id": "heavy_safe", "client_vi": "Thợ Cắt Két Phế Liệu", "mult": 1.90},
+	{"item_id": "gold_statue", "client_vi": "Phòng Tranh Ngầm Quốc Tế", "mult": 2.00},
+	{"item_id": "gold_ring", "client_vi": "Tiệm Kim Hoàn Không Giấy", "mult": 1.75},
 ]
 
 var game_mode: int = GameMode.NORMAL
@@ -97,6 +123,11 @@ var has_insider_intel: bool = false
 var active_bounty_contract_id: String = ""
 var active_bounty_stake_peer_id: int = 1
 var active_bounty_stake_escrowed: int = 0
+var blackbay_orders: Array[Dictionary] = []
+var hideout_stash_items: Array[Dictionary] = []
+var collected_house_spare_keys: Dictionary = {}
+var collected_car_key_fobs: Dictionary = {}
+var revealed_house_intel: Dictionary = {}
 
 var _cycle_start_snapshot: Dictionary = {}
 var _clock_broadcast_accum: float = 0.0
@@ -105,6 +136,7 @@ var _applying_stealth_bonus_sale: bool = false
 var _arcade_rng: RandomNumberGenerator = RandomNumberGenerator.new()
 var _completed_heist_nights_in_campaign: int = 0
 var _pre_heist_smuggled_stolen_counts: Dictionary = {}
+var _blackbay_rotation_counter: int = 0
 
 
 func _init() -> void:
@@ -113,13 +145,39 @@ func _init() -> void:
 	current_night_stats = _make_fresh_night_stats("suburb_01")
 	base_quota_target = get_base_quota_for_cycle(0)
 	current_quota_target = compute_target_quota(base_quota_target, 1)
+	rotate_blackbay_orders(101)
 
 
 func _ready() -> void:
 	if NetworkManager != null:
 		NetworkManager.peer_list_changed.connect(_on_peer_list_changed)
+	if NoiseBus != null and not NoiseBus.noise_emitted.is_connected(_on_noise_bus_emitted):
+		NoiseBus.noise_emitted.connect(_on_noise_bus_emitted)
 	refresh_quota_target()
 	save_cycle_start_snapshot()
+
+
+func _on_noise_bus_emitted(
+	_world_pos: Vector3,
+	_radius: float,
+	source_type: String,
+	_source_peer_id: int
+) -> void:
+	if not is_in_heist_night:
+		return
+	if NetworkManager != null and not NetworkManager.is_host():
+		return
+	var s_low: String = source_type.strip_edges().to_lower()
+	if s_low in [
+		"door_break",
+		"door_broken",
+		"crowbar_pry",
+		"door_crowbar_pry",
+		"glass_shatter",
+		"window_shatter",
+		"atm_loud_pry",
+	]:
+		record_violence_or_destruction("door_broken", 1)
 
 
 func _process(delta: float) -> void:
@@ -194,6 +252,12 @@ func start_new_campaign(
 	active_bounty_contract_id = ""
 	active_bounty_stake_peer_id = 1
 	active_bounty_stake_escrowed = 0
+	hideout_stash_items.clear()
+	collected_house_spare_keys.clear()
+	collected_car_key_fobs.clear()
+	revealed_house_intel.clear()
+	_blackbay_rotation_counter = 0
+	rotate_blackbay_orders(101)
 	_completed_heist_nights_in_campaign = 0
 	_pre_heist_smuggled_stolen_counts.clear()
 
@@ -208,6 +272,7 @@ func start_new_campaign(
 	day_changed.emit(current_day_in_cycle, current_cycle_index)
 	wanted_stars_changed.emit(wanted_stars)
 	wanted_evasion_updated.emit(0, false, 0.0, 0.0)
+	hideout_stash_updated.emit(get_hideout_stash_items())
 	_sync_state_if_host()
 
 	if transition_to_hideout and NetworkManager != null:
@@ -344,6 +409,8 @@ func save_cycle_start_snapshot() -> void:
 		"van_armored_shelves_lv": van_armored_shelves_lv,
 		"van_field_radar_lv": van_field_radar_lv,
 		"van_quick_extract_lv": van_quick_extract_lv,
+		"hideout_stash_items": hideout_stash_items.duplicate(true),
+		"blackbay_orders": blackbay_orders.duplicate(true),
 		"profiles_snapshot": profiles_snap,
 	}
 
@@ -395,6 +462,19 @@ func rewind_to_cycle_start_snapshot() -> void:
 			typed_van.append((entry as Dictionary).duplicate(true))
 	van_cargo_manifest = typed_van
 
+	var saved_stash: Array = _cycle_start_snapshot.get("hideout_stash_items", []) as Array
+	var typed_stash: Array[Dictionary] = []
+	for s_entry: Variant in saved_stash:
+		if s_entry is Dictionary and typed_stash.size() < MAX_HIDEOUT_STASH_SLOTS:
+			var norm_s: Dictionary = _normalize_stash_entry_dict(s_entry as Dictionary)
+			if not norm_s.is_empty():
+				typed_stash.append(norm_s)
+	hideout_stash_items = typed_stash
+	collected_house_spare_keys.clear()
+	collected_car_key_fobs.clear()
+	revealed_house_intel.clear()
+	rotate_blackbay_orders()
+
 	if PlayerProfileStore != null:
 		var prof_snap: Dictionary = _cycle_start_snapshot.get("profiles_snapshot", {}) as Dictionary
 		PlayerProfileStore.restore_all_profiles_snapshot(prof_snap)
@@ -403,6 +483,7 @@ func rewind_to_cycle_start_snapshot() -> void:
 	day_changed.emit(current_day_in_cycle, current_cycle_index)
 	wanted_stars_changed.emit(wanted_stars)
 	wanted_evasion_updated.emit(0, false, 0.0, 0.0)
+	hideout_stash_updated.emit(get_hideout_stash_items())
 	quota_cycle_rewound.emit(current_cycle_index)
 	_sync_state_if_host()
 
@@ -437,6 +518,12 @@ func perform_hardcore_full_wipe() -> void:
 	active_bounty_contract_id = ""
 	active_bounty_stake_peer_id = 1
 	active_bounty_stake_escrowed = 0
+	hideout_stash_items.clear()
+	collected_house_spare_keys.clear()
+	collected_car_key_fobs.clear()
+	revealed_house_intel.clear()
+	_blackbay_rotation_counter = 0
+	rotate_blackbay_orders(101)
 	_completed_heist_nights_in_campaign = 0
 	_pre_heist_smuggled_stolen_counts.clear()
 
@@ -448,6 +535,7 @@ func perform_hardcore_full_wipe() -> void:
 	day_changed.emit(current_day_in_cycle, current_cycle_index)
 	wanted_stars_changed.emit(wanted_stars)
 	wanted_evasion_updated.emit(0, false, 0.0, 0.0)
+	hideout_stash_updated.emit(get_hideout_stash_items())
 	hardcore_wiped.emit()
 	_sync_state_if_host()
 
@@ -455,6 +543,7 @@ func perform_hardcore_full_wipe() -> void:
 func complete_day_and_evaluate_quota() -> String:
 	if current_day_in_cycle < DAYS_PER_CYCLE:
 		current_day_in_cycle += 1
+		rotate_blackbay_orders()
 		day_changed.emit(current_day_in_cycle, current_cycle_index)
 		_sync_state_if_host()
 		return "next_day"
@@ -464,6 +553,7 @@ func complete_day_and_evaluate_quota() -> String:
 		current_cycle_index += 1
 		current_day_in_cycle = 1
 		current_quota_progress = 0
+		rotate_blackbay_orders()
 		refresh_quota_target()
 		save_cycle_start_snapshot()
 		day_changed.emit(current_day_in_cycle, current_cycle_index)
@@ -506,6 +596,9 @@ func start_heist_night(map_id: String = "suburb_01") -> bool:
 	active_heist_map_id = map_id
 	night_elapsed_seconds = 0.0
 	_clock_broadcast_accum = 0.0
+	collected_house_spare_keys.clear()
+	collected_car_key_fobs.clear()
+	revealed_house_intel.clear()
 	current_night_stats = _make_fresh_night_stats(map_id)
 	has_pending_night_summary = false
 	if van_field_radar_lv >= 2 and not has_insider_intel:
@@ -666,6 +759,9 @@ func _finish_heist_and_return_to_hideout(reason: String, was_team_wipe: bool) ->
 	active_bounty_contract_id = ""
 	active_bounty_stake_peer_id = 1
 	active_bounty_stake_escrowed = 0
+	collected_house_spare_keys.clear()
+	collected_car_key_fobs.clear()
+	revealed_house_intel.clear()
 	if had_perk:
 		daily_perk_changed.emit("", false, 1)
 	if had_intel:
@@ -711,6 +807,12 @@ func _make_fresh_night_stats(map_id: String = "suburb_01") -> Dictionary:
 		"tactical_counterplays": 0,
 		"tactical_counterplay_kinds": [],
 		"armored_trucks_breached": 0,
+		"npcs_knocked_out": 0,
+		"npcs_eliminated": 0,
+		"doors_broken": 0,
+		"pickpockets_succeeded": 0,
+		"atms_skimmed": 0,
+		"cars_stripped": 0,
 		"condition_sum": 0.0,
 		"condition_count": 0,
 	}
@@ -771,28 +873,66 @@ func get_tactical_counterplay_count() -> int:
 	return maxi(int(current_night_stats.get("tactical_counterplays", 0)), 0)
 
 
+func _normalize_heist_stat_key(stat_key: String) -> String:
+	var k: String = stat_key.strip_edges()
+	if k in ["npc_ko", "knockout", "dog_ko", "npc_knocked_out"]:
+		return "npcs_knocked_out"
+	if k in ["npc_killed", "kill", "lethal", "eliminate", "npc_eliminated"]:
+		return "npcs_eliminated"
+	if k in ["door_broken", "window_shattered", "loud_pry", "breakable_door_broken"]:
+		return "doors_broken"
+	if k in ["pickpocket", "pickpocket_succeeded", "pickpockets_completed"]:
+		return "pickpockets_succeeded"
+	if k in ["atm_skimmed", "street_atm_skimmed", "atm_skims_completed"]:
+		return "atms_skimmed"
+	if k in ["car_stripped", "chop_shop_stripped", "car_strips_completed"]:
+		return "cars_stripped"
+	return k
+
+
+func record_violence_or_destruction(kind: String, amount: int = 1) -> void:
+	var norm_key: String = _normalize_heist_stat_key(kind)
+	if norm_key.is_empty():
+		return
+	record_heist_stat(norm_key, float(maxi(amount, 1)))
+
+
+func is_current_night_pure_ghost_eligible() -> bool:
+	if current_night_stats.is_empty():
+		return true
+	return (
+		int(current_night_stats.get("times_spotted", 0)) == 0
+		and int(current_night_stats.get("max_wanted_stars", 0)) == 0
+		and int(current_night_stats.get("npcs_knocked_out", 0)) == 0
+		and int(current_night_stats.get("npcs_eliminated", 0)) == 0
+		and int(current_night_stats.get("doors_broken", 0)) == 0
+		and int(current_night_stats.get("armored_trucks_breached", 0)) == 0
+	)
+
+
 func record_heist_stat(stat_key: String, delta_amount: float = 1.0) -> void:
-	if stat_key.is_empty():
+	var norm_key: String = _normalize_heist_stat_key(stat_key)
+	if norm_key.is_empty():
 		return
 	if NetworkManager != null and not NetworkManager.is_host():
 		if is_inside_tree() and multiplayer != null and multiplayer.multiplayer_peer != null:
-			_rpc_record_heist_stat.rpc_id(1, stat_key, delta_amount)
+			_rpc_record_heist_stat.rpc_id(1, norm_key, delta_amount)
 		return
 	if current_night_stats.is_empty():
 		current_night_stats = _make_fresh_night_stats(active_heist_map_id)
-	if stat_key == "condition_sum":
+	if norm_key == "condition_sum":
 		current_night_stats["condition_sum"] = maxf(
 			float(current_night_stats.get("condition_sum", 0.0)) + delta_amount,
 			0.0
 		)
-	elif stat_key == "max_wanted_stars":
+	elif norm_key == "max_wanted_stars":
 		current_night_stats["max_wanted_stars"] = maxi(
 			int(current_night_stats.get("max_wanted_stars", 0)),
 			int(round(delta_amount))
 		)
 	else:
-		current_night_stats[stat_key] = maxi(
-			int(current_night_stats.get(stat_key, 0)) + int(round(delta_amount)),
+		current_night_stats[norm_key] = maxi(
+			int(current_night_stats.get(norm_key, 0)) + int(round(delta_amount)),
 			0
 		)
 
@@ -901,7 +1041,9 @@ func _collect_unsold_extracted_stolen_loot() -> Dictionary:
 				var pre_heist: bool = (
 					("brought_before_heist" in item_obj and bool(item_obj.get("brought_before_heist")))
 					or ("prior_night_extracted" in item_obj and bool(item_obj.get("prior_night_extracted")))
+					or ("stashed_from_prior_night" in item_obj and bool(item_obj.get("stashed_from_prior_night")))
 					or (item_obj.has_meta("prior_night_extracted") and bool(item_obj.get_meta("prior_night_extracted")))
+					or (item_obj.has_meta("stashed_from_prior_night") and bool(item_obj.get_meta("stashed_from_prior_night")))
 				)
 				var counted_prior_night: bool = (
 					item_obj.has_meta("counted_in_prior_night")
@@ -925,6 +1067,7 @@ func _collect_unsold_extracted_stolen_loot() -> Dictionary:
 							counted_prior_night
 							or bool(p_dict.get("brought_before_heist", false))
 							or bool(p_dict.get("prior_night_extracted", false))
+							or bool(p_dict.get("stashed_from_prior_night", false))
 						)
 						if p_prior:
 							flagged_prior_counts[p_id] = int(flagged_prior_counts.get(p_id, 0)) + 1
@@ -975,6 +1118,7 @@ func _collect_unsold_extracted_stolen_loot() -> Dictionary:
 			var m_pre_heist: bool = (
 				bool(entry.get("brought_before_heist", false))
 				or bool(entry.get("prior_night_extracted", false))
+				or bool(entry.get("stashed_from_prior_night", false))
 			)
 			var m_stolen: bool = bool(entry.get("is_stolen_loot", GameRegistry.is_stolen_loot(m_item_id)))
 			if not m_stolen:
@@ -1006,7 +1150,11 @@ func _collect_unsold_extracted_stolen_loot() -> Dictionary:
 				if slot_id.is_empty() or not GameRegistry.is_stolen_loot(slot_id):
 					continue
 				var slot_meta: Dictionary = PlayerProfileStore.get_hotbar_slot_meta(pid, slot_idx)
-				if bool(slot_meta.get("brought_before_heist", false)) or bool(slot_meta.get("prior_night_extracted", false)):
+				if (
+					bool(slot_meta.get("brought_before_heist", false))
+					or bool(slot_meta.get("prior_night_extracted", false))
+					or bool(slot_meta.get("stashed_from_prior_night", false))
+				):
 					flagged_prior_counts[slot_id] = int(flagged_prior_counts.get(slot_id, 0)) + 1
 					continue
 				var hb_cond: float = clampf(float(slot_meta.get("condition_pct", 100.0)), 25.0, 100.0)
@@ -1022,7 +1170,11 @@ func _collect_unsold_extracted_stolen_loot() -> Dictionary:
 				var d_id: String = String(d_entry.get("item_id", ""))
 				if d_id.is_empty() or not GameRegistry.is_stolen_loot(d_id):
 					continue
-				if bool(d_entry.get("brought_before_heist", false)) or bool(d_entry.get("prior_night_extracted", false)):
+				if (
+					bool(d_entry.get("brought_before_heist", false))
+					or bool(d_entry.get("prior_night_extracted", false))
+					or bool(d_entry.get("stashed_from_prior_night", false))
+				):
 					flagged_prior_counts[d_id] = int(flagged_prior_counts.get(d_id, 0)) + 1
 					continue
 				var d_cond: float = clampf(float(d_entry.get("condition_pct", 100.0)), 25.0, 100.0)
@@ -1085,8 +1237,15 @@ func _finalize_night_summary(completed_map_id: String, reason: String, was_team_
 		avg_cond = clampf(cond_sum / float(cond_cnt), 0.0, 100.0)
 
 	var spotted_cnt: int = int(current_night_stats.get("times_spotted", 0))
+	var max_stars_cnt: int = int(current_night_stats.get("max_wanted_stars", 0))
 	var tactical_cnt: int = int(current_night_stats.get("tactical_counterplays", 0))
 	var trucks_breached_cnt: int = int(current_night_stats.get("armored_trucks_breached", 0))
+	var npcs_ko_cnt: int = int(current_night_stats.get("npcs_knocked_out", 0))
+	var npcs_elim_cnt: int = int(current_night_stats.get("npcs_eliminated", 0))
+	var doors_broken_cnt: int = int(current_night_stats.get("doors_broken", 0))
+	var pickpockets_cnt: int = int(current_night_stats.get("pickpockets_succeeded", 0))
+	var atms_skimmed_cnt: int = int(current_night_stats.get("atms_skimmed", 0))
+	var cars_stripped_cnt: int = int(current_night_stats.get("cars_stripped", 0))
 
 	var summary: Dictionary = {
 		"map_id": String(current_night_stats.get("map_id", completed_map_id)),
@@ -1097,13 +1256,24 @@ func _finalize_night_summary(completed_map_id: String, reason: String, was_team_
 		"loot_sold_or_secured_value": loot_val,
 		"items_stolen_count": items_cnt,
 		"times_spotted": spotted_cnt,
-		"max_wanted_stars": int(current_night_stats.get("max_wanted_stars", 0)),
+		"max_wanted_stars": max_stars_cnt,
 		"doors_lockpicked": int(current_night_stats.get("doors_lockpicked", 0)),
 		"safes_cracked": int(current_night_stats.get("safes_cracked", 0)),
 		"ac_gas_used": int(current_night_stats.get("ac_gas_used", 0)),
 		"tactical_counterplays": tactical_cnt,
 		"armored_trucks_breached": trucks_breached_cnt,
+		"npcs_knocked_out": npcs_ko_cnt,
+		"npcs_eliminated": npcs_elim_cnt,
+		"doors_broken": doors_broken_cnt,
+		"pickpockets_succeeded": pickpockets_cnt,
+		"atms_skimmed": atms_skimmed_cnt,
+		"cars_stripped": cars_stripped_cnt,
 		"avg_condition_pct": avg_cond,
+		"is_pure_ghost": false,
+		"pure_ghost_achieved": false,
+		"pure_ghost_bonus": 0,
+		"pure_ghost_bonus_pct": 0.0,
+		"perk_bonus": 0,
 		"stealth_bonus": 0,
 		"van_upgrade_bonus": 0,
 		"bounty_contract_id": active_bounty_contract_id,
@@ -1124,15 +1294,43 @@ func _finalize_night_summary(completed_map_id: String, reason: String, was_team_
 	summary["star_rating"] = rating
 
 	var stealth_bonus: int = 0
+	var pure_ghost_bonus: int = 0
+	var perk_bonus: int = 0
+	var zero_violence: bool = (
+		npcs_ko_cnt == 0
+		and npcs_elim_cnt == 0
+		and doors_broken_cnt == 0
+		and trucks_breached_cnt == 0
+	)
+	var is_pure_ghost: bool = (
+		not was_team_wipe
+		and reason != "morning_0700"
+		and items_cnt > 0
+		and loot_val > 0
+		and rating == "S"
+		and spotted_cnt == 0
+		and max_stars_cnt == 0
+		and zero_violence
+	)
 	# Award stealth bonus ONLY on proactive extraction (not morning_0700 timeout and not team_wipe)
-	# with items_stolen_count > 0, keeping 07:00 AM tests 100% exact while Early Retreat earns S/A bonus!
+	# with items_stolen_count > 0. Pure Ghost (+30%) REPLACES the lower flat $80 0-star bonus
+	# whenever 30% exceeds $80 (zero double-compounding!) while preserving $80 floor on small hauls.
 	if not was_team_wipe and reason != "morning_0700" and items_cnt > 0:
-		if rating == "S":
+		if is_pure_ghost:
+			pure_ghost_bonus = maxi(80, roundi(float(loot_val) * PURE_GHOST_BONUS_PCT))
+			stealth_bonus = pure_ghost_bonus
+		elif rating == "S":
 			stealth_bonus = 80
 		elif rating == "A":
 			stealth_bonus = 40
 		if active_daily_perk == "golden_fence" and (rating == "S" or rating == "A"):
-			stealth_bonus += 90
+			perk_bonus = 90
+			stealth_bonus += perk_bonus
+	summary["is_pure_ghost"] = is_pure_ghost
+	summary["pure_ghost_achieved"] = is_pure_ghost
+	summary["pure_ghost_bonus"] = pure_ghost_bonus
+	summary["pure_ghost_bonus_pct"] = PURE_GHOST_BONUS_PCT if is_pure_ghost else 0.0
+	summary["perk_bonus"] = perk_bonus
 	summary["daily_perk_used"] = active_daily_perk
 	if stealth_bonus > 0:
 		_applying_stealth_bonus_sale = true
@@ -1499,7 +1697,12 @@ func set_wanted_stars(stars: int) -> void:
 		_sync_state_if_host()
 
 
-func add_wanted_stars(delta_stars: int, min_floor: int = 0) -> int:
+func add_wanted_stars(delta_stars: int, min_floor_or_reason: Variant = 0) -> int:
+	var min_floor: int = (
+		int(min_floor_or_reason)
+		if (min_floor_or_reason is int or min_floor_or_reason is float)
+		else 0
+	)
 	if NetworkManager != null and not NetworkManager.is_host():
 		if is_inside_tree() and multiplayer.multiplayer_peer != null:
 			_rpc_request_add_wanted_stars.rpc_id(1, delta_stars, min_floor)
@@ -2405,7 +2608,9 @@ func sell_peer_duffle_items(peer_id: int = 1) -> int:
 		return 0
 	var popped_items: Array[Dictionary] = PlayerProfileStore.clear_duffle_items(peer_id)
 	var total_val: int = 0
-	var item_cnt: int = 0
+	var fresh_val: int = 0
+	var prior_val: int = 0
+	var fresh_item_cnt: int = 0
 	for entry: Dictionary in popped_items:
 		var d_id: String = String(entry.get("item_id", ""))
 		var def: ItemDef = GameRegistry.get_item(d_id)
@@ -2415,14 +2620,835 @@ func sell_peer_duffle_items(peer_id: int = 1) -> int:
 			register_collected_clue(def.special_clue_tag)
 		var d_cond: float = clampf(float(entry.get("condition_pct", 100.0)), 25.0, 100.0)
 		var d_boosted: bool = bool(entry.get("is_decoded_boosted", false))
-		total_val += GameRegistry.compute_effective_loot_value(d_id, d_cond, d_boosted)
-		record_item_condition_sample(d_cond)
-		item_cnt += 1
-	if total_val > 0:
-		process_loot_sale(total_val)
-		if is_in_heist_night and item_cnt > 1:
-			record_heist_stat("items_stolen_count", float(item_cnt - 1))
+		var item_v: int = GameRegistry.compute_effective_loot_value(d_id, d_cond, d_boosted)
+		var is_prior_d: bool = (
+			bool(entry.get("stashed_from_prior_night", false))
+			or bool(entry.get("prior_night_extracted", false))
+			or bool(entry.get("brought_before_heist", false))
+		)
+		total_val += item_v
+		if is_prior_d:
+			prior_val += item_v
+		else:
+			fresh_val += item_v
+			record_item_condition_sample(d_cond)
+			fresh_item_cnt += 1
+	if fresh_val > 0:
+		process_loot_sale(fresh_val)
+		if is_in_heist_night and fresh_item_cnt > 1:
+			record_heist_stat("items_stolen_count", float(fresh_item_cnt - 1))
+	if prior_val > 0:
+		var prev_flag: bool = _applying_stealth_bonus_sale
+		_applying_stealth_bonus_sale = true
+		process_loot_sale(prior_val)
+		_applying_stealth_bonus_sale = prev_flag
 	return total_val
+
+
+# --- Season 6: BlackBay 4-Order Client Board (1.75x-2.0x), 8-Slot Hideout Stash & Co-op Spare Keys / Intel ---
+
+func rotate_blackbay_orders(seed_hint: int = -1) -> Array[Dictionary]:
+	_blackbay_rotation_counter += 1
+	var rng: RandomNumberGenerator = RandomNumberGenerator.new()
+	if seed_hint >= 0:
+		rng.seed = seed_hint
+	else:
+		rng.seed = int(
+			(current_cycle_index + 1) * 7919
+			+ current_day_in_cycle * 1049
+			+ _blackbay_rotation_counter * 313
+		)
+
+	var chosen_specs: Array[Dictionary] = []
+	var used_ids: Dictionary = {}
+
+	# Guarantee 2 stripped car parts + 2 stolen valuables per 4-order rotation
+	var car_candidates: Array[Dictionary] = BLACKBAY_CAR_PART_POOL.duplicate(true)
+	for _pick_c: int in range(2):
+		if car_candidates.is_empty():
+			break
+		var c_idx: int = rng.randi_range(0, car_candidates.size() - 1)
+		var c_spec: Dictionary = car_candidates[c_idx]
+		car_candidates.remove_at(c_idx)
+		var cid: String = String(c_spec.get("item_id", ""))
+		if cid.is_empty() or used_ids.has(cid):
+			continue
+		if GameRegistry != null and not GameRegistry.is_stolen_loot(cid):
+			continue
+		used_ids[cid] = true
+		chosen_specs.append(c_spec)
+
+	var val_candidates: Array[Dictionary] = BLACKBAY_VALUABLE_POOL.duplicate(true)
+	while chosen_specs.size() < BLACKBAY_ORDER_COUNT and not val_candidates.is_empty():
+		var v_idx: int = rng.randi_range(0, val_candidates.size() - 1)
+		var v_spec: Dictionary = val_candidates[v_idx]
+		val_candidates.remove_at(v_idx)
+		var vid: String = String(v_spec.get("item_id", ""))
+		if vid.is_empty() or used_ids.has(vid):
+			continue
+		if GameRegistry != null and not GameRegistry.is_stolen_loot(vid):
+			continue
+		used_ids[vid] = true
+		chosen_specs.append(v_spec)
+
+	var built: Array[Dictionary] = []
+	for slot_i: int in range(chosen_specs.size()):
+		var spec: Dictionary = chosen_specs[slot_i]
+		var iid: String = String(spec.get("item_id", ""))
+		var mult: float = clampf(float(spec.get("mult", 1.85)), 1.75, 2.00)
+		var item_name: String = iid
+		var base_val: int = 100
+		if GameRegistry != null:
+			var def: ItemDef = GameRegistry.get_item(iid)
+			if def != null:
+				if not def.is_stolen_loot:
+					continue
+				item_name = def.display_name_vi
+				base_val = maxi(def.base_value, 1)
+		var target_payout: int = maxi(roundi(float(base_val) * mult), 1)
+		built.append({
+			"order_id": "bb_r%d_%d" % [_blackbay_rotation_counter, slot_i + 1],
+			"slot_index": slot_i,
+			"client_alias_vi": String(spec.get("client_vi", "Khách Hàng Ẩn Danh")).strip_edges(),
+			"item_id": iid,
+			"item_name_vi": item_name,
+			"base_value": base_val,
+			"multiplier": mult,
+			"target_payout": target_payout,
+			"fulfilled": false,
+			"fulfilled_by_peer": 0,
+			"paid_amount": 0,
+		})
+
+	blackbay_orders = built
+	blackbay_orders_updated.emit(get_blackbay_orders())
+	_sync_state_if_host()
+	return get_blackbay_orders()
+
+
+func get_blackbay_orders() -> Array[Dictionary]:
+	if blackbay_orders.is_empty():
+		rotate_blackbay_orders(101)
+	var out: Array[Dictionary] = []
+	for ord: Dictionary in blackbay_orders:
+		out.append(ord.duplicate(true))
+	return out
+
+
+func get_active_blackbay_orders() -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	for ord: Dictionary in get_blackbay_orders():
+		if not bool(ord.get("fulfilled", false)):
+			out.append(ord)
+	return out
+
+
+func is_blackbay_target_item(item_id: String) -> bool:
+	if item_id.is_empty() or GameRegistry == null or not GameRegistry.is_stolen_loot(item_id):
+		return false
+	for ord: Dictionary in blackbay_orders:
+		if not bool(ord.get("fulfilled", false)) and String(ord.get("item_id", "")) == item_id:
+			return true
+	return false
+
+
+func has_active_blackbay_order_for_item(item_id: String) -> bool:
+	return is_blackbay_target_item(item_id)
+
+
+func get_blackbay_multiplier_for_item(item_id: String) -> float:
+	if item_id.is_empty() or GameRegistry == null or not GameRegistry.is_stolen_loot(item_id):
+		return 1.0
+	var best_mult: float = 1.0
+	for ord: Dictionary in blackbay_orders:
+		if not bool(ord.get("fulfilled", false)) and String(ord.get("item_id", "")) == item_id:
+			var m: float = clampf(float(ord.get("multiplier", 1.85)), 1.75, 2.00)
+			if m > best_mult:
+				best_mult = m
+	return best_mult
+
+
+func get_blackbay_badge_text(item_id: String) -> String:
+	if not is_blackbay_target_item(item_id):
+		return ""
+	var mult: float = get_blackbay_multiplier_for_item(item_id)
+	return "[BLACKBAY x%.2f]" % mult
+
+
+func compute_blackbay_payout(
+	item_id: String,
+	condition_pct: float = 100.0,
+	is_decoded_boosted: bool = false
+) -> int:
+	if item_id.is_empty() or GameRegistry == null or not GameRegistry.is_stolen_loot(item_id):
+		return 0
+	var eff_val: int = GameRegistry.compute_effective_loot_value(item_id, condition_pct, is_decoded_boosted)
+	var mult: float = get_blackbay_multiplier_for_item(item_id)
+	return maxi(roundi(float(eff_val) * mult), 0)
+
+
+func fulfill_blackbay_order_with_entry(
+	item_entry: Dictionary,
+	peer_id: int = 1,
+	preferred_order_id: String = ""
+) -> Dictionary:
+	var item_id: String = String(item_entry.get("item_id", "")).strip_edges()
+	if item_id.is_empty() or GameRegistry == null:
+		return {"ok": false, "success": false, "reason": "empty_item_id", "payout": 0}
+	if not GameRegistry.is_stolen_loot(item_id):
+		return {"ok": false, "success": false, "reason": "shop_item_banned", "payout": 0}
+
+	var matched_idx: int = -1
+	var best_mult: float = 0.0
+	for idx: int in range(blackbay_orders.size()):
+		var ord: Dictionary = blackbay_orders[idx]
+		if bool(ord.get("fulfilled", false)) or String(ord.get("item_id", "")) != item_id:
+			continue
+		if not preferred_order_id.is_empty() and String(ord.get("order_id", "")) == preferred_order_id:
+			matched_idx = idx
+			break
+		var m: float = clampf(float(ord.get("multiplier", 1.85)), 1.75, 2.00)
+		if matched_idx < 0 or m > best_mult:
+			matched_idx = idx
+			best_mult = m
+
+	if matched_idx < 0:
+		return {"ok": false, "success": false, "reason": "no_matching_active_order", "payout": 0}
+
+	if NetworkManager != null and not NetworkManager.is_host():
+		var est_cond: float = clampf(float(item_entry.get("condition_pct", 100.0)), 25.0, 100.0)
+		var est_boost: bool = bool(item_entry.get("is_decoded_boosted", false))
+		var est_payout: int = compute_blackbay_payout(item_id, est_cond, est_boost)
+		if is_inside_tree() and multiplayer != null and multiplayer.multiplayer_peer != null:
+			_rpc_request_fulfill_blackbay_entry.rpc_id(1, item_entry, peer_id, preferred_order_id)
+		return {
+			"ok": true,
+			"success": true,
+			"order_id": String(blackbay_orders[matched_idx].get("order_id", "")),
+			"item_id": item_id,
+			"payout": est_payout,
+			"reason": "",
+		}
+
+	var matched_ord: Dictionary = blackbay_orders[matched_idx]
+	var mult_final: float = clampf(float(matched_ord.get("multiplier", 1.85)), 1.75, 2.00)
+	var cond_pct: float = clampf(float(item_entry.get("condition_pct", 100.0)), 25.0, 100.0)
+	var is_boosted: bool = bool(item_entry.get("is_decoded_boosted", false))
+	var base_eff: int = GameRegistry.compute_effective_loot_value(item_id, cond_pct, is_boosted)
+	var payout: int = maxi(roundi(float(base_eff) * mult_final), 1)
+	var is_prior_item: bool = (
+		bool(item_entry.get("stashed_from_prior_night", false))
+		or bool(item_entry.get("prior_night_extracted", false))
+		or bool(item_entry.get("brought_before_heist", false))
+	)
+
+	var def: ItemDef = GameRegistry.get_item(item_id)
+	if def != null and not def.special_clue_tag.is_empty():
+		register_collected_clue(def.special_clue_tag)
+
+	matched_ord["fulfilled"] = true
+	matched_ord["fulfilled_by_peer"] = peer_id
+	matched_ord["paid_amount"] = payout
+	blackbay_orders[matched_idx] = matched_ord
+
+	var prev_bonus_guard: bool = _applying_stealth_bonus_sale
+	if is_prior_item:
+		# Anti-laundering guard (#444 #4): prior-night stashed items pay full BlackBay Quota + Wallet cut
+		# WITHOUT inflating tonight's fresh stolen loot stats for Kingpin Contracts or Pure Ghost +30%!
+		_applying_stealth_bonus_sale = true
+	elif is_in_heist_night:
+		record_item_condition_sample(cond_pct)
+	var sale_res: Dictionary = process_loot_sale(payout)
+	_applying_stealth_bonus_sale = prev_bonus_guard
+
+	var ord_id: String = String(matched_ord.get("order_id", ""))
+	blackbay_order_fulfilled.emit(ord_id, item_id, payout, peer_id)
+	blackbay_orders_updated.emit(get_blackbay_orders())
+	_sync_state_if_host()
+	return {
+		"ok": true,
+		"success": true,
+		"order_id": ord_id,
+		"item_id": item_id,
+		"multiplier": mult_final,
+		"payout": payout,
+		"was_prior_night_item": is_prior_item,
+		"sale_result": sale_res,
+		"reason": "",
+	}
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _rpc_request_fulfill_blackbay_entry(
+	item_entry: Dictionary,
+	peer_id: int,
+	preferred_order_id: String
+) -> void:
+	if NetworkManager == null or not NetworkManager.is_host():
+		return
+	var sender: int = multiplayer.get_remote_sender_id() if is_inside_tree() and multiplayer != null else 0
+	var actual_peer: int = sender if sender > 0 else peer_id
+	fulfill_blackbay_order_with_entry(item_entry, actual_peer, preferred_order_id)
+
+
+func try_fulfill_blackbay_from_player_or_stash(order_id: String, peer_id: int = 1) -> Dictionary:
+	var target_idx: int = -1
+	for idx: int in range(blackbay_orders.size()):
+		var ord: Dictionary = blackbay_orders[idx]
+		if not bool(ord.get("fulfilled", false)) and (order_id.is_empty() or String(ord.get("order_id", "")) == order_id):
+			target_idx = idx
+			break
+	if target_idx < 0:
+		return {"ok": false, "success": false, "reason": "order_not_available", "payout": 0}
+
+	var req_item_id: String = String(blackbay_orders[target_idx].get("item_id", ""))
+	var req_order_id: String = String(blackbay_orders[target_idx].get("order_id", ""))
+	if req_item_id.is_empty() or GameRegistry == null or not GameRegistry.is_stolen_loot(req_item_id):
+		return {"ok": false, "success": false, "reason": "shop_item_banned", "payout": 0}
+
+	if NetworkManager != null and not NetworkManager.is_host():
+		if is_inside_tree() and multiplayer != null and multiplayer.multiplayer_peer != null:
+			_rpc_request_fulfill_blackbay_from_source.rpc_id(1, req_order_id, peer_id)
+		return {"ok": true, "success": true, "order_id": req_order_id, "item_id": req_item_id, "payout": compute_blackbay_payout(req_item_id), "reason": ""}
+
+	# 1. Check HideoutStash first
+	for s_idx: int in range(hideout_stash_items.size()):
+		var s_entry: Dictionary = hideout_stash_items[s_idx]
+		if String(s_entry.get("item_id", "")) == req_item_id:
+			var popped_stash: Dictionary = withdraw_hideout_stash_item(s_idx, false, peer_id)
+			var res_s: Dictionary = fulfill_blackbay_order_with_entry(popped_stash, peer_id, req_order_id)
+			res_s["source"] = "hideout_stash"
+			return res_s
+
+	# 2. Check Player Hotbar & Duffle
+	if PlayerProfileStore != null:
+		var hb_items: Array[String] = PlayerProfileStore.get_hotbar_items(peer_id)
+		for hb_idx: int in range(hb_items.size()):
+			if hb_items[hb_idx] == req_item_id:
+				var popped_hb: Dictionary = PlayerProfileStore.pop_hotbar_item_with_meta_at(peer_id, hb_idx)
+				var res_hb: Dictionary = fulfill_blackbay_order_with_entry(popped_hb, peer_id, req_order_id)
+				res_hb["source"] = "hotbar"
+				return res_hb
+
+		var d_items: Array[Dictionary] = PlayerProfileStore.get_duffle_items(peer_id)
+		for d_idx: int in range(d_items.size()):
+			if String(d_items[d_idx].get("item_id", "")) == req_item_id:
+				var chosen_d: Dictionary = d_items[d_idx].duplicate(true)
+				d_items.remove_at(d_idx)
+				PlayerProfileStore.set_duffle_items(peer_id, d_items)
+				var res_df: Dictionary = fulfill_blackbay_order_with_entry(chosen_d, peer_id, req_order_id)
+				res_df["source"] = "duffle"
+				return res_df
+
+		var carried_meta: Dictionary = PlayerProfileStore.get_carried_item_meta(peer_id)
+		if String(carried_meta.get("item_id", "")) == req_item_id:
+			var c_tree: SceneTree = _get_active_scene_tree()
+			if c_tree != null:
+				for p_node: Node in c_tree.get_nodes_in_group("players"):
+					if p_node == null or not is_instance_valid(p_node):
+						continue
+					var p_pid: int = int(p_node.get("peer_id")) if "peer_id" in p_node else p_node.get_multiplayer_authority()
+					if p_pid == peer_id and "carried_heavy_node" in p_node:
+						var h_obj: Variant = p_node.get("carried_heavy_node")
+						if h_obj is Node and is_instance_valid(h_obj as Node):
+							if "is_sold_or_consumed" in (h_obj as Node):
+								(h_obj as Node).set("is_sold_or_consumed", true)
+							(h_obj as Node).queue_free()
+							p_node.set("carried_heavy_node", null)
+			PlayerProfileStore.clear_carried_item_meta(peer_id)
+			var res_cr: Dictionary = fulfill_blackbay_order_with_entry(carried_meta, peer_id, req_order_id)
+			res_cr["source"] = "carried"
+			return res_cr
+
+	# 3. Check live TeamVan3D cargo (or van_cargo_manifest in Hideout/Heist)
+	var tree: SceneTree = _get_active_scene_tree()
+	if tree != null:
+		for van_node: Node in tree.get_nodes_in_group("team_van"):
+			if van_node == null or not is_instance_valid(van_node) or not van_node.has_method("get_cargo_items"):
+				continue
+			var cargo_list: Array = van_node.call("get_cargo_items") as Array
+			for c_var: Variant in cargo_list:
+				if not (c_var is Object):
+					continue
+				var c_obj: Object = c_var as Object
+				if c_obj == null or not is_instance_valid(c_obj):
+					continue
+				if "is_sold_or_consumed" in c_obj and bool(c_obj.get("is_sold_or_consumed")):
+					continue
+				var c_id: String = String(c_obj.get("item_id")) if "item_id" in c_obj else ""
+				if c_id != req_item_id:
+					continue
+				var v_entry: Dictionary = {
+					"item_id": c_id,
+					"condition_pct": clampf(float(c_obj.get("condition_pct")), 25.0, 100.0) if "condition_pct" in c_obj else 100.0,
+					"is_decoded_boosted": bool(c_obj.get("is_decoded_boosted")) if "is_decoded_boosted" in c_obj else false,
+					"brought_before_heist": ("brought_before_heist" in c_obj and bool(c_obj.get("brought_before_heist"))),
+					"prior_night_extracted": (
+						("prior_night_extracted" in c_obj and bool(c_obj.get("prior_night_extracted")))
+						or (c_obj.has_meta("prior_night_extracted") and bool(c_obj.get_meta("prior_night_extracted")))
+						or (c_obj.has_meta("counted_in_prior_night") and bool(c_obj.get_meta("counted_in_prior_night")))
+					),
+					"stashed_from_prior_night": (
+						("stashed_from_prior_night" in c_obj and bool(c_obj.get("stashed_from_prior_night")))
+						or (c_obj.has_meta("stashed_from_prior_night") and bool(c_obj.get_meta("stashed_from_prior_night")))
+					),
+				}
+				if "is_sold_or_consumed" in c_obj:
+					c_obj.set("is_sold_or_consumed", true)
+				if c_obj is Node:
+					(c_obj as Node).queue_free()
+				var res_v: Dictionary = fulfill_blackbay_order_with_entry(v_entry, peer_id, req_order_id)
+				res_v["source"] = "team_van"
+				return res_v
+
+	for m_idx: int in range(van_cargo_manifest.size()):
+		if String(van_cargo_manifest[m_idx].get("item_id", "")) == req_item_id:
+			var m_entry: Dictionary = van_cargo_manifest[m_idx].duplicate(true)
+			van_cargo_manifest.remove_at(m_idx)
+			var res_m: Dictionary = fulfill_blackbay_order_with_entry(m_entry, peer_id, req_order_id)
+			res_m["source"] = "van_manifest"
+			return res_m
+
+	# 4. Check live Hideout floor / SellZone / Van-side heavy & light WorldItem3Ds (#473 #7)
+	if tree != null:
+		var in_hideout_scene: bool = (not is_in_heist_night) or (not tree.get_nodes_in_group("hideout_map").is_empty())
+		for wi_node: Node in tree.get_nodes_in_group("world_item"):
+			if wi_node == null or not is_instance_valid(wi_node) or wi_node.is_queued_for_deletion():
+				continue
+			if "is_sold_or_consumed" in wi_node and bool(wi_node.get("is_sold_or_consumed")):
+				continue
+			var wi_id: String = String(wi_node.get("item_id")) if "item_id" in wi_node else ""
+			if wi_id != req_item_id:
+				continue
+			var wi_stolen: bool = (
+				bool(wi_node.get("is_stolen_loot"))
+				if "is_stolen_loot" in wi_node
+				else GameRegistry.is_stolen_loot(wi_id)
+			)
+			if not wi_stolen:
+				continue
+			var eligible_floor: bool = in_hideout_scene
+			if not eligible_floor and wi_node is Node3D:
+				var wi_pos: Vector3 = (wi_node as Node3D).global_position
+				for anchor_grp: String in ["team_van", "hydraulic_car_lift"]:
+					for anc: Node in tree.get_nodes_in_group(anchor_grp):
+						if anc is Node3D and is_instance_valid(anc) and wi_pos.distance_to((anc as Node3D).global_position) <= 9.5:
+							eligible_floor = true
+							break
+					if eligible_floor:
+						break
+			if not eligible_floor:
+				continue
+			var floor_entry: Dictionary = {
+				"item_id": wi_id,
+				"condition_pct": clampf(float(wi_node.get("condition_pct")), 25.0, 100.0) if "condition_pct" in wi_node else 100.0,
+				"is_decoded_boosted": bool(wi_node.get("is_decoded_boosted")) if "is_decoded_boosted" in wi_node else false,
+				"brought_before_heist": in_hideout_scene or ("brought_before_heist" in wi_node and bool(wi_node.get("brought_before_heist"))),
+				"prior_night_extracted": (
+					in_hideout_scene
+					or ("prior_night_extracted" in wi_node and bool(wi_node.get("prior_night_extracted")))
+					or (wi_node.has_meta("prior_night_extracted") and bool(wi_node.get_meta("prior_night_extracted")))
+					or (wi_node.has_meta("counted_in_prior_night") and bool(wi_node.get_meta("counted_in_prior_night")))
+				),
+				"stashed_from_prior_night": (
+					("stashed_from_prior_night" in wi_node and bool(wi_node.get("stashed_from_prior_night")))
+					or (wi_node.has_meta("stashed_from_prior_night") and bool(wi_node.get_meta("stashed_from_prior_night")))
+				),
+			}
+			if "is_sold_or_consumed" in wi_node:
+				wi_node.set("is_sold_or_consumed", true)
+			wi_node.queue_free()
+			var res_fl: Dictionary = fulfill_blackbay_order_with_entry(floor_entry, peer_id, req_order_id)
+			res_fl["source"] = "hideout_floor" if in_hideout_scene else "van_floor"
+			return res_fl
+
+	return {"ok": false, "success": false, "reason": "missing_item", "item_id": req_item_id, "payout": 0}
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _rpc_request_fulfill_blackbay_from_source(order_id: String, peer_id: int) -> void:
+	if NetworkManager == null or not NetworkManager.is_host():
+		return
+	var sender: int = multiplayer.get_remote_sender_id() if is_inside_tree() and multiplayer != null else 0
+	var actual_peer: int = sender if sender > 0 else peer_id
+	try_fulfill_blackbay_from_player_or_stash(order_id, actual_peer)
+
+
+func _normalize_stash_entry_dict(raw: Dictionary) -> Dictionary:
+	var item_id: String = String(raw.get("item_id", "")).strip_edges()
+	if item_id.is_empty() or GameRegistry == null or not GameRegistry.is_stolen_loot(item_id):
+		return {}
+	var def: ItemDef = GameRegistry.get_item(item_id)
+	var canonical_id: String = def.id if def != null else item_id
+	var cond_pct: float = clampf(float(raw.get("condition_pct", 100.0)), 25.0, 100.0)
+	var is_boosted: bool = bool(raw.get("is_decoded_boosted", false))
+	var hidden_bal: int = maxi(int(raw.get("hidden_balance", 0)), 0)
+	var eff_val: int = GameRegistry.compute_effective_loot_value(canonical_id, cond_pct, is_boosted)
+	return {
+		"item_id": canonical_id,
+		"item_name_vi": def.display_name_vi if def != null else canonical_id,
+		"is_heavy_two_hand": def.is_heavy() if def != null else false,
+		"condition_pct": cond_pct,
+		"is_decoded_boosted": is_boosted,
+		"hidden_balance": hidden_bal,
+		"effective_value": eff_val,
+		"stashed_from_prior_night": true,
+		"prior_night_extracted": true,
+		"brought_before_heist": true,
+	}
+
+
+func get_hideout_stash_capacity() -> int:
+	return MAX_HIDEOUT_STASH_SLOTS
+
+
+func get_hideout_stash_count() -> int:
+	return hideout_stash_items.size()
+
+
+func can_stash_item(item_id: String) -> bool:
+	if item_id.is_empty() or GameRegistry == null:
+		return false
+	if not GameRegistry.is_stolen_loot(item_id):
+		return false
+	return hideout_stash_items.size() < MAX_HIDEOUT_STASH_SLOTS
+
+
+func get_hideout_stash_items() -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	for idx: int in range(hideout_stash_items.size()):
+		var norm: Dictionary = _normalize_stash_entry_dict(hideout_stash_items[idx])
+		if norm.is_empty():
+			continue
+		var iid: String = String(norm.get("item_id", ""))
+		norm["slot_index"] = idx
+		norm["is_blackbay_match"] = is_blackbay_target_item(iid)
+		norm["blackbay_multiplier"] = get_blackbay_multiplier_for_item(iid)
+		norm["blackbay_payout"] = compute_blackbay_payout(
+			iid,
+			float(norm.get("condition_pct", 100.0)),
+			bool(norm.get("is_decoded_boosted", false))
+		)
+		out.append(norm)
+	return out
+
+
+func stash_hideout_item(
+	item_or_dict: Variant,
+	condition_pct: float = 100.0,
+	is_decoded_boosted: bool = false,
+	peer_id: int = 1
+) -> Dictionary:
+	var raw_dict: Dictionary = {}
+	if item_or_dict is String:
+		raw_dict = {
+			"item_id": String(item_or_dict),
+			"condition_pct": condition_pct,
+			"is_decoded_boosted": is_decoded_boosted,
+		}
+	elif item_or_dict is Dictionary:
+		raw_dict = (item_or_dict as Dictionary).duplicate(true)
+	elif item_or_dict is Object:
+		var obj: Object = item_or_dict as Object
+		if obj != null and is_instance_valid(obj) and "item_id" in obj:
+			raw_dict = {
+				"item_id": String(obj.get("item_id")),
+				"condition_pct": float(obj.get("condition_pct")) if "condition_pct" in obj else condition_pct,
+				"is_decoded_boosted": bool(obj.get("is_decoded_boosted")) if "is_decoded_boosted" in obj else is_decoded_boosted,
+				"hidden_balance": int(obj.get("hidden_balance")) if "hidden_balance" in obj else 0,
+			}
+
+	var check_id: String = String(raw_dict.get("item_id", "")).strip_edges()
+	if check_id.is_empty() or GameRegistry == null or not GameRegistry.is_stolen_loot(check_id):
+		return {"ok": false, "success": false, "reason": "not_stolen_loot", "stash_count": hideout_stash_items.size()}
+	if hideout_stash_items.size() >= MAX_HIDEOUT_STASH_SLOTS:
+		return {"ok": false, "success": false, "reason": "stash_full", "stash_count": hideout_stash_items.size()}
+
+	var norm: Dictionary = _normalize_stash_entry_dict(raw_dict)
+	if norm.is_empty():
+		return {"ok": false, "success": false, "reason": "invalid_item", "stash_count": hideout_stash_items.size()}
+
+	if NetworkManager != null and not NetworkManager.is_host():
+		if is_inside_tree() and multiplayer != null and multiplayer.multiplayer_peer != null:
+			_rpc_request_stash_hideout_item.rpc_id(1, norm, peer_id)
+		return {
+			"ok": true,
+			"success": true,
+			"slot_index": hideout_stash_items.size(),
+			"entry": norm.duplicate(true),
+			"stash_count": mini(hideout_stash_items.size() + 1, MAX_HIDEOUT_STASH_SLOTS),
+			"reason": "",
+		}
+
+	hideout_stash_items.append(norm)
+	var slot_idx: int = hideout_stash_items.size() - 1
+	var tree: SceneTree = _get_active_scene_tree()
+	if tree != null and tree.root != null:
+		var sfx_node: Node = tree.root.get_node_or_null("SfxManager")
+		if sfx_node != null and sfx_node.has_method("play_ui"):
+			sfx_node.call("play_ui", "pocket_stash", -2.5)
+	hideout_stash_updated.emit(get_hideout_stash_items())
+	_sync_state_if_host()
+	return {
+		"ok": true,
+		"success": true,
+		"slot_index": slot_idx,
+		"entry": norm.duplicate(true),
+		"stash_count": hideout_stash_items.size(),
+		"reason": "",
+	}
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _rpc_request_stash_hideout_item(entry: Dictionary, peer_id: int) -> void:
+	if NetworkManager == null or not NetworkManager.is_host():
+		return
+	var sender: int = multiplayer.get_remote_sender_id() if is_inside_tree() and multiplayer != null else 0
+	var actual_peer: int = sender if sender > 0 else peer_id
+	stash_hideout_item(entry, 100.0, false, actual_peer)
+
+
+func withdraw_hideout_stash_item(
+	slot_index: int = -1,
+	prefer_blackbay_match: bool = true,
+	peer_id: int = 1
+) -> Dictionary:
+	if hideout_stash_items.is_empty():
+		return {}
+
+	var chosen_idx: int = -1
+	if slot_index >= 0 and slot_index < hideout_stash_items.size():
+		chosen_idx = slot_index
+	elif prefer_blackbay_match:
+		var best_payout: int = -1
+		for idx: int in range(hideout_stash_items.size()):
+			var entry: Dictionary = hideout_stash_items[idx]
+			var iid: String = String(entry.get("item_id", ""))
+			if is_blackbay_target_item(iid):
+				var p: int = compute_blackbay_payout(
+					iid,
+					float(entry.get("condition_pct", 100.0)),
+					bool(entry.get("is_decoded_boosted", false))
+				)
+				if p > best_payout:
+					best_payout = p
+					chosen_idx = idx
+	if chosen_idx < 0:
+		chosen_idx = hideout_stash_items.size() - 1
+
+	var preview_entry: Dictionary = _normalize_stash_entry_dict(hideout_stash_items[chosen_idx])
+	if NetworkManager != null and not NetworkManager.is_host():
+		if is_inside_tree() and multiplayer != null and multiplayer.multiplayer_peer != null:
+			_rpc_request_withdraw_hideout_stash_item.rpc_id(1, chosen_idx, peer_id)
+		return preview_entry
+
+	var popped: Dictionary = _normalize_stash_entry_dict(hideout_stash_items[chosen_idx])
+	hideout_stash_items.remove_at(chosen_idx)
+	popped["stashed_from_prior_night"] = true
+	popped["prior_night_extracted"] = true
+	popped["brought_before_heist"] = true
+
+	var popped_id: String = String(popped.get("item_id", ""))
+	if is_in_heist_night and not popped_id.is_empty():
+		_pre_heist_smuggled_stolen_counts[popped_id] = int(_pre_heist_smuggled_stolen_counts.get(popped_id, 0)) + 1
+
+	hideout_stash_updated.emit(get_hideout_stash_items())
+	_sync_state_if_host()
+	return popped
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _rpc_request_withdraw_hideout_stash_item(slot_index: int, peer_id: int) -> void:
+	if NetworkManager == null or not NetworkManager.is_host():
+		return
+	var sender: int = multiplayer.get_remote_sender_id() if is_inside_tree() and multiplayer != null else 0
+	var actual_peer: int = sender if sender > 0 else peer_id
+	withdraw_hideout_stash_item(slot_index, false, actual_peer)
+
+
+func stash_peer_selected_hotbar_item(peer_id: int = 1, slot_index: int = -1) -> Dictionary:
+	if PlayerProfileStore == null or GameRegistry == null:
+		return {"ok": false, "success": false, "reason": "no_profile_store"}
+	if hideout_stash_items.size() >= MAX_HIDEOUT_STASH_SLOTS:
+		return {"ok": false, "success": false, "reason": "stash_full"}
+
+	var hb_items: Array[String] = PlayerProfileStore.get_hotbar_items(peer_id)
+	var target_slot: int = slot_index
+	if target_slot < 0 or target_slot >= hb_items.size():
+		var sel: int = PlayerProfileStore.get_selected_hotbar_slot(peer_id)
+		if sel >= 0 and sel < hb_items.size() and not hb_items[sel].is_empty() and GameRegistry.is_stolen_loot(hb_items[sel]):
+			target_slot = sel
+		else:
+			for idx: int in range(hb_items.size()):
+				if not hb_items[idx].is_empty() and GameRegistry.is_stolen_loot(hb_items[idx]):
+					target_slot = idx
+					break
+	if target_slot < 0 or target_slot >= hb_items.size() or hb_items[target_slot].is_empty():
+		return {"ok": false, "success": false, "reason": "no_stolen_loot_in_hotbar"}
+	if not GameRegistry.is_stolen_loot(hb_items[target_slot]):
+		return {"ok": false, "success": false, "reason": "not_stolen_loot"}
+
+	var meta: Dictionary = PlayerProfileStore.pop_hotbar_item_with_meta_at(peer_id, target_slot)
+	if meta.is_empty():
+		return {"ok": false, "success": false, "reason": "empty_slot"}
+	var res: Dictionary = stash_hideout_item(meta, 100.0, false, peer_id)
+	if not bool(res.get("ok", false)):
+		PlayerProfileStore.add_hotbar_item(peer_id, String(meta.get("item_id", "")), meta)
+	return res
+
+
+func withdraw_stash_to_peer_hotbar(peer_id: int = 1, stash_index: int = -1) -> Dictionary:
+	if PlayerProfileStore == null or GameRegistry == null:
+		return {"ok": false, "success": false, "reason": "no_profile_store"}
+	if hideout_stash_items.is_empty():
+		return {"ok": false, "success": false, "reason": "stash_empty"}
+	if not PlayerProfileStore.has_hotbar_free_slot(peer_id):
+		return {"ok": false, "success": false, "reason": "hotbar_full"}
+
+	var idx: int = stash_index if (stash_index >= 0 and stash_index < hideout_stash_items.size()) else (hideout_stash_items.size() - 1)
+	var candidate: Dictionary = hideout_stash_items[idx]
+	var cid: String = String(candidate.get("item_id", ""))
+	if GameRegistry.is_heavy_item(cid):
+		return {"ok": false, "success": false, "reason": "heavy_item_requires_locker", "item_id": cid}
+
+	var popped: Dictionary = withdraw_hideout_stash_item(idx, false, peer_id)
+	if popped.is_empty():
+		return {"ok": false, "success": false, "reason": "withdraw_failed"}
+	var slot_added: int = PlayerProfileStore.add_hotbar_item(peer_id, String(popped.get("item_id", "")), {
+		"condition_pct": float(popped.get("condition_pct", 100.0)),
+		"is_decoded_boosted": bool(popped.get("is_decoded_boosted", false)),
+		"hidden_balance": int(popped.get("hidden_balance", 0)),
+		"stashed_from_prior_night": true,
+		"prior_night_extracted": true,
+		"brought_before_heist": true,
+	})
+	if slot_added < 0:
+		stash_hideout_item(popped, 100.0, false, peer_id)
+		return {"ok": false, "success": false, "reason": "hotbar_full"}
+	return {"ok": true, "success": true, "item_id": cid, "hotbar_slot": slot_added, "entry": popped}
+
+
+func collect_house_spare_key(house_id: String, peer_id: int = 1) -> bool:
+	var clean_id: String = house_id.strip_edges().to_lower()
+	if clean_id.is_empty():
+		return false
+	if NetworkManager != null and not NetworkManager.is_host():
+		if is_inside_tree() and multiplayer != null and multiplayer.multiplayer_peer != null:
+			_rpc_request_collect_spare_key.rpc_id(1, clean_id, peer_id)
+		collected_house_spare_keys[clean_id] = true
+		return true
+
+	var was_new: bool = not bool(collected_house_spare_keys.get(clean_id, false))
+	collected_house_spare_keys[clean_id] = true
+	if was_new:
+		spare_key_collected.emit(clean_id, peer_id)
+	_sync_state_if_host()
+	return true
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _rpc_request_collect_spare_key(house_id: String, peer_id: int) -> void:
+	if NetworkManager == null or not NetworkManager.is_host():
+		return
+	var sender: int = multiplayer.get_remote_sender_id() if is_inside_tree() and multiplayer != null else 0
+	var actual_peer: int = sender if sender > 0 else peer_id
+	collect_house_spare_key(house_id, actual_peer)
+
+
+func has_house_spare_key(house_id: String) -> bool:
+	var clean_id: String = house_id.strip_edges().to_lower()
+	if clean_id.is_empty():
+		return false
+	return bool(collected_house_spare_keys.get(clean_id, false))
+
+
+func get_collected_spare_keys() -> Array[String]:
+	var out: Array[String] = []
+	for k: Variant in collected_house_spare_keys.keys():
+		if bool(collected_house_spare_keys[k]):
+			out.append(String(k))
+	out.sort()
+	return out
+
+
+func collect_car_key_fob(car_or_house_id: String = "any", _peer_id: int = 1) -> bool:
+	var clean_id: String = car_or_house_id.strip_edges().to_lower()
+	if clean_id.is_empty():
+		clean_id = "any"
+	collected_car_key_fobs[clean_id] = true
+	var meta_fobs: Dictionary = (
+		get_meta("collected_car_fobs") as Dictionary
+		if (has_meta("collected_car_fobs") and get_meta("collected_car_fobs") is Dictionary)
+		else {}
+	)
+	meta_fobs[clean_id] = true
+	meta_fobs[car_or_house_id.strip_edges()] = true
+	set_meta("collected_car_fobs", meta_fobs)
+	_sync_state_if_host()
+	return true
+
+
+func has_car_key_fob(car_or_house_id: String) -> bool:
+	var raw_key: String = car_or_house_id.strip_edges()
+	var clean_id: String = raw_key.to_lower()
+	if bool(collected_car_key_fobs.get("any", false)) or (not clean_id.is_empty() and bool(collected_car_key_fobs.get(clean_id, false))):
+		return true
+	if has_meta("collected_car_fobs") and get_meta("collected_car_fobs") is Dictionary:
+		var fobs_d: Dictionary = get_meta("collected_car_fobs") as Dictionary
+		if bool(fobs_d.get("any", false)) or bool(fobs_d.get(raw_key, false)) or bool(fobs_d.get(clean_id, false)):
+			return true
+	return false
+
+
+func reveal_house_intel(house_id: String, intel_data: Dictionary = {}) -> void:
+	var clean_id: String = house_id.strip_edges().to_lower()
+	if clean_id.is_empty():
+		return
+	if NetworkManager != null and not NetworkManager.is_host():
+		if is_inside_tree() and multiplayer != null and multiplayer.multiplayer_peer != null:
+			_rpc_request_reveal_house_intel.rpc_id(1, clean_id, intel_data)
+		var local_merged: Dictionary = get_revealed_house_intel(clean_id)
+		for ik: Variant in intel_data.keys():
+			local_merged[String(ik)] = intel_data[ik]
+		local_merged["house_id"] = clean_id
+		local_merged["revealed"] = true
+		revealed_house_intel[clean_id] = local_merged
+		return
+
+	var merged: Dictionary = get_revealed_house_intel(clean_id)
+	for k: Variant in intel_data.keys():
+		merged[String(k)] = intel_data[k]
+	merged["house_id"] = clean_id
+	merged["revealed"] = true
+	revealed_house_intel[clean_id] = merged
+	house_intel_revealed.emit(clean_id, merged.duplicate(true))
+	_sync_state_if_host()
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _rpc_request_reveal_house_intel(house_id: String, intel_data: Dictionary) -> void:
+	if NetworkManager != null and NetworkManager.is_host():
+		reveal_house_intel(house_id, intel_data)
+
+
+func is_house_intel_revealed(house_id: String) -> bool:
+	var clean_id: String = house_id.strip_edges().to_lower()
+	if clean_id.is_empty() or not revealed_house_intel.has(clean_id):
+		return false
+	var entry: Variant = revealed_house_intel.get(clean_id)
+	if entry is Dictionary:
+		return bool((entry as Dictionary).get("revealed", true))
+	return bool(entry)
+
+
+func get_revealed_house_intel(house_id: String) -> Dictionary:
+	var clean_id: String = house_id.strip_edges().to_lower()
+	if clean_id.is_empty() or not revealed_house_intel.has(clean_id):
+		return {}
+	var entry: Variant = revealed_house_intel.get(clean_id)
+	if entry is Dictionary:
+		return (entry as Dictionary).duplicate(true)
+	return {"house_id": clean_id, "revealed": bool(entry)}
 
 
 # --- Multiplayer State Sync ---
@@ -2461,6 +3487,10 @@ func _sync_state_if_host() -> void:
 			"active_bounty_contract_id": active_bounty_contract_id,
 			"active_bounty_stake_peer_id": active_bounty_stake_peer_id,
 			"active_bounty_stake_escrowed": active_bounty_stake_escrowed,
+			"blackbay_orders": blackbay_orders,
+			"hideout_stash_items": hideout_stash_items,
+			"collected_house_spare_keys": collected_house_spare_keys,
+			"revealed_house_intel": revealed_house_intel,
 		})
 
 
@@ -2528,6 +3558,42 @@ func _rpc_sync_session_state(state: Dictionary) -> void:
 		insider_intel_changed.emit(has_insider_intel)
 	if active_bounty_contract_id != prev_contract:
 		bounty_contract_changed.emit(active_bounty_contract_id, active_bounty_stake_peer_id)
+
+	if state.has("blackbay_orders") and state["blackbay_orders"] is Array:
+		var raw_bb: Array = state["blackbay_orders"] as Array
+		var synced_bb: Array[Dictionary] = []
+		for bb_e: Variant in raw_bb:
+			if bb_e is Dictionary:
+				synced_bb.append((bb_e as Dictionary).duplicate(true))
+		blackbay_orders = synced_bb
+		blackbay_orders_updated.emit(get_blackbay_orders())
+
+	if state.has("hideout_stash_items") and state["hideout_stash_items"] is Array:
+		var raw_st: Array = state["hideout_stash_items"] as Array
+		var synced_st: Array[Dictionary] = []
+		for st_e: Variant in raw_st:
+			if st_e is Dictionary and synced_st.size() < MAX_HIDEOUT_STASH_SLOTS:
+				var norm_st: Dictionary = _normalize_stash_entry_dict(st_e as Dictionary)
+				if not norm_st.is_empty():
+					synced_st.append(norm_st)
+		hideout_stash_items = synced_st
+		hideout_stash_updated.emit(get_hideout_stash_items())
+
+	if state.has("collected_house_spare_keys") and state["collected_house_spare_keys"] is Dictionary:
+		var prev_keys: Dictionary = collected_house_spare_keys.duplicate(true)
+		collected_house_spare_keys = (state["collected_house_spare_keys"] as Dictionary).duplicate(true)
+		for hk: Variant in collected_house_spare_keys.keys():
+			var hk_str: String = String(hk)
+			if bool(collected_house_spare_keys[hk]) and not bool(prev_keys.get(hk_str, false)):
+				spare_key_collected.emit(hk_str, 1)
+
+	if state.has("revealed_house_intel") and state["revealed_house_intel"] is Dictionary:
+		var prev_hi: Dictionary = revealed_house_intel.duplicate(true)
+		revealed_house_intel = (state["revealed_house_intel"] as Dictionary).duplicate(true)
+		for ik: Variant in revealed_house_intel.keys():
+			var ik_str: String = String(ik)
+			if not prev_hi.has(ik_str) and revealed_house_intel[ik] is Dictionary:
+				house_intel_revealed.emit(ik_str, (revealed_house_intel[ik] as Dictionary).duplicate(true))
 
 	quota_updated.emit(current_quota_progress, current_quota_target)
 	day_changed.emit(current_day_in_cycle, current_cycle_index)

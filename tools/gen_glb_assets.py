@@ -5879,7 +5879,482 @@ def gen_prop_street_sign_post(out_path: Path) -> int:
 
 
 # =============================================================================
-# 7. Asset Manifest (54 Models), Strict glTF 2.0 Binary Validator (--verify) & CLI
+# 6K. Season 6 Wave T1 — Thief Simulator 2 x Crime Simulator (10 New Models)
+# =============================================================================
+
+def gen_tool_recon_drone(out_path: Path) -> int:
+    """
+    tools/recon_drone.glb
+    Compact tactical "Neon Bot" quadcopter recon drone (~0.34m W x 0.11m H x 0.34m L,
+    landing skids touching Y=0.0, front -Z):
+    Nodes: DroneBody, CameraGimbal, RotorFL, RotorFR, RotorRL, RotorRR.
+    """
+    scene = GLTFSceneBuilder("ReconDrone")
+
+    body = MeshBuilder("DroneBodyMesh")
+    # Twin rubberized landing skids grounded at exact Y=0.000
+    for sx in (-1, +1):
+        body.add_box((0.016, 0.010, 0.19), "rubber_black", center=(0.072 * sx, 0.005, 0.0))
+        for sz in (-0.06, +0.06):
+            body.add_box((0.012, 0.036, 0.014), "gunmetal", center=(0.070 * sx, 0.024, sz))
+    # Faceted stealth carbon-gunmetal central fuselage + battery pack + cyan neon telemetry strips
+    body.add_tapered_box((0.11, 0.19), (0.095, 0.16), 0.032, "cast_iron", base_center=(0.0, 0.036, 0.0))
+    body.add_tapered_box((0.095, 0.16), (0.072, 0.12), 0.022, "gunmetal", base_center=(0.0, 0.068, -0.005))
+    body.add_box((0.056, 0.020, 0.088), "kevlar_olive", center=(0.0, 0.088, +0.018))  # Swappable LiPo battery
+    body.add_box((0.044, 0.006, 0.014), "phosphor_green_soft", center=(0.0, 0.099, +0.036))  # Battery LED bar
+    body.add_box((0.076, 0.008, 0.008), "emissive_cyan", center=(0.0, 0.062, -0.084))  # Front neon visor bar
+    body.add_box((0.052, 0.008, 0.008), "emissive_red", center=(0.0, 0.058, +0.086))  # Rear tail marker
+    # 4 X-frame carbon folding rotor arms + brushless motor pods + ducted prop guards
+    rotor_coords = [
+        ("RotorFL", (-0.115, 0.074, -0.115), +45.0),
+        ("RotorFR", (+0.115, 0.074, -0.115), -45.0),
+        ("RotorRL", (-0.115, 0.074, +0.115), -45.0),
+        ("RotorRR", (+0.115, 0.074, +0.115), +45.0),
+    ]
+    for _, (rx, ry, rz), yaw_deg in rotor_coords:
+        arm_xf = mat4_trs(pos=(rx * 0.55, 0.058, rz * 0.55), rot_deg=(0.0, yaw_deg, 0.0))
+        body.add_box((0.018, 0.012, 0.145), "gunmetal", center=(0.0, 0.0, 0.0), xform=arm_xf)
+        body.add_cylinder(0.018, 0.016, 0.022, "cast_iron", segments=10, base_center=(rx, 0.052, rz))
+        body.add_torus(0.062, 0.0045, "rubber_black", center=(rx, 0.070, rz), major_segs=12, minor_segs=5)
+    d_idx = scene.add_node("DroneBody", mesh=body)
+
+    # Under-nose stabilized micro optical gimbal facing -Z + Sonic Chirp piezo horn
+    gimbal = MeshBuilder("CameraGimbalMesh")
+    gimbal.add_box((0.036, 0.022, 0.024), "gunmetal", center=(0.0, -0.006, 0.0))
+    gimbal.add_uv_sphere(0.018, "cast_iron", center=(0.0, -0.016, -0.006), segments=10, rings_count=5)
+    lens_xf = mat4_trs(pos=(0.0, -0.016, -0.020), rot_deg=(-90.0, 0.0, 0.0))
+    gimbal.add_cylinder(0.011, 0.010, 0.008, "chrome_trim", segments=10, base_center=(0.0, 0.0, 0.0), xform=lens_xf)
+    gimbal.add_cylinder(0.008, 0.008, 0.009, "emissive_cyan", segments=10, base_center=(0.0, 0.001, 0.0), xform=lens_xf)
+    scene.add_node("CameraGimbal", mesh=gimbal, parent=d_idx, translation=(0.0, 0.042, -0.074))
+
+    # 4 individually animatable twin-blade rotors
+    for rname, rpos, _ in rotor_coords:
+        rot = MeshBuilder(f"{rname}Mesh")
+        rot.add_cylinder(0.008, 0.006, 0.010, "chrome_trim", segments=8, base_center=(0.0, 0.0, 0.0))
+        rot.add_box((0.108, 0.003, 0.014), "appliance_white", center=(0.0, 0.005, 0.0))
+        rot.add_box((0.014, 0.003, 0.108), "phosphor_cyan_soft", center=(0.0, 0.006, 0.0))
+        scene.add_node(rname, mesh=rot, parent=d_idx, translation=rpos)
+
+    return scene.save(out_path)
+
+
+def gen_tool_signal_cloner(out_path: Path) -> int:
+    """
+    tools/signal_cloner.glb
+    Handheld rolling-code RF Key-Fob Signal Relay Cloner (~0.14m W x 0.07m H x 0.28m L,
+    grounded Y=0.0, directional Yagi antenna forward -Z):
+    Nodes: ClonerBody, SignalScreen, YagiAntenna.
+    """
+    scene = GLTFSceneBuilder("SignalCloner")
+
+    body = MeshBuilder("ClonerBodyMesh")
+    # Ruggedized pistol-grip / palm RF scanner chassis resting at Y=0.000
+    body.add_tapered_box((0.092, 0.155), (0.086, 0.148), 0.036, "gunmetal", base_center=(0.0, 0.0, +0.02))
+    body.add_box((0.098, 0.026, 0.115), "rubber_black", center=(0.0, 0.018, +0.035))  # Side rubber grip bumpers
+    body.add_box((0.032, 0.008, 0.022), "cloth_crimson", center=(-0.022, 0.038, +0.065))  # CLONE trigger button
+    body.add_box((0.024, 0.008, 0.022), "ziptie_yellow", center=(+0.020, 0.038, +0.065))  # FREQ scan button
+    # SMA brass RF coaxial bulkhead connectors on front nose (-Z)
+    sma_xf = mat4_trs(pos=(0.0, 0.020, -0.058), rot_deg=(-90.0, 0.0, 0.0))
+    body.add_cylinder(0.010, 0.010, 0.018, "gold_shiny", segments=8, base_center=(0.0, 0.0, 0.0), xform=sma_xf)
+    c_idx = scene.add_node("ClonerBody", mesh=body)
+
+    scr = MeshBuilder("SignalScreenMesh")
+    scr.add_box((0.072, 0.006, 0.064), "glass_dark", center=(0.0, 0.038, +0.004))
+    scr.add_box((0.064, 0.007, 0.054), "phosphor_cyan_soft", center=(0.0, 0.039, +0.004))
+    for wx, wh in ((-0.020, 0.016), (-0.007, 0.034), (+0.006, 0.026), (+0.019, 0.040)):
+        scr.add_box((0.006, 0.008, wh), "emissive_green", center=(wx, 0.040, +0.004))
+    scene.add_node("SignalScreen", mesh=scr, parent=c_idx)
+
+    ant = MeshBuilder("YagiAntennaMesh")
+    # Forward-pointing (-Z) planar PCB directional Yagi-Uda dipole array for window RF capture
+    ant.add_box((0.026, 0.006, 0.135), "card_vip_blue", center=(0.0, 0.020, -0.135))
+    for az, aw in ((-0.088, 0.136), (-0.122, 0.114), (-0.156, 0.094), (-0.188, 0.076)):
+        ant.add_box((aw, 0.007, 0.010), "copper_metallic", center=(0.0, 0.021, az))
+    ant.add_uv_sphere(0.008, "emissive_cyan", center=(0.0, 0.022, -0.200), segments=8, rings_count=4)
+    scene.add_node("YagiAntenna", mesh=ant, parent=c_idx)
+
+    return scene.save(out_path)
+
+
+def gen_tool_micro_camera(out_path: Path) -> int:
+    """
+    tools/micro_camera.glb
+    Plantable magnetic spy Micro-Camera for mailboxes/porch posts (~0.085m W x 0.072m H x 0.095m L,
+    grounded Y=0.0, wide-angle pinhole lens facing -Z):
+    Nodes: CamHousing, MagneticMount, PinholeLens.
+    """
+    scene = GLTFSceneBuilder("MicroCamera")
+
+    mount = MeshBuilder("MagneticMountMesh")
+    # Neodymium dual-magnet base disc grounded at Y=0.000 + articulated mini ball-joint neck
+    mount.add_cylinder(0.036, 0.034, 0.010, "cast_iron", segments=12, base_center=(0.0, 0.0, +0.006))
+    mount.add_torus(0.034, 0.003, "chrome_trim", center=(0.0, 0.005, +0.006), major_segs=12, minor_segs=5)
+    mount.add_cylinder(0.010, 0.009, 0.016, "gunmetal", segments=8, base_center=(0.0, 0.010, +0.006))
+    mount.add_uv_sphere(0.011, "steel_bright", center=(0.0, 0.027, +0.006), segments=8, rings_count=4)
+    m_idx = scene.add_node("MagneticMount", mesh=mount)
+
+    cam = MeshBuilder("CamHousingMesh")
+    # Matte-black stealth cube housing + stubby 2.4GHz whip antenna + status micro-LED
+    cam.add_tapered_box((0.056, 0.062), (0.050, 0.056), 0.040, "rubber_black", base_center=(0.0, 0.030, 0.0))
+    cam.add_box((0.046, 0.006, 0.038), "gunmetal", center=(0.0, 0.071, +0.002))
+    cam.add_cylinder(0.0035, 0.0025, 0.034, "rubber_black", segments=6, base_center=(+0.018, 0.070, +0.018))
+    cam.add_uv_sphere(0.0045, "emissive_green", center=(-0.016, 0.058, -0.031), segments=6, rings_count=4)
+    c_idx = scene.add_node("CamHousing", mesh=cam, parent=m_idx)
+
+    lens = MeshBuilder("PinholeLensMesh")
+    l_xf = mat4_trs(pos=(0.0, 0.049, -0.030), rot_deg=(-90.0, 0.0, 0.0))
+    lens.add_cylinder(0.017, 0.015, 0.012, "gunmetal", segments=12, base_center=(0.0, 0.0, 0.0), xform=l_xf)
+    lens.add_cylinder(0.013, 0.013, 0.014, "glass_dark", segments=12, base_center=(0.0, 0.001, 0.0), xform=l_xf)
+    lens.add_uv_sphere(0.006, "phosphor_cyan_soft", center=(0.0, 0.049, -0.043), segments=8, rings_count=4)
+    scene.add_node("PinholeLens", mesh=lens, parent=c_idx)
+
+    return scene.save(out_path)
+
+
+def gen_loot_car_v8_engine(out_path: Path) -> int:
+    """
+    loot/car_v8_engine.glb
+    Stripped Luxury GT Twin-Cam V8 Engine Block (Heavy 2-Hand Loot, ~0.56m W x 0.48m H x 0.58m L,
+    oil-pan skid grounded at Y=0.0, pulley belt front -Z):
+    Nodes: EngineBlock, IntakeBlower, ExhaustHeaders.
+    """
+    scene = GLTFSceneBuilder("CarV8Engine")
+
+    blk = MeshBuilder("EngineBlockMesh")
+    # Deep cast-iron oil sump pan grounded at Y=0.000 + lower crankcase + front serpentine pulleys (-Z)
+    blk.add_tapered_box((0.28, 0.46), (0.34, 0.50), 0.11, "cast_iron", base_center=(0.0, 0.0, 0.0))
+    blk.add_box((0.32, 0.14, 0.48), "gunmetal", center=(0.0, 0.18, 0.0))
+    # Left & Right 45-degree V8 cylinder banks + crimson anodized valve covers!
+    for sx in (-1, +1):
+        bank_xf = mat4_trs(pos=(0.11 * sx, 0.24, 0.0), rot_deg=(0.0, 0.0, -36.0 * sx))
+        blk.add_box((0.15, 0.16, 0.46), "aluminum_sleek", center=(0.0, 0.04, 0.0), xform=bank_xf)
+        blk.add_tapered_box((0.14, 0.44), (0.12, 0.42), 0.055, "car_crimson_metallic", base_center=(0.0, 0.12, 0.0), xform=bank_xf)
+        blk.add_cylinder(0.020, 0.020, 0.022, "chrome_trim", segments=8, base_center=(0.0, 0.175, -0.14), xform=bank_xf)
+    # Front (-Z) crankshaft harmonic damper, alternator & belt pulleys + Rear (+Z) flywheel bellhousing
+    p_xf = mat4_trs(pos=(0.0, 0.15, -0.25), rot_deg=(-90.0, 0.0, 0.0))
+    blk.add_cylinder(0.078, 0.078, 0.032, "cast_iron", segments=12, base_center=(0.0, 0.0, 0.0), xform=p_xf)
+    blk.add_cylinder(0.042, 0.042, 0.038, "chrome_trim", segments=10, base_center=(0.0, 0.002, 0.0), xform=p_xf)
+    for px, py in ((-0.11, 0.27), (+0.11, 0.27)):
+        ap_xf = mat4_trs(pos=(px, py, -0.248), rot_deg=(-90.0, 0.0, 0.0))
+        blk.add_cylinder(0.046, 0.046, 0.028, "aluminum_sleek", segments=10, base_center=(0.0, 0.0, 0.0), xform=ap_xf)
+    blk.add_box((0.24, 0.024, 0.022), "rubber_black", center=(0.0, 0.27, -0.26))
+    bell_xf = mat4_trs(pos=(0.0, 0.17, +0.24), rot_deg=(+90.0, 0.0, 0.0))
+    blk.add_cylinder(0.145, 0.125, 0.055, "gunmetal", segments=12, base_center=(0.0, 0.0, 0.0), xform=bell_xf)
+    e_idx = scene.add_node("EngineBlock", mesh=blk)
+
+    # Top supercharger / twin-plenum intake manifold + triple butterfly throttle scoop (-Z)
+    blower = MeshBuilder("IntakeBlowerMesh")
+    blower.add_tapered_box((0.22, 0.42), (0.19, 0.38), 0.075, "aluminum_sleek", base_center=(0.0, 0.32, -0.01))
+    for rx in (-0.065, -0.022, +0.022, +0.065):
+        blower.add_box((0.014, 0.018, 0.36), "chrome_trim", center=(rx, 0.402, -0.01))
+    blower.add_tapered_box((0.18, 0.16), (0.20, 0.14), 0.058, "chrome_trim", base_center=(0.0, 0.40, -0.10))
+    for bx in (-0.052, 0.0, +0.052):
+        th_xf = mat4_trs(pos=(bx, 0.43, -0.172), rot_deg=(-90.0, 0.0, 0.0))
+        blower.add_cylinder(0.022, 0.020, 0.016, "crowbar_red", segments=10, base_center=(0.0, 0.0, 0.0), xform=th_xf)
+    scene.add_node("IntakeBlower", mesh=blower, parent=e_idx)
+
+    # 8 copper-bronze tubular exhaust header runners (4 per side) sweeping into dual collector pipes
+    hdr = MeshBuilder("ExhaustHeadersMesh")
+    for sx in (-1, +1):
+        for hz in (-0.15, -0.05, +0.05, +0.15):
+            r_xf = mat4_trs(pos=(0.235 * sx, 0.24, hz), rot_deg=(0.0, 0.0, -65.0 * sx))
+            hdr.add_cylinder(0.019, 0.018, 0.095, "copper_metallic", segments=8, base_center=(0.0, 0.0, 0.0), xform=r_xf)
+        c_xf = mat4_trs(pos=(0.265 * sx, 0.19, -0.18), rot_deg=(+90.0, 0.0, 0.0))
+        hdr.add_cylinder(0.028, 0.028, 0.38, "copper_metallic", segments=10, base_center=(0.0, 0.0, 0.0), xform=c_xf)
+    scene.add_node("ExhaustHeaders", mesh=hdr, parent=e_idx)
+
+    return scene.save(out_path)
+
+
+def gen_loot_car_turbo_kit(out_path: Path) -> int:
+    """
+    loot/car_turbo_kit.glb
+    Stripped Twin-Scroll Turbocharger & Anodized Wastegate Kit (~0.30m W x 0.22m H x 0.26m L,
+    mounting flange grounded at Y=0.0, intake turbine mouth facing -Z):
+    Nodes: TurbineSnail, CompressorWheel, IntercoolerPipe.
+    """
+    scene = GLTFSceneBuilder("CarTurboKit")
+
+    snail = MeshBuilder("TurbineSnailMesh")
+    # T4 steel manifold mounting flange grounded at Y=0.000
+    snail.add_box((0.14, 0.018, 0.11), "cast_iron", center=(-0.03, 0.009, +0.04))
+    snail.add_box((0.10, 0.045, 0.075), "cast_iron", center=(-0.03, 0.040, +0.04))
+    # Cold-side polished aluminum compressor snail (-Z) + Hot-side bronze-iron exhaust volute (+Z)
+    cold_xf = mat4_trs(pos=(-0.03, 0.115, -0.025), rot_deg=(+90.0, 0.0, 0.0))
+    snail.add_torus(0.068, 0.032, "aluminum_sleek", center=(0.0, 0.0, 0.0), major_segs=14, minor_segs=8, xform=cold_xf)
+    snail.add_cylinder(0.056, 0.050, 0.048, "chrome_trim", segments=12, base_center=(0.0, -0.042, 0.0), xform=cold_xf)
+    hot_xf = mat4_trs(pos=(-0.03, 0.115, +0.055), rot_deg=(+90.0, 0.0, 0.0))
+    snail.add_torus(0.062, 0.028, "copper_metallic", center=(0.0, 0.0, 0.0), major_segs=14, minor_segs=7, xform=hot_xf)
+    snail.add_cylinder(0.038, 0.038, 0.060, "gunmetal", segments=10, base_center=(0.0, -0.030, 0.0), xform=hot_xf)
+    t_idx = scene.add_node("TurbineSnail", mesh=snail)
+
+    # Visible anodized crimson/gold impeller blades inside the front (-Z) intake bellmouth!
+    wheel = MeshBuilder("CompressorWheelMesh")
+    w_xf = mat4_trs(pos=(-0.03, 0.115, -0.064), rot_deg=(-90.0, 0.0, 0.0))
+    wheel.add_cylinder(0.044, 0.044, 0.008, "rubber_black", segments=12, base_center=(0.0, 0.0, 0.0), xform=w_xf)
+    wheel.add_cylinder(0.014, 0.008, 0.022, "gold_shiny", segments=8, base_center=(0.0, 0.004, 0.0), xform=w_xf)
+    for bi in range(8):
+        b_xf = mat4_mul(w_xf, mat4_rot_y(math.radians(bi * 45.0)))
+        wheel.add_box((0.005, 0.014, 0.038), "chrome_trim", center=(0.0, 0.008, -0.019), xform=b_xf)
+    scene.add_node("CompressorWheel", mesh=wheel, parent=t_idx)
+
+    # Side boost charge pipe, blue silicone coupler & crimson billet blow-off wastegate actuator
+    pipe = MeshBuilder("IntercoolerPipeMesh")
+    pipe.add_cylinder(0.028, 0.028, 0.115, "chrome_trim", segments=10, base_center=(+0.052, 0.095, -0.025))
+    pipe.add_cylinder(0.031, 0.031, 0.038, "card_vip_blue", segments=10, base_center=(+0.052, 0.175, -0.025))
+    pipe.add_cylinder(0.030, 0.026, 0.054, "car_crimson_metallic", segments=10, base_center=(+0.105, 0.065, +0.035))
+    pipe.add_cylinder(0.006, 0.006, 0.065, "steel_bright", segments=6, base_center=(+0.105, 0.119, +0.035))
+    scene.add_node("IntercoolerPipe", mesh=pipe, parent=t_idx)
+
+    return scene.save(out_path)
+
+
+def gen_loot_car_ecu_module(out_path: Path) -> int:
+    """
+    loot/car_ecu_module.glb
+    Encrypted GT Performance Engine Control Unit (ECU, ~0.24m W x 0.068m H x 0.20m L,
+    grounded Y=0.0, multi-pin harness plugs facing -Z):
+    Nodes: EcuCasing, ConnectorPins, TelemetryLED.
+    """
+    scene = GLTFSceneBuilder("CarEcuModule")
+
+    case = MeshBuilder("EcuCasingMesh")
+    # CNC-milled finned aluminum heatsink housing grounded at Y=0.000 + 4 mounting tabs
+    case.add_box((0.236, 0.012, 0.176), "cast_iron", center=(0.0, 0.006, +0.008))
+    case.add_tapered_box((0.212, 0.168), (0.204, 0.160), 0.044, "aluminum_sleek", base_center=(0.0, 0.012, +0.008))
+    for fx in (-0.080, -0.054, -0.028, -0.002, +0.024, +0.050, +0.076):
+        case.add_box((0.010, 0.010, 0.146), "gunmetal", center=(fx, 0.060, +0.010))
+    # Carbon-crimson performance badge plate on top
+    case.add_box((0.092, 0.006, 0.048), "car_crimson_metallic", center=(0.0, 0.065, +0.010))
+    case.add_box((0.072, 0.007, 0.016), "gold_shiny", center=(0.0, 0.066, +0.010))
+    e_idx = scene.add_node("EcuCasing", mesh=case)
+
+    pins = MeshBuilder("ConnectorPinsMesh")
+    # Twin multi-pin automotive waterproof harness sockets facing -Z with gold pins
+    for sx, pcol in ((-0.052, "rubber_black"), (+0.052, "card_vip_blue")):
+        pins.add_box((0.078, 0.034, 0.028), pcol, center=(sx, 0.030, -0.086))
+        for px in (-0.022, -0.008, +0.008, +0.022):
+            for py in (0.024, 0.036):
+                pins.add_box((0.004, 0.004, 0.016), "gold_shiny", center=(sx + px, py, -0.098))
+    scene.add_node("ConnectorPins", mesh=pins, parent=e_idx)
+
+    led = MeshBuilder("TelemetryLEDMesh")
+    led.add_box((0.046, 0.008, 0.018), "glass_dark", center=(+0.064, 0.059, -0.052))
+    led.add_uv_sphere(0.006, "emissive_cyan", center=(+0.054, 0.062, -0.052), segments=8, rings_count=4)
+    led.add_uv_sphere(0.006, "emissive_amber", center=(+0.074, 0.062, -0.052), segments=8, rings_count=4)
+    scene.add_node("TelemetryLED", mesh=led, parent=e_idx)
+
+    return scene.save(out_path)
+
+
+def gen_loot_spare_key(out_path: Path) -> int:
+    """
+    loot/spare_key.glb
+    Hidden outdoor House/Villa Spare Master Key on split brass ring with crimson hotel/address tag fob
+    (~0.14m W x 0.028m H x 0.19m L, grounded Y=0.0, key blade pointing -Z):
+    Nodes: KeyRing, BrassKeyBlade, HouseTagFob.
+    """
+    scene = GLTFSceneBuilder("SpareKey")
+
+    ring = MeshBuilder("KeyRingMesh")
+    ring.add_torus(0.024, 0.0045, "chrome_trim", center=(0.0, 0.005, +0.005), major_segs=14, minor_segs=6)
+    k_idx = scene.add_node("KeyRing", mesh=ring)
+
+    blade = MeshBuilder("BrassKeyBladeMesh")
+    # Ornate brass bow + grooved master-key shaft + precision bitting teeth pointing -Z
+    blade.add_cylinder(0.022, 0.022, 0.008, "gold_shiny", segments=12, base_center=(-0.012, 0.004, -0.020))
+    blade.add_cylinder(0.009, 0.009, 0.010, "rubber_black", segments=10, base_center=(-0.012, 0.003, -0.020))
+    blade.add_box((0.010, 0.007, 0.072), "gold_shiny", center=(-0.012, 0.0075, -0.072))
+    for tz, tw in ((-0.062, 0.011), (-0.076, 0.016), (-0.090, 0.009), (-0.102, 0.015)):
+        blade.add_box((tw, 0.006, 0.008), "gold_shiny", center=(-0.012 + tw * 0.5, 0.0075, tz))
+    scene.add_node("BrassKeyBlade", mesh=blade, parent=k_idx)
+
+    fob = MeshBuilder("HouseTagFobMesh")
+    f_xf = mat4_trs(pos=(+0.020, 0.0, +0.048), rot_deg=(0.0, +18.0, 0.0))
+    fob.add_tapered_box((0.044, 0.078), (0.040, 0.074), 0.012, "car_crimson_metallic", base_center=(0.0, 0.0, 0.0), xform=f_xf)
+    fob.add_box((0.030, 0.004, 0.048), "paper_white", center=(0.0, 0.013, +0.004), xform=f_xf)
+    fob.add_box((0.022, 0.005, 0.008), "cloth_dark", center=(0.0, 0.014, -0.006), xform=f_xf)
+    fob.add_box((0.018, 0.005, 0.006), "emissive_amber", center=(0.0, 0.014, +0.012), xform=f_xf)
+    scene.add_node("HouseTagFob", mesh=fob, parent=k_idx)
+
+    return scene.save(out_path)
+
+
+def gen_prop_street_atm(out_path: Path) -> int:
+    """
+    props/street_atm.glb
+    Roadside 24/7 Bank ATM Kiosk (0.84m W x 1.72m H x 0.62m D, grounded flush at Y=0.0,
+    illuminated screen, PIN pad, card skimmer slot & cash cassette shutter facing -Z):
+    Nodes: AtmCabinet, AtmScreen, CardReaderSlot, CashDispenser.
+    """
+    scene = GLTFSceneBuilder("StreetAtm")
+
+    cab = MeshBuilder("AtmCabinetMesh")
+    # Heavy bolted concrete/steel plinth grounded at Y=0.000 + armored lower vault + recessed customer alcove
+    cab.add_box((0.84, 0.08, 0.62), "cast_iron", center=(0.0, 0.04, 0.0))
+    cab.add_box((0.80, 0.88, 0.58), "safe_steel", center=(0.0, 0.52, +0.01))
+    # Lower cash-vault armored seam & dual security keyholes (-Z)
+    cab.add_box((0.68, 0.66, 0.024), "gunmetal", center=(0.0, 0.46, -0.285))
+    cab.add_box((0.08, 0.08, 0.030), "chrome_trim", center=(+0.22, 0.48, -0.292))
+    # Side privacy wings & upper marquee canopy (y=0.96..1.72)
+    for sx in (-1, +1):
+        cab.add_box((0.08, 0.72, 0.58), "safe_steel", center=(0.36 * sx, 1.32, +0.01))
+    cab.add_box((0.64, 0.72, 0.36), "safe_steel", center=(0.0, 1.32, +0.12))
+    # Angled PIN keypad shelf (y=0.96) + brushed steel tactile PIN keypad
+    cab.add_box((0.64, 0.05, 0.24), "gunmetal", center=(0.0, 0.96, -0.17))
+    kp_xf = mat4_trs(pos=(-0.06, 0.992, -0.16), rot_deg=(10.0, 0.0, 0.0))
+    cab.add_box((0.24, 0.018, 0.16), "aluminum_sleek", center=(0.0, 0.0, 0.0), xform=kp_xf)
+    for kx in (-0.06, -0.02, +0.02):
+        for kz in (-0.045, 0.0, +0.045):
+            cab.add_box((0.026, 0.008, 0.026), "cast_iron", center=(kx, 0.012, kz), xform=kp_xf)
+    cab.add_box((0.036, 0.009, 0.026), "emissive_green", center=(+0.072, 0.012, -0.040), xform=kp_xf)
+    cab.add_box((0.036, 0.009, 0.026), "emissive_red", center=(+0.072, 0.012, +0.040), xform=kp_xf)
+    # Top glowing "24H ATM" bank header sign facing -Z
+    cab.add_tapered_box((0.82, 0.60), (0.78, 0.54), 0.16, "cloth_police_navy", base_center=(0.0, 1.56, 0.0))
+    cab.add_box((0.72, 0.10, 0.024), "phosphor_cyan_soft", center=(0.0, 1.63, -0.292))
+    cab.add_box((0.18, 0.04, 0.028), "emissive_green", center=(-0.22, 1.63, -0.296))
+    a_idx = scene.add_node("AtmCabinet", mesh=cab)
+
+    # Recessed anti-glare banking LCD monitor facing -Z
+    scr = MeshBuilder("AtmScreenMesh")
+    s_xf = mat4_trs(pos=(-0.05, 1.28, -0.065), rot_deg=(-12.0, 0.0, 0.0))
+    scr.add_box((0.44, 0.32, 0.028), "gunmetal", center=(0.0, 0.0, 0.0), xform=s_xf)
+    scr.add_box((0.39, 0.27, 0.012), "card_vip_blue", center=(0.0, 0.0, -0.014), xform=s_xf)
+    scr.add_box((0.35, 0.045, 0.008), "phosphor_cyan_soft", center=(0.0, +0.08, -0.019), xform=s_xf)
+    scr.add_box((0.28, 0.028, 0.008), "phosphor_green_soft", center=(0.0, -0.01, -0.019), xform=s_xf)
+    scr.add_box((0.28, 0.028, 0.008), "phosphor_amber_soft", center=(0.0, -0.07, -0.019), xform=s_xf)
+    scene.add_node("AtmScreen", mesh=scr, parent=a_idx)
+
+    # Glowing emerald motorized card-reader / skimmer bezel on right fascia
+    slot = MeshBuilder("CardReaderSlotMesh")
+    slot.add_box((0.13, 0.085, 0.055), "gunmetal", center=(+0.23, 1.24, -0.08))
+    slot.add_box((0.10, 0.032, 0.064), "emissive_green", center=(+0.23, 1.24, -0.095))
+    slot.add_box((0.082, 0.008, 0.072), "rubber_black", center=(+0.23, 1.24, -0.102))
+    scene.add_node("CardReaderSlot", mesh=slot, parent=a_idx)
+
+    # Armored cash cassette dispenser shutter below keypad shelf (-Z)
+    disp = MeshBuilder("CashDispenserMesh")
+    disp.add_box((0.38, 0.095, 0.042), "cast_iron", center=(-0.05, 0.85, -0.278))
+    disp.add_box((0.32, 0.044, 0.048), "chrome_trim", center=(-0.05, 0.85, -0.285))
+    disp.add_box((0.28, 0.012, 0.052), "ziptie_yellow", center=(-0.05, 0.882, -0.288))
+    scene.add_node("CashDispenser", mesh=disp, parent=a_idx)
+
+    return scene.save(out_path)
+
+
+def gen_prop_hydraulic_car_lift(out_path: Path) -> int:
+    """
+    props/hydraulic_car_lift.glb
+    Heavy-Duty 2-Post / Twin-Runway Chop-Shop Hydraulic Car Lift (3.20m W x 2.38m H x 4.56m L,
+    grounded flush at Y=0.0, drive-on entry/exit along Z, front -Z):
+    LiftPlatform child node rests at Y=0.0 so GDScript can smoothly elevate LiftPlatform.position.y -> 1.30m!
+    Nodes: LiftBaseFrame, ColumnLeft, ColumnRight, LiftPlatform.
+    """
+    scene = GLTFSceneBuilder("HydraulicCarLift")
+
+    base = MeshBuilder("LiftBaseFrameMesh")
+    # Low-profile floor cross-channel & bolted H-base plates grounded at exact Y=0.000
+    base.add_box((2.96, 0.028, 0.36), "cast_iron", center=(0.0, 0.014, 0.0))
+    base.add_box((2.88, 0.010, 0.24), "ziptie_yellow", center=(0.0, 0.030, 0.0))
+    for sx in (-1, +1):
+        base.add_box((0.46, 0.036, 0.92), "cast_iron", center=(1.42 * sx, 0.018, 0.0))
+    # Overhead hydraulic equalizer gantry beam at y=2.32..2.38m (clear above lifted GT coupe!)
+    base.add_box((3.04, 0.085, 0.20), "gunmetal", center=(0.0, 2.34, 0.0))
+    b_idx = scene.add_node("LiftBaseFrame", mesh=base)
+
+    for sx, cname in ((-1, "ColumnLeft"), (+1, "ColumnRight")):
+        col = MeshBuilder(f"{cname}Mesh")
+        cx = 1.42 * sx
+        # Industrial crimson/gunmetal vertical hydraulic mast + chrome ram piston rod
+        col.add_box((0.24, 2.30, 0.28), "crowbar_red", center=(cx, 1.18, 0.0))
+        col.add_box((0.12, 2.20, 0.16), "cast_iron", center=(cx - 0.08 * sx, 1.18, 0.0))
+        col.add_cylinder(0.038, 0.038, 2.12, "chrome_trim", segments=10, base_center=(cx - 0.06 * sx, 0.08, 0.0))
+        if sx > 0:
+            # Hydraulic power-pack motor, oil reservoir & green/red UP/DOWN control box on Right column!
+            col.add_box((0.20, 0.42, 0.24), "gunmetal", center=(cx + 0.20, 1.24, -0.18))
+            col.add_cylinder(0.075, 0.075, 0.44, "safe_steel", segments=10, base_center=(cx + 0.20, 0.56, +0.16))
+            col.add_uv_sphere(0.022, "emissive_green", center=(cx + 0.305, 1.32, -0.22), segments=8, rings_count=4)
+            col.add_uv_sphere(0.022, "emissive_red", center=(cx + 0.305, 1.22, -0.22), segments=8, rings_count=4)
+        scene.add_node(cname, mesh=col, parent=b_idx)
+
+    # Elevatable LiftPlatform (local origin (0,0,0) -> lowest point at Y=0.020, elevates cleanly with position.y!)
+    plat = MeshBuilder("LiftPlatformMesh")
+    for sx in (-1, +1):
+        # Sliding mast carriage + twin diamond-plate wheel runways (centered at x = +/-0.86 matching GT coupe 1.80m track!)
+        plat.add_box((0.22, 0.28, 0.36), "gunmetal", center=(1.26 * sx, 0.18, 0.0))
+        plat.add_box((0.42, 0.055, 3.84), "galvanized_rib", center=(0.86 * sx, 0.065, 0.0))
+        plat.add_box((0.045, 0.085, 3.84), "ziptie_yellow", center=(1.07 * sx, 0.085, 0.0))
+        # Tapered front (-Z) & rear (+Z) drive-on approach ramps + yellow rubber jacking pads
+        for sz in (-1, +1):
+            r_xf = mat4_trs(pos=(0.86 * sx, 0.048, 2.12 * sz), rot_deg=(-8.0 * sz, 0.0, 0.0))
+            plat.add_box((0.42, 0.032, 0.44), "ziptie_yellow", center=(0.0, 0.0, 0.0), xform=r_xf)
+            plat.add_box((0.48, 0.045, 0.16), "gunmetal", center=(1.08 * sx, 0.065, 0.88 * sz))
+            plat.add_cylinder(0.075, 0.075, 0.032, "rubber_black", segments=10, base_center=(0.86 * sx, 0.092, 0.88 * sz))
+    plat.add_box((2.36, 0.050, 0.26), "gunmetal", center=(0.0, 0.058, 0.0))  # Cross-tie carriage bridge
+    scene.add_node("LiftPlatform", mesh=plat, parent=b_idx)
+
+    return scene.save(out_path)
+
+
+def gen_prop_hideout_stash_locker(out_path: Path) -> int:
+    """
+    props/hideout_stash_locker.glb
+    Wipe-Safe 8-Slot Armored Hideout BlackBay Stash Vault Locker (1.36m W x 1.96m H x 0.58m D,
+    grounded flush at Y=0.0, emerald BlackBay terminal & 8 numbered padded cubbies facing -Z):
+    Nodes: LockerCabinet, SecurityGrilleDoor, StashShelves.
+    """
+    scene = GLTFSceneBuilder("HideoutStashLocker")
+
+    cab = MeshBuilder("LockerCabinetMesh")
+    # Heavy bolted vault plinth grounded at Y=0.000 + thick safe-steel outer shell (open -Z front)
+    cab.add_box((1.36, 0.08, 0.58), "cast_iron", center=(0.0, 0.04, 0.0))
+    cab.add_box((1.34, 1.80, 0.045), "safe_steel", center=(0.0, 0.98, +0.265))  # Back wall
+    for sx in (-1, +1):
+        cab.add_box((0.055, 1.80, 0.54), "safe_steel", center=(0.642 * sx, 0.98, +0.01))
+    cab.add_box((1.36, 0.10, 0.60), "gunmetal", center=(0.0, 1.91, 0.0))  # Armored top header
+    # Emerald "BLACKBAY STASH VAULT" LED header strip & digital keypad bezel on top/right frame (-Z)
+    cab.add_box((0.92, 0.044, 0.024), "phosphor_green_soft", center=(-0.12, 1.91, -0.296))
+    cab.add_box((0.18, 0.24, 0.032), "cast_iron", center=(+0.54, 1.16, -0.276))
+    cab.add_box((0.12, 0.06, 0.038), "emissive_green", center=(+0.54, 1.22, -0.282))
+    l_idx = scene.add_node("LockerCabinet", mesh=cab)
+
+    # 8 Distinct Padded Wipe-Safe Cubbies (4 horizontal shelves x 2 vertical columns = 8 slots!)
+    shelves = MeshBuilder("StashShelvesMesh")
+    shelves.add_box((0.032, 1.74, 0.50), "gunmetal", center=(-0.04, 0.95, +0.02))  # Center divider
+    for sy in (0.10, 0.52, 0.94, 1.36, 1.78):
+        shelves.add_box((1.22, 0.034, 0.52), "gunmetal", center=(0.0, sy, +0.01))
+        if sy < 1.70:
+            for cx in (-0.33, +0.25):
+                shelves.add_box((0.52, 0.016, 0.44), "kevlar_olive", center=(cx, sy + 0.025, +0.02))
+                shelves.add_box((0.12, 0.026, 0.018), "ziptie_yellow", center=(cx, sy + 0.022, -0.248))
+    # Pre-staged emerald BlackBay parcel & gold bullion bar inside top cubby for visual storytelling
+    shelves.add_box((0.24, 0.12, 0.18), "cash_green", center=(-0.33, 1.44, +0.04))
+    shelves.add_box((0.20, 0.022, 0.022), "emissive_green", center=(-0.33, 1.46, -0.052))
+    shelves.add_tapered_box((0.18, 0.09), (0.15, 0.07), 0.055, "gold_shiny", base_center=(+0.25, 1.39, +0.04))
+    scene.add_node("StashShelves", mesh=shelves, parent=l_idx)
+
+    # Left swung-open armored mesh grille door (-110 deg) so all 8 stash slots are clearly visible & accessible!
+    door = MeshBuilder("SecurityGrilleDoorMesh")
+    door.add_box((0.045, 1.74, 0.036), "gunmetal", center=(+0.022, 0.0, 0.0))
+    door.add_box((0.045, 1.74, 0.036), "gunmetal", center=(+0.58, 0.0, 0.0))
+    for dy in (-0.84, -0.28, +0.28, +0.84):
+        door.add_box((0.58, 0.042, 0.036), "gunmetal", center=(+0.30, dy, 0.0))
+    for gx in (+0.14, +0.26, +0.38, +0.48):
+        door.add_cylinder(0.008, 0.008, 1.66, "steel_bright", segments=6, base_center=(gx, -0.83, 0.0))
+    door.add_box((0.036, 0.18, 0.058), "ziptie_yellow", center=(+0.54, +0.04, -0.025))
+    scene.add_node(
+        "SecurityGrilleDoor",
+        mesh=door,
+        parent=l_idx,
+        translation=(-0.64, 0.96, -0.265),
+        rotation_deg=(0.0, -108.0, 0.0),
+    )
+
+    return scene.save(out_path)
+
+
+# =============================================================================
+# 7. Asset Manifest (111 Models), Strict glTF 2.0 Binary Validator (--verify) & CLI
 # =============================================================================
 
 ASSET_MANIFEST: List[Tuple[str, object, List[str]]] = [
@@ -6062,6 +6537,17 @@ ASSET_MANIFEST: List[Tuple[str, object, List[str]]] = [
     ("props/bedside_lamp.glb", gen_prop_bedside_lamp, ["NightstandBody", "BedsideLamp"]),
     ("props/tool_chest_red.glb", gen_prop_tool_chest_red, ["ToolCabinet", "DrawerStack"]),
     ("props/street_sign_post.glb", gen_prop_street_sign_post, ["SignPost", "StreetBlades"]),
+    # Season 6 Wave T1 — Thief Simulator 2 x Crime Simulator (10 New Models -> 111 Total)
+    ("tools/recon_drone.glb", gen_tool_recon_drone, ["DroneBody", "CameraGimbal", "RotorFL", "RotorFR", "RotorRL", "RotorRR"]),
+    ("tools/signal_cloner.glb", gen_tool_signal_cloner, ["ClonerBody", "SignalScreen", "YagiAntenna"]),
+    ("tools/micro_camera.glb", gen_tool_micro_camera, ["MagneticMount", "CamHousing", "PinholeLens"]),
+    ("loot/car_v8_engine.glb", gen_loot_car_v8_engine, ["EngineBlock", "IntakeBlower", "ExhaustHeaders"]),
+    ("loot/car_turbo_kit.glb", gen_loot_car_turbo_kit, ["TurbineSnail", "CompressorWheel", "IntercoolerPipe"]),
+    ("loot/car_ecu_module.glb", gen_loot_car_ecu_module, ["EcuCasing", "ConnectorPins", "TelemetryLED"]),
+    ("loot/spare_key.glb", gen_loot_spare_key, ["KeyRing", "BrassKeyBlade", "HouseTagFob"]),
+    ("props/street_atm.glb", gen_prop_street_atm, ["AtmCabinet", "AtmScreen", "CardReaderSlot", "CashDispenser"]),
+    ("props/hydraulic_car_lift.glb", gen_prop_hydraulic_car_lift, ["LiftBaseFrame", "ColumnLeft", "ColumnRight", "LiftPlatform"]),
+    ("props/hideout_stash_locker.glb", gen_prop_hideout_stash_locker, ["LockerCabinet", "StashShelves", "SecurityGrilleDoor"]),
 ]
 
 

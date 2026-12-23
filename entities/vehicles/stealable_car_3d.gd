@@ -12,6 +12,8 @@ signal trunk_toggled(is_open_now: bool, peer_id: int)
 signal trunk_loot_latched(item_id: String, effective_value: int, stored_count: int)
 signal trunk_item_unloaded(item_node: Node3D, remaining_count: int)
 signal npc_bumper_impacted(npc: Node3D, impact_speed: float, damage: float, driver_peer_id: int)
+signal car_signal_cloned(peer_id: int)
+signal car_strip_started(peer_id: int)
 
 const LAYER_WORLD_WALL: int = 1 << 0
 const LAYER_DOOR_BREAKABLE: int = 1 << 1
@@ -32,8 +34,12 @@ const BUMPER_MIN_IMPACT_SPEED: float = 2.5
 @export var acceleration: float = 14.0
 @export var brake_deceleration: float = 18.0
 @export var steer_rate_rad: float = 2.1
+@export var linked_house_id: String = ""
 
 var is_hotwired: bool = false
+var is_signal_cloned: bool = false
+var is_being_stripped: bool = false
+var is_on_hydraulic_lift: bool = false
 var is_sold: bool = false
 var is_trunk_open: bool = false
 var trunk_loot_manifest: Array[Dictionary] = []
@@ -106,7 +112,9 @@ func _ready() -> void:
 
 
 func _physics_process(delta: float) -> void:
-	if is_sold:
+	if is_sold or is_being_stripped:
+		current_speed = 0.0
+		velocity = Vector3.ZERO
 		return
 
 	if is_trunk_open and ModelLoaderHelper.is_host_authority(self) and trunk_loot_manifest.size() < MAX_TRUNK_LOOT_ITEMS:
@@ -195,6 +203,8 @@ func _rpc_sync_car_pose(pos: Vector3, yaw: float, spd: float) -> void:
 func get_interaction_prompt(player: Node = null) -> String:
 	if is_sold:
 		return ""
+	if is_being_stripped:
+		return "Xe đang trên Cầu Nâng Tháo Rã — Nhấn [E] vào từng cụm phụ tùng để tháo!"
 	var trunk_hint: String = (
 		"[F] Đóng cốp (%d/%d món: +$%d)" % [trunk_loot_manifest.size(), MAX_TRUNK_LOOT_ITEMS, get_trunk_loot_total_value()]
 		if is_trunk_open
@@ -212,13 +222,15 @@ func get_interaction_prompt(player: Node = null) -> String:
 	if driver != null:
 		return "Xe đang có người lái  |  %s" % trunk_hint
 	var peer_id: int = int(player.get("peer_id")) if (player != null and "peer_id" in player) else 1
+	if is_signal_cloned or _has_crew_car_fob():
+		return "[E] Mở khóa êm & Lái %s [KHÓA RF ĐÃ SAO CHÉP] ($%d)  |  %s" % [display_name_vi, car_value, trunk_hint]
 	if can_player_steal(peer_id):
 		return "[E] Nối điện & Lái trộm %s ($%d)  |  %s" % [display_name_vi, car_value, trunk_hint]
-	return "Xe hơi khóa điện (Cần Skill Trộm Xe Cấp 1)  |  %s" % trunk_hint
+	return "Xe hơi khóa điện (Cần Skill Trộm Xe Cấp 1 hoặc Máy Sao Chép Khóa RF)  |  %s" % trunk_hint
 
 
 func use_utility(player: Node = null) -> bool:
-	if is_sold:
+	if is_sold or is_being_stripped:
 		return false
 	var peer_id: int = int(player.get("peer_id")) if (player != null and "peer_id" in player) else 1
 	var open_now: bool = toggle_trunk(peer_id)
@@ -623,11 +635,105 @@ func _rebuild_trunk_cargo_visuals() -> void:
 		_trunk_cargo_visuals.add_child(parcel_holder)
 
 
+func _has_crew_car_fob() -> bool:
+	var gs: Node = ModelLoaderHelper.get_autoload(self, "GameSession")
+	if gs != null:
+		if gs.has_method("has_car_key_fob") and bool(gs.call("has_car_key_fob", car_id)):
+			return true
+		if not linked_house_id.is_empty() and gs.has_method("has_car_key_fob") and bool(gs.call("has_car_key_fob", linked_house_id)):
+			return true
+		if gs.has_meta("collected_car_fobs"):
+			var fobs_v: Variant = gs.get_meta("collected_car_fobs")
+			if fobs_v is Dictionary:
+				var fobs_d: Dictionary = fobs_v as Dictionary
+				if bool(fobs_d.get("any", false)) or bool(fobs_d.get(car_id, false)):
+					return true
+				if not linked_house_id.is_empty() and bool(fobs_d.get(linked_house_id, false)):
+					return true
+	return false
+
+
+func clone_key_fob_signal(peer_id: int = 1) -> bool:
+	if is_sold or is_being_stripped:
+		return false
+	if is_signal_cloned:
+		is_hotwired = true
+		return true
+	if ModelLoaderHelper.is_online_multiplayer(self) and not ModelLoaderHelper.is_host_authority(self):
+		_rpc_request_signal_clone.rpc_id(1, peer_id)
+		is_signal_cloned = true
+		is_hotwired = true
+		return true
+	is_signal_cloned = true
+	is_hotwired = true
+	var pos: Vector3 = global_position if is_inside_tree() else position
+	ModelLoaderHelper.play_sfx_3d(self, "signal_clone", pos, -1.0, 0.04, true)
+	if ModelLoaderHelper.is_online_multiplayer(self) and ModelLoaderHelper.is_host_authority(self) and is_inside_tree():
+		_rpc_sync_signal_cloned.rpc(true, peer_id)
+	car_signal_cloned.emit(peer_id)
+	return true
+
+
+func unlock_with_cloned_signal(peer_id: int = 1) -> bool:
+	return clone_key_fob_signal(peer_id)
+
+
+func apply_signal_clone(peer_id: int = 1) -> bool:
+	return clone_key_fob_signal(peer_id)
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _rpc_request_signal_clone(requester_peer_id: int) -> void:
+	if ModelLoaderHelper.is_host_authority(self):
+		var sender: int = multiplayer.get_remote_sender_id() if multiplayer != null else requester_peer_id
+		clone_key_fob_signal(sender if sender > 0 else requester_peer_id)
+
+
+@rpc("authority", "call_remote", "reliable")
+func _rpc_sync_signal_cloned(cloned_now: bool, peer_id: int) -> void:
+	is_signal_cloned = cloned_now
+	if cloned_now:
+		is_hotwired = true
+		var pos: Vector3 = global_position if is_inside_tree() else position
+		ModelLoaderHelper.play_sfx_3d(self, "signal_clone", pos, -1.5, 0.04, false)
+		car_signal_cloned.emit(peer_id)
+
+
+func lock_for_hydraulic_strip(peer_id: int = 1) -> void:
+	if driver != null and is_instance_valid(driver):
+		exit_car()
+	is_being_stripped = true
+	is_on_hydraulic_lift = true
+	current_speed = 0.0
+	velocity = Vector3.ZERO
+	if ModelLoaderHelper.is_online_multiplayer(self) and ModelLoaderHelper.is_host_authority(self) and is_inside_tree():
+		_rpc_sync_strip_lock.rpc(true, peer_id)
+	car_strip_started.emit(peer_id)
+
+
+@rpc("authority", "call_remote", "reliable")
+func _rpc_sync_strip_lock(stripping_now: bool, peer_id: int) -> void:
+	if stripping_now and driver != null and is_instance_valid(driver):
+		exit_car()
+	is_being_stripped = stripping_now
+	is_on_hydraulic_lift = stripping_now
+	current_speed = 0.0
+	velocity = Vector3.ZERO
+	if stripping_now:
+		car_strip_started.emit(peer_id)
+
+
 func can_player_steal(peer_id: int) -> bool:
+	if is_sold or is_being_stripped:
+		return false
+	if is_signal_cloned or _has_crew_car_fob():
+		return true
 	return ModelLoaderHelper.get_skill_level(self, peer_id, "car_theft_lv") >= 1
 
 
 func can_enter_car(peer_id: int = 1) -> bool:
+	if is_sold or is_being_stripped:
+		return false
 	var ok: bool = can_player_steal(peer_id)
 	if ok:
 		is_hotwired = true
@@ -639,8 +745,12 @@ func can_drive(peer_id: int = 1) -> bool:
 
 
 func try_hotwire(peer_id: int = 1) -> bool:
-	if not can_player_steal(peer_id):
+	if is_sold or is_being_stripped or not can_player_steal(peer_id):
 		return false
+	if is_signal_cloned or _has_crew_car_fob():
+		is_signal_cloned = true
+		is_hotwired = true
+		return true
 	if not is_hotwired:
 		is_hotwired = true
 		ModelLoaderHelper.emit_world_noise(self, global_position, 18.0, "car_hotwire", peer_id)
@@ -649,8 +759,35 @@ func try_hotwire(peer_id: int = 1) -> bool:
 	return true
 
 
+func set_wheels_stripped_visual(stripped_now: bool) -> void:
+	if visual_root != null:
+		if _wheel_fl == null:
+			_wheel_fl = visual_root.find_child("WheelFL", true, false) as Node3D
+		if _wheel_fr == null:
+			_wheel_fr = visual_root.find_child("WheelFR", true, false) as Node3D
+		if _wheel_rl == null:
+			_wheel_rl = visual_root.find_child("WheelRL", true, false) as Node3D
+		if _wheel_rr == null:
+			_wheel_rr = visual_root.find_child("WheelRR", true, false) as Node3D
+	for w_node: Node3D in [_wheel_fl, _wheel_fr, _wheel_rl, _wheel_rr]:
+		if w_node != null and is_instance_valid(w_node):
+			w_node.visible = not stripped_now
+
+
+static func _is_player_piloting_drone(player: Node) -> bool:
+	if player == null or not is_instance_valid(player):
+		return false
+	if player.has_method("is_piloting_drone") and bool(player.call("is_piloting_drone")):
+		return true
+	if "is_piloting_recon_drone" in player and bool(player.get("is_piloting_recon_drone")):
+		return true
+	return false
+
+
 func interact(player: Node) -> bool:
-	if is_sold or player == null or not (player is Node3D):
+	if is_sold or is_being_stripped or player == null or not (player is Node3D):
+		return false
+	if _is_player_piloting_drone(player):
 		return false
 	var peer_id: int = int(player.get("peer_id")) if "peer_id" in player else 1
 
@@ -661,13 +798,17 @@ func interact(player: Node) -> bool:
 	if driver != null and is_instance_valid(driver):
 		return false
 
+	if _has_crew_car_fob() and not is_signal_cloned:
+		is_signal_cloned = true
+		is_hotwired = true
+
 	if not can_player_steal(peer_id):
 		if player.has_method("notify_message"):
-			player.call("notify_message", "Cần Skill Trộm Xe Cấp 1")
+			player.call("notify_message", "Cần Skill Trộm Xe Cấp 1 hoặc Máy Sao Chép Khóa RF!")
 		return false
 
 	var is_live: bool = ("_is_live_input_interaction" in player) and bool(player.get("_is_live_input_interaction"))
-	if is_live and not is_hotwired and is_inside_tree() and get_tree() != null:
+	if is_live and not is_hotwired and not is_signal_cloned and is_inside_tree() and get_tree() != null:
 		var mg: Node = get_tree().get_first_node_in_group("minigame_overlay_host")
 		if mg != null and _open_hotwire_minigame_on_host(mg, player, peer_id):
 			return true
@@ -712,15 +853,21 @@ func complete_hotwire_and_enter(player_or_peer: Variant = 1) -> bool:
 
 
 func try_enter_car(player: Node) -> bool:
-	if is_sold or player == null or not (player is Node3D):
+	if is_sold or is_being_stripped or player == null or not (player is Node3D):
+		return false
+	if _is_player_piloting_drone(player):
 		return false
 	if driver != null and is_instance_valid(driver):
 		return false
 
+	if _has_crew_car_fob() and not is_signal_cloned:
+		is_signal_cloned = true
+		is_hotwired = true
+
 	var peer_id: int = int(player.get("peer_id")) if "peer_id" in player else 1
 	if not can_player_steal(peer_id):
 		if player.has_method("notify_message"):
-			player.call("notify_message", "Cần Skill Trộm Xe Cấp 1")
+			player.call("notify_message", "Cần Skill Trộm Xe Cấp 1 hoặc Máy Sao Chép Khóa RF!")
 		return false
 
 	if ModelLoaderHelper.is_online_multiplayer(self) and not ModelLoaderHelper.is_host_authority(self):
@@ -740,16 +887,24 @@ func _rpc_request_enter_car(requester_peer_id: int) -> void:
 
 
 func _authoritative_enter_car(peer_id: int, player_node: Node3D) -> bool:
-	if is_sold or driver != null or player_node == null:
+	if is_sold or is_being_stripped or driver != null or player_node == null:
 		return false
+	if _is_player_piloting_drone(player_node):
+		return false
+	if _has_crew_car_fob() and not is_signal_cloned:
+		is_signal_cloned = true
+		is_hotwired = true
 	if not can_player_steal(peer_id):
 		return false
 
-	var just_hotwired: bool = not is_hotwired
+	var silent_rf_entry: bool = is_signal_cloned or _has_crew_car_fob()
+	var just_hotwired: bool = (not is_hotwired) and (not silent_rf_entry)
 	is_hotwired = true
 	if just_hotwired:
 		ModelLoaderHelper.emit_world_noise(self, global_position, 18.0, "car_hotwire", peer_id)
 		car_hotwired.emit(peer_id)
+	elif silent_rf_entry:
+		ModelLoaderHelper.play_sfx_3d(self, "door_open", global_position, -2.5, 0.04, false)
 
 	_apply_driver_state(peer_id, player_node)
 	if ModelLoaderHelper.is_online_multiplayer(self) and ModelLoaderHelper.is_host_authority(self):

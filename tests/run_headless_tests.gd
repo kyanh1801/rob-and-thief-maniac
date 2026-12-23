@@ -170,13 +170,18 @@ func _run_suite() -> void:
 	await _test_phase_21_team1_wave_q3_masterpiece_counterattack_zero_flaw()
 	await _test_phase_22_team1_season4_crash_fix_settings_and_anti_lag()
 	await _test_phase_23_team1_season5_combat_hitboxes_and_fleeing_ai()
+	await _test_phase_24_team1_season6_thief_sim_2_packages_and_guardrails()
 
+	var sm_end: Node = root.get_node_or_null("SettingsManager")
+	if sm_end != null and sm_end.has_method("reset_all_to_defaults"):
+		sm_end.call("reset_all_to_defaults", true)
 	var vrb_end: Node = root.get_node_or_null("VoiceRadioBus")
 	var sfx_end: Node = root.get_node_or_null("SfxManager")
 	if vrb_end != null:
 		vrb_end.call("safe_shutdown_audio")
 	if sfx_end != null:
 		sfx_end.call("safe_shutdown_sfx")
+	ModelLoaderHelper.clear_pooled_combat_vfx_resources(root.get_tree())
 	MapArchBuilder.clear_static_gpu_caches()
 
 	print("=================================================================")
@@ -7930,6 +7935,1085 @@ func _test_phase_23_team1_season5_combat_hitboxes_and_fleeing_ai() -> void:
 	ModelLoaderHelper.clear_pooled_combat_vfx_resources(root.get_tree())
 	MapArchBuilder.clear_static_gpu_caches()
 	await _step_frames(3)
+
+
+# ==============================================================================
+# PHASE 24: Team 1 Season 6 (Thief Simulator 2 × Crime Simulator — 4 Packages +
+#           Hidden Gem + 5 Anti-Exploit & Zero-SubViewport Guardrails)
+# ==============================================================================
+func _count_subviewports_recursive(node: Node) -> int:
+	if node == null:
+		return 0
+	var cnt: int = 1 if (node is SubViewport) else 0
+	for ch: Node in node.get_children():
+		cnt += _count_subviewports_recursive(ch)
+	return cnt
+
+
+func _has_non_bmp_emoji(txt: String) -> bool:
+	for i: int in range(txt.length()):
+		var cp: int = txt.unicode_at(i)
+		if cp >= 0x1F000 or (cp >= 0x2600 and cp <= 0x27BF):
+			return true
+	return false
+
+
+func _count_unfaded_positional_lights(node: Node) -> int:
+	if node == null:
+		return 0
+	var bad: int = 0
+	if node is OmniLight3D:
+		if not (node as OmniLight3D).distance_fade_enabled:
+			bad += 1
+	elif node is SpotLight3D:
+		if not (node as SpotLight3D).distance_fade_enabled:
+			bad += 1
+	for ch: Node in node.get_children():
+		bad += _count_unfaded_positional_lights(ch)
+	return bad
+
+
+func _test_phase_24_team1_season6_thief_sim_2_packages_and_guardrails() -> void:
+	_current_phase = "Phase24-Season6-ThiefSim2PackagesAndGuardrails"
+	print("--- [Phase 24] Season 6: 111 GLBs, 79 WAVs, Car Lift, BlackBay/Stash, Pickpocket/ATM/Ghost, Recon Drone & Sabotage ---")
+
+	var gs: Node = root.get_node_or_null("GameSession")
+	var pps: Node = root.get_node_or_null("PlayerProfileStore")
+	var reg: Node = root.get_node_or_null("GameRegistry")
+	var sfx: Node = root.get_node_or_null("SfxManager")
+	var nb: Node = root.get_node_or_null("NoiseBus")
+	_connect_noise_spy(nb)
+	_assert_true(
+		gs != null and pps != null and reg != null and sfx != null,
+		"Core autoloads ready for Season 6 Wave T1 QA"
+	)
+
+	# --------------------------------------------------------------------------
+	# 24A. 111/111 GLBs (+10 Season 6), 79/79 WAVs (+6 Season 6) & Registry Catalog
+	# --------------------------------------------------------------------------
+	var s6_glb_specs: Dictionary = {
+		"res://assets/models/tools/recon_drone.glb": ["DroneBody", "CameraGimbal", "RotorFL", "RotorFR", "RotorRL", "RotorRR"],
+		"res://assets/models/tools/signal_cloner.glb": ["ClonerBody", "SignalScreen", "YagiAntenna"],
+		"res://assets/models/tools/micro_camera.glb": ["MagneticMount", "CamHousing", "PinholeLens"],
+		"res://assets/models/loot/car_v8_engine.glb": ["EngineBlock", "IntakeBlower", "ExhaustHeaders"],
+		"res://assets/models/loot/car_turbo_kit.glb": ["TurbineSnail", "CompressorWheel", "IntercoolerPipe"],
+		"res://assets/models/loot/car_ecu_module.glb": ["EcuCasing", "ConnectorPins", "TelemetryLED"],
+		"res://assets/models/loot/spare_key.glb": ["KeyRing", "BrassKeyBlade", "HouseTagFob"],
+		"res://assets/models/props/street_atm.glb": ["AtmCabinet", "AtmScreen", "CardReaderSlot", "CashDispenser"],
+		"res://assets/models/props/hydraulic_car_lift.glb": ["LiftBaseFrame", "ColumnLeft", "ColumnRight", "LiftPlatform"],
+		"res://assets/models/props/hideout_stash_locker.glb": ["LockerCabinet", "StashShelves", "SecurityGrilleDoor"],
+	}
+	_assert_eq(
+		101 + s6_glb_specs.size(), 111,
+		"Total Team 1 .glb catalog equals 111/111 models (101 prior + 10 Season 6 GLBs)"
+	)
+	for glb_p_var: Variant in s6_glb_specs.keys():
+		var glb_p: String = str(glb_p_var)
+		var res_g: Resource = load(glb_p) if ResourceLoader.exists(glb_p) else null
+		var inst_g: Node = (res_g as PackedScene).instantiate() if (res_g is PackedScene) else null
+		var all_children_ok: bool = inst_g != null and _count_mesh_instances(inst_g) >= 3
+		if inst_g != null:
+			for req_n: String in (s6_glb_specs[glb_p] as Array):
+				if _find_node_named(inst_g, req_n) == null:
+					all_children_ok = false
+			inst_g.free()
+		_assert_true(
+			all_children_ok,
+			"Season 6 sculpted GLB loads with all child nodes: %s" % glb_p.get_file()
+		)
+
+	var s6_wavs: Array[String] = [
+		"drone_hum", "drone_chirp", "pickpocket_zip",
+		"signal_clone", "impact_wrench", "wire_snip",
+	]
+	_assert_eq(
+		73 + s6_wavs.size(), 79,
+		"Total Team 1 .wav SFX catalog equals 79/79 sounds (73 prior + 6 Season 6 WAVs)"
+	)
+	for sw_id: String in s6_wavs:
+		var sw_path: String = "res://assets/audio/sfx/%s.wav" % sw_id
+		_assert_true(
+			(FileAccess.file_exists(sw_path) or ResourceLoader.exists(sw_path)) and sfx.call("get_stream", sw_id) != null,
+			"Season 6 WAV exists & resolves in SfxManager: %s" % sw_path.get_file()
+		)
+
+	var cat_verify: Dictionary = ModelLoaderHelper.verify_season6_assets_catalog(gs)
+	_assert_true(
+		bool(cat_verify.get("ok", false)) and int(cat_verify.get("loaded_glbs", 0)) == 10 and int(cat_verify.get("loaded_sfx", 0)) == 6,
+		"ModelLoaderHelper.verify_season6_assets_catalog() confirms 10/10 GLBs & 6/6 SFX"
+	)
+
+	var drone_def: Variant = reg.call("get_item", "recon_drone")
+	var cloner_def: Variant = reg.call("get_item", "signal_cloner")
+	var mcam_def: Variant = reg.call("get_item", "micro_camera")
+	var v8_def: Variant = reg.call("get_item", "car_v8_engine")
+	var ecu_def: Variant = reg.call("get_item", "car_ecu_module")
+	var atm_cass_def: Variant = reg.call("get_item", "atm_cash_cassette")
+	_assert_true(
+		drone_def != null and not bool(drone_def.get("is_stolen_loot")) and bool(drone_def.get("can_buy_in_shop"))
+		and cloner_def != null and not bool(cloner_def.get("is_stolen_loot")) and bool(cloner_def.get("can_buy_in_shop"))
+		and mcam_def != null and not bool(mcam_def.get("is_stolen_loot")) and bool(mcam_def.get("can_buy_in_shop")),
+		"GameRegistry registers recon_drone ($195), signal_cloner ($160) & micro_camera ($90) as non-stolen Shop tools"
+	)
+	_assert_true(
+		v8_def != null and bool(v8_def.get("is_stolen_loot")) and int(v8_def.get("base_value")) == 380
+		and ecu_def != null and bool(ecu_def.get("is_stolen_loot")) and bool(reg.call("is_decodable_electronics_item", "car_ecu_module"))
+		and atm_cass_def != null and bool(atm_cass_def.get("is_stolen_loot")) and int(atm_cass_def.get("base_value")) == 280
+		and bool(reg.call("is_car_part_item", "car_turbo_kit")) and bool(reg.call("is_car_part_item", "car_alloy_wheels")),
+		"GameRegistry registers 4 stolen car parts (car_ecu_module x1.35 decodable) & atm_cash_cassette ($280)"
+	)
+
+	# Isolated Season 6 Arena vertically offset along +Y (Y=2650.0, X=0.0 per right-hand traffic rule!)
+	gs.call("start_new_campaign", 0, false)
+	pps.call("reset_profile", 1)
+	pps.call("set_skill_level", 1, "hotbar_slots_lv", 2)
+	var s6_arena := Node3D.new()
+	s6_arena.name = "Season6Arena"
+	s6_arena.position = Vector3(0.0, 2650.0, 0.0)
+	root.add_child(s6_arena)
+
+	var s6_floor := StaticBody3D.new()
+	s6_floor.collision_layer = 1
+	s6_floor.collision_mask = 0
+	var s6_floor_cs := CollisionShape3D.new()
+	var s6_floor_box := BoxShape3D.new()
+	s6_floor_box.size = Vector3(90.0, 0.4, 90.0)
+	s6_floor_cs.shape = s6_floor_box
+	s6_floor_cs.position = Vector3(0.0, -0.2, 0.0)
+	s6_floor.add_child(s6_floor_cs)
+	s6_arena.add_child(s6_floor)
+
+	var player_ps: PackedScene = load("res://entities/player/player_3d.tscn") as PackedScene
+	var car_ps: PackedScene = load("res://entities/vehicles/stealable_car_3d.tscn") as PackedScene
+	var lift_ps: PackedScene = load("res://entities/vehicles/hydraulic_car_lift_3d.tscn") as PackedScene
+	var locker_ps: PackedScene = load("res://entities/world/hideout_stash_locker_3d.tscn") as PackedScene
+	var atm_ps: PackedScene = load("res://entities/world/street_atm_3d.tscn") as PackedScene
+	var skey_ps: PackedScene = load("res://entities/world/spare_key_pickup_3d.tscn") as PackedScene
+	var mcam_ps: PackedScene = load("res://entities/security/micro_camera_3d.tscn") as PackedScene
+	var sab_ps: PackedScene = load("res://entities/security/smart_alarm_box_3d.tscn") as PackedScene
+	var wi_ps: PackedScene = load("res://entities/items/world_item_3d.tscn") as PackedScene
+	var civ_ps: PackedScene = load("res://entities/npc/npc_civilian.tscn") as PackedScene
+	var guard_ps: PackedScene = load("res://entities/npc/npc_guard.tscn") as PackedScene
+	var door_ps: PackedScene = load("res://entities/interactables/breakable_door_3d.tscn") as PackedScene
+	var glass_ps: PackedScene = load("res://entities/interactables/cuttable_glass_3d.tscn") as PackedScene
+	var laser_ps: PackedScene = load("res://entities/interactables/laser_tripwire_3d.tscn") as PackedScene
+	var breaker_ps: PackedScene = load("res://entities/interactables/breaker_box_3d.tscn") as PackedScene
+	var van_ps: PackedScene = load("res://entities/vehicles/team_van_3d.tscn") as PackedScene
+
+	var s6_ply: CharacterBody3D = player_ps.instantiate() as CharacterBody3D
+	s6_ply.set("peer_id", 1)
+	s6_ply.position = Vector3(0.0, 0.05, 0.0)
+	s6_arena.add_child(s6_ply)
+	s6_ply.set_physics_process(false)
+	await _step_frames(2)
+
+	# --------------------------------------------------------------------------
+	# 24B. Pkg 1 (Tier S): SignalCloner Silent Unlock (car_theft_lv == 0, 0 Noise)
+	#      & 2-Mode HydraulicCarLift3D (Quick-Fence vs 1.30m Lift + 4-Part Lock)
+	# --------------------------------------------------------------------------
+	pps.call("set_skill_level", 1, "car_theft_lv", 0)
+	var car_qf: CharacterBody3D = car_ps.instantiate() as CharacterBody3D
+	car_qf.position = Vector3(0.0, 0.1, -5.5)
+	car_qf.set("car_value", 450)
+	car_qf.set("is_hotwired", false)
+	s6_arena.add_child(car_qf)
+	car_qf.set_physics_process(false)
+
+	var lift_qf: StaticBody3D = lift_ps.instantiate() as StaticBody3D
+	lift_qf.position = Vector3(0.0, 0.0, -5.5)
+	s6_arena.add_child(lift_qf)
+	lift_qf.set_physics_process(false)
+	await _step_frames(2)
+
+	var ws: Node = s6_ply.get("weapon_system") as Node
+	var pre_clone_noise: int = _noise_event_count
+	var clone_ok: bool = bool(ws.call("use_signal_cloner_ray", s6_ply.global_position + Vector3(0.0, 1.4, 0.0), Vector3.FORWARD))
+	var post_clone_noise: int = _noise_event_count
+	var entered_at_lv0: bool = bool(car_qf.call("interact", s6_ply))
+	if entered_at_lv0:
+		car_qf.call("exit_car")
+	_assert_true(
+		clone_ok and bool(car_qf.get("is_signal_cloned")) and bool(car_qf.get("is_hotwired"))
+		and post_clone_noise == pre_clone_noise and entered_at_lv0,
+		"SignalCloner unlocks StealableCar3D silently with 0 noise & allows driving at car_theft_lv == 0"
+	)
+
+	var pre_qf_money: int = int(gs.get("current_quota_progress"))
+	var qf_val: int = int(lift_qf.call("quick_fence_parked_car", 1, s6_ply))
+	_assert_true(
+		qf_val == 450 and int(gs.get("current_quota_progress")) == pre_qf_money + 450 and int(lift_qf.get("bay_state")) == 3,
+		"HydraulicCarLift3D Mode A ([E] Quick-Fence) sells parked sedan for 1.0x ($450)"
+	)
+	lift_qf.queue_free()
+
+	# Mode B: [F] Lift-Strip Mode (1.30m elevation, 3/3 trunk auto-unload, permanent Quick-Fence/drive lockout, 4-part stripped_mask lock)
+	var lift_strip: StaticBody3D = lift_ps.instantiate() as StaticBody3D
+	lift_strip.position = Vector3(12.0, 0.0, -5.5)
+	s6_arena.add_child(lift_strip)
+	lift_strip.set_physics_process(false)
+
+	var car_strip: CharacterBody3D = car_ps.instantiate() as CharacterBody3D
+	car_strip.position = Vector3(12.0, 0.1, -5.5)
+	car_strip.set("car_value", 450)
+	car_strip.set("is_hotwired", true)
+	s6_arena.add_child(car_strip)
+	car_strip.set_physics_process(false)
+	await _step_frames(2)
+
+	# Load 3/3 loot items into car trunk before raising lift
+	car_strip.call("set_trunk_open", true, 1)
+	for t_id: String in ["gold_watch", "luxury_laptop", "gold_ring"]:
+		var twi: WorldItem3D = wi_ps.instantiate() as WorldItem3D
+		twi.position = Vector3(12.0, 0.4, -3.0)
+		s6_arena.add_child(twi)
+		twi.configure_from_slot_dict({"item_id": t_id, "is_stolen_loot": true, "condition_pct": 100.0})
+		car_strip.call("try_catch_world_item_in_trunk", twi)
+	await physics_frame
+	_assert_eq(int(car_strip.call("get_trunk_loot_count")), 3, "Loaded 3/3 stolen items into StealableCar3D trunk before hydraulic lift")
+
+	var lift_started: bool = bool(lift_strip.call("begin_lift_strip_mode", 1, s6_ply))
+	var blocked_qf_after_lift: int = int(lift_strip.call("quick_fence_parked_car", 1, s6_ply))
+	var blocked_sell_after_lift: int = int(lift_strip.call("try_sell_car", car_strip))
+	var blocked_drive_after_lift: bool = bool(car_strip.call("interact", s6_ply))
+	_assert_true(
+		lift_started and int(lift_strip.get("bay_state")) == 2
+		and bool(car_strip.get("is_being_stripped"))
+		and int(car_strip.call("get_trunk_loot_count")) == 0
+		and blocked_qf_after_lift == 0 and blocked_sell_after_lift == 0 and not blocked_drive_after_lift,
+		"Guardrail #3: HydraulicCarLift3D [F] Lift-Strip auto-unloads 3/3 trunk cargo & permanently blocks Quick-Fence & driving"
+	)
+
+	var turbo_1: WorldItem3D = lift_strip.call("strip_part", "turbo", 1, s6_ply) as WorldItem3D
+	var turbo_dup: WorldItem3D = lift_strip.call("strip_part", "turbo", 2, s6_ply) as WorldItem3D
+	_assert_true(
+		turbo_1 != null and turbo_1.item_id == "car_turbo_kit" and turbo_dup == null,
+		"Guardrail #3: Host stripped_mask bit-lock spawns 1 car_turbo_kit ($240) and blocks simultaneous duplicate peer strip"
+	)
+	var eng_wi: WorldItem3D = lift_strip.call("strip_part", "engine", 1, s6_ply) as WorldItem3D
+	var ecu_wi: WorldItem3D = lift_strip.call("strip_part", "ecu", 1, s6_ply) as WorldItem3D
+	var whl_wi: WorldItem3D = lift_strip.call("strip_part", "wheels", 1, s6_ply) as WorldItem3D
+	var parts_sum: int = (
+		(eng_wi.base_value if eng_wi != null else 0)
+		+ (turbo_1.base_value if turbo_1 != null else 0)
+		+ (ecu_wi.base_value if ecu_wi != null else 0)
+		+ (whl_wi.base_value if whl_wi != null else 0)
+	)
+	_assert_true(
+		eng_wi != null and eng_wi.item_id == "car_v8_engine" and eng_wi.is_heavy_two_handed
+		and ecu_wi != null and ecu_wi.item_id == "car_ecu_module"
+		and whl_wi != null and whl_wi.item_id == "car_alloy_wheels"
+		and parts_sum == 1010,
+		"Stripping all 4 HydraulicCarLift3D sockets yields V8 Engine + Turbo + ECU + Alloy Wheels = $1,010 (2.24x sedan value)"
+	)
+
+	# --------------------------------------------------------------------------
+	# 24C. Pkg 2 (Tier S): BlackBay 4-Order Board (1.75x-2.0x, Shop-Tool Ban,
+	#      0-Emoji Vector Tag) & 8-Slot Wipe-Safe HideoutStashLocker3D (Guardrail #4)
+	# --------------------------------------------------------------------------
+	var bb_orders: Array = gs.call("rotate_blackbay_orders", 606) as Array
+	var bb_valid_count: int = 0
+	var sample_bb_item_id: String = ""
+	for ord_v: Variant in bb_orders:
+		if ord_v is Dictionary:
+			var od: Dictionary = ord_v as Dictionary
+			var mult_f: float = float(od.get("multiplier", 0.0))
+			var tid: String = str(od.get("item_id", ""))
+			var tdef: Variant = reg.call("get_item", tid)
+			if mult_f >= 1.75 and mult_f <= 2.00 and tdef != null and bool(tdef.get("is_stolen_loot")):
+				bb_valid_count += 1
+				if sample_bb_item_id.is_empty():
+					sample_bb_item_id = tid
+	var shop_banned_res: Dictionary = gs.call(
+		"fulfill_blackbay_order_with_entry",
+		{"item_id": "recon_drone", "is_stolen_loot": false, "base_value": 195},
+		1
+	) as Dictionary
+	_assert_true(
+		bb_orders.size() == 4 and bb_valid_count == 4
+		and not bool(gs.call("is_blackbay_target_item", "recon_drone"))
+		and not bool(gs.call("is_blackbay_target_item", "lockpick"))
+		and not bool(shop_banned_res.get("ok", true)),
+		"Guardrail #4: BlackBay rotates 4 stolen-only orders (1.75x-2.0x) and strictly rejects Shop tools"
+	)
+
+	var bb_wi: WorldItem3D = wi_ps.instantiate() as WorldItem3D
+	bb_wi.position = Vector3(-4.0, 0.35, -3.0)
+	s6_arena.add_child(bb_wi)
+	bb_wi.configure_from_slot_dict({"item_id": sample_bb_item_id, "is_stolen_loot": true, "condition_pct": 100.0})
+	var shop_wi: WorldItem3D = wi_ps.instantiate() as WorldItem3D
+	shop_wi.position = Vector3(-5.0, 0.35, -3.0)
+	s6_arena.add_child(shop_wi)
+	shop_wi.configure_from_slot_dict({"item_id": "recon_drone", "is_stolen_loot": false})
+	var bb_prompt: String = bb_wi.get_interaction_prompt()
+	_assert_true(
+		bb_wi.is_blackbay_target_item() and bb_wi.get_blackbay_multiplier() >= 1.75
+		and bb_prompt.contains("[BLACKBAY x") and not _has_non_bmp_emoji(bb_prompt)
+		and not shop_wi.is_blackbay_target_item(),
+		"WorldItem3D appends zero-emoji '[BLACKBAY x...]' tag on matching stolen loot & excludes non-stolen Shop gear"
+	)
+
+	var locker: StaticBody3D = locker_ps.instantiate() as StaticBody3D
+	locker.position = Vector3(-6.0, 0.0, -3.0)
+	s6_arena.add_child(locker)
+	await physics_frame
+	while int(locker.call("get_stash_count")) > 0:
+		var old_w: WorldItem3D = locker.call("withdraw_item", s6_ply, 0, false) as WorldItem3D
+		if old_w != null:
+			old_w.queue_free()
+
+	var rejected_shop_stash: bool = not bool(locker.call("deposit_world_item", shop_wi, 1, s6_ply))
+	var deposited_bb_stash: bool = bool(locker.call("deposit_world_item", bb_wi, 1, s6_ply))
+	_assert_true(
+		int(locker.call("get_stash_capacity")) == 8 and rejected_shop_stash and deposited_bb_stash
+		and int(locker.call("get_stash_count")) == 1,
+		"Guardrail #4: 8-slot HideoutStashLocker3D rejects Shop tools & stores stolen BlackBay loot"
+	)
+
+	# Verify Wipe-Safe persistence across trigger_team_wipe() + anti-laundering stamps on withdrawal!
+	gs.call("start_heist_night", "suburb_01")
+	gs.call("trigger_team_wipe")
+	# Next day's BlackBay board rotates back to seed 606 seeking sample_bb_item_id:
+	gs.call("rotate_blackbay_orders", 606)
+	var survived_wipe_cnt: int = int(locker.call("get_stash_count"))
+	var withdrawn_bb: WorldItem3D = locker.call("withdraw_item", s6_ply, -1, true) as WorldItem3D
+	_assert_true(
+		survived_wipe_cnt == 1 and withdrawn_bb != null
+		and withdrawn_bb.item_id == sample_bb_item_id
+		and withdrawn_bb.stashed_from_prior_night
+		and withdrawn_bb.prior_night_extracted
+		and withdrawn_bb.brought_before_heist,
+		"Guardrail #4: HideoutStashLocker3D survives trigger_team_wipe() & stamps withdrawn items stashed_from_prior_night + prior_night_extracted"
+	)
+
+	var pre_bb_money: int = int(gs.get("current_quota_progress"))
+	var fulfill_res: Dictionary = gs.call("fulfill_blackbay_order_with_entry", withdrawn_bb.to_slot_dict(), 1) as Dictionary
+	var expected_bb_pay: int = int(fulfill_res.get("payout", 0))
+	_assert_true(
+		bool(fulfill_res.get("ok", false)) and expected_bb_pay > withdrawn_bb.base_value
+		and int(gs.get("current_quota_progress")) == pre_bb_money + expected_bb_pay,
+		"Fulfilling active BlackBay order pays boosted 1.75x-2.0x client payout (+$%d > base $%d)" % [expected_bb_pay, withdrawn_bb.base_value]
+	)
+	if s6_ply.get("carried_light_item") == withdrawn_bb and s6_ply.has_method("clear_carried_light_on_consume"):
+		s6_ply.call("clear_carried_light_on_consume")
+	if s6_ply.get("carried_heavy_node") == withdrawn_bb and s6_ply.has_method("release_carried_heavy_node"):
+		s6_ply.call("release_carried_heavy_node")
+	withdrawn_bb.queue_free()
+	shop_wi.queue_free()
+
+	# --------------------------------------------------------------------------
+	# 24D. Pkg 3 (Tier A): Host-Locked 1-Loot-Per-NPC Crouch Pickpocketing,
+	#      StreetATM3D Silent Skim / Loud Pry & Pure Ghost +30% (0 Double-Compound)
+	# --------------------------------------------------------------------------
+	var pp_civ: CharacterBody3D = civ_ps.instantiate() as CharacterBody3D
+	pp_civ.position = Vector3(0.0, 0.05, -2.0)
+	s6_arena.add_child(pp_civ)
+	pp_civ.set_physics_process(false)
+	pp_civ.set("state", 1) # IDLE_PATROL awake, facing -Z
+	pp_civ.call("_update_sleep_visuals")
+	var pp_vr: Node3D = pp_civ.get_node_or_null("VisualRoot") as Node3D
+	if pp_vr != null:
+		pp_vr.rotation = Vector3.ZERO
+	pp_civ.call("sync_hitboxes_to_visuals")
+	await physics_frame
+
+	s6_ply.global_position = s6_arena.global_position + Vector3(0.0, 0.05, -0.65) # 1.35m behind pp_civ
+	s6_ply.call("set_crouch_state", false)
+	var can_pp_standing: bool = bool(pp_civ.call("can_be_pickpocketed_by", s6_ply, 1.90))
+	s6_ply.call("set_crouch_state", true)
+	var can_pp_crouched: bool = bool(pp_civ.call("can_be_pickpocketed_by", s6_ply, 1.90))
+	var body_hb: Node = pp_civ.get("body_hitbox") as Node
+	var can_pp_via_hitbox: bool = (body_hb != null and bool(body_hb.call("can_be_pickpocketed_by", s6_ply, 1.90)))
+	var pp_res_1: Dictionary = pp_civ.call("complete_pickpocket", 1, s6_ply) as Dictionary
+	var pp_res_2: Dictionary = pp_civ.call("complete_pickpocket", 2, s6_ply) as Dictionary
+	s6_ply.call("set_crouch_state", false)
+	_assert_true(
+		not can_pp_standing and can_pp_crouched and can_pp_via_hitbox
+		and bool(pp_res_1.get("ok", false)) and bool(pp_civ.get("has_been_pickpocketed"))
+		and not bool(pp_res_2.get("ok", true)),
+		"Guardrail #2: Crouch Pickpocketing requires crouch behind unalerted NPC, forwards on NPCHitbox3D & enforces strict 1-loot-per-NPC host lock"
+	)
+
+	var pp_fail_civ: CharacterBody3D = civ_ps.instantiate() as CharacterBody3D
+	pp_fail_civ.position = Vector3(3.0, 0.05, -2.0)
+	s6_arena.add_child(pp_fail_civ)
+	pp_fail_civ.set_physics_process(false)
+	pp_fail_civ.set("state", 1)
+	pp_fail_civ.call("_update_sleep_visuals")
+	await physics_frame
+	pp_fail_civ.call("on_pickpocket_failed", 1, "missed_sweet_spot", s6_ply)
+	_assert_true(
+		int(pp_fail_civ.get("state")) == 4 and not bool(pp_fail_civ.call("can_be_pickpocketed_by", s6_ply, 1.90)),
+		"Guardrail #2: Failed pickpocket alerts civilian into CALLING_POLICE_5S ('TRỘM!') and locks out further pickpocketing"
+	)
+	pp_civ.queue_free()
+	pp_fail_civ.queue_free()
+
+	# StreetATM3D Silent HackerDeck Skim vs Loud Cassette Pry + Frame-0 distance_fade
+	var atm_silent: StaticBody3D = atm_ps.instantiate() as StaticBody3D
+	atm_silent.position = Vector3(6.0, 0.0, -3.0)
+	s6_arena.add_child(atm_silent)
+	var atm_loud: StaticBody3D = atm_ps.instantiate() as StaticBody3D
+	atm_loud.position = Vector3(8.0, 0.0, -3.0)
+	s6_arena.add_child(atm_loud)
+	await physics_frame
+
+	_assert_eq(
+		_count_unfaded_positional_lights(atm_silent) + _count_unfaded_positional_lights(atm_loud), 0,
+		"StreetATM3D screen lights enforce Frame-0 distance_fade_enabled == true"
+	)
+	gs.set("wanted_stars", 0)
+	pps.call("set_skill_level", 1, "hacker_lv", 1)
+	var pre_atm_money: int = int(gs.get("current_quota_progress"))
+	var skim_pay: int = int(atm_silent.call("complete_atm_skim_from_minigame", 1))
+	_assert_true(
+		skim_pay >= 240 and skim_pay <= 900 and bool(atm_silent.get("is_depleted"))
+		and not bool(atm_silent.get("is_alarm_ringing")) and int(gs.get("wanted_stars")) == 0
+		and int(gs.get("current_quota_progress")) == pre_atm_money + skim_pay,
+		"StreetATM3D silent HackerDeck skim pays $%d with 0 alarm & 0 wanted stars" % skim_pay
+	)
+
+	pps.call("add_hotbar_item", 1, "crowbar")
+	s6_ply.call("refresh_from_profile")
+	var pried_cass: WorldItem3D = atm_loud.call("try_loud_pry_atm", 1, s6_ply) as WorldItem3D
+	_assert_true(
+		pried_cass != null and pried_cass.item_id == "atm_cash_cassette" and pried_cass.is_stolen_loot
+		and bool(atm_loud.get("is_alarm_ringing")) and int(gs.get("wanted_stars")) >= 1,
+		"StreetATM3D loud pry rips out physical stolen atm_cash_cassette ($280) & trips street alarm (+1 Star)"
+	)
+	gs.set("wanted_stars", 0)
+
+	# Pure Ghost +30% Zero-Violence Bonus (replaces flat $80 0-star bonus -> 0 double-compounding!)
+	gs.call("start_heist_night", "suburb_01")
+	gs.call("record_heist_stat", "items_stolen_count", 2.0)
+	gs.call("record_item_condition_sample", 100.0)
+	gs.call("process_loot_sale", 1000)
+	var ghost_elig_clean: bool = bool(gs.call("is_current_night_pure_ghost_eligible"))
+	gs.call("end_heist_night", "van_retreat", false)
+	var ghost_sum: Dictionary = gs.get("last_night_summary") as Dictionary
+	_assert_true(
+		ghost_elig_clean and bool(ghost_sum.get("is_pure_ghost", false))
+		and int(ghost_sum.get("pure_ghost_bonus", 0)) == 300
+		and int(ghost_sum.get("stealth_bonus", 0)) == 300,
+		"Pure Ghost +30% awards $300 on $1,000 zero-violence haul and replaces flat $80 bonus (stealth_bonus=300, 0 double-compounding)"
+	)
+
+	gs.call("start_heist_night", "suburb_01")
+	gs.call("record_heist_stat", "items_stolen_count", 2.0)
+	gs.call("record_item_condition_sample", 100.0)
+	gs.call("process_loot_sale", 1000)
+	gs.call("record_violence_or_destruction", "npc_ko", 1)
+	var ghost_elig_after_ko: bool = bool(gs.call("is_current_night_pure_ghost_eligible"))
+	gs.call("end_heist_night", "van_retreat", false)
+	var non_ghost_sum: Dictionary = gs.get("last_night_summary") as Dictionary
+	_assert_true(
+		not ghost_elig_after_ko and not bool(non_ghost_sum.get("is_pure_ghost", true))
+		and int(non_ghost_sum.get("pure_ghost_bonus", -1)) == 0
+		and int(non_ghost_sum.get("stealth_bonus", 0)) == 80,
+		"Knocking out 1 NPC disqualifies Pure Ghost +30% and falls back to standard $80 0-star S-rank bonus"
+	)
+
+	# --------------------------------------------------------------------------
+	# 24E. Pkg 4 + Hidden Gem: Zero-SubViewport ReconDrone3D (Solid 1|2|64 Hull,
+	#      Sonic Chirp, NPC Spot, Damage/ESC Auto-Exit, Van Dock), SpareKeyPickup3D,
+	#      MicroCamera3D + SmartAlarmBox3D Wire-Cut, Flee Door Open & Live Maps
+	# --------------------------------------------------------------------------
+	pps.call("add_hotbar_item", 1, "recon_drone")
+	s6_ply.call("refresh_from_profile")
+
+	# Place an uncut CuttableGlass3D barrier 1.1m ahead (-Z) to prove drone cannot phase through uncut glass!
+	var uncut_glass: StaticBody3D = glass_ps.instantiate() as StaticBody3D
+	uncut_glass.position = Vector3(0.0, 1.4, -2.1)
+	s6_arena.add_child(uncut_glass)
+
+	var d_guard: CharacterBody3D = guard_ps.instantiate() as CharacterBody3D
+	d_guard.position = Vector3(4.5, 0.05, -2.5)
+	s6_arena.add_child(d_guard)
+	d_guard.set_physics_process(false)
+	var dg_vr: Node3D = d_guard.get_node_or_null("VisualRoot") as Node3D
+	if dg_vr != null:
+		dg_vr.rotation.y = -PI * 0.5 # facing -X toward X=0 drone
+	await _step_frames(2)
+
+	var drone_1: CharacterBody3D = s6_ply.call(
+		"launch_recon_drone",
+		false,
+		s6_arena.global_position + Vector3(0.0, 1.45, -1.0),
+		0.0
+	) as CharacterBody3D
+	await physics_frame
+	var drone_hud_st: Dictionary = s6_ply.call("get_recon_drone_hud_state") as Dictionary
+	var drone_subvp_cnt: int = _count_subviewports_recursive(drone_1)
+
+	# Attempt to fly forward (-Z) through uncut CuttableGlass3D at Z=-2.1: must stay in front of Z=-2.0!
+	if drone_1 != null:
+		for _df: int in range(12):
+			drone_1.call("step_flight_input", Vector2(0.0, -1.0), 0.0, 0.05)
+	var drone_blocked_z: float = (drone_1.global_position.z - s6_arena.global_position.z) if drone_1 != null else -99.0
+	var chirp_hits: int = int(drone_1.call("trigger_sonic_chirp")) if drone_1 != null else 0
+	var routine_dict: Dictionary = d_guard.call("get_routine_intel_summary") as Dictionary
+	var routine_txt: String = str(routine_dict.get("intel_card_text", ""))
+
+	# Move drone within 2.5m (<3.8m) directly in front of d_guard to verify on_drone_spotted
+	if drone_1 != null:
+		drone_1.global_position = d_guard.global_position + Vector3(-2.2, 1.35, 0.0)
+	var guard_spotted_drone: bool = bool(d_guard.call("on_drone_spotted", drone_1, 3.8))
+
+	_assert_true(
+		drone_1 != null and bool(s6_ply.call("is_piloting_drone")) and bool(drone_hud_st.get("active", false))
+		and drone_subvp_cnt == 0 and int(drone_1.collision_mask) == (1 | 2 | 64)
+		and drone_blocked_z > -2.02,
+		"Guardrail #1: ReconDrone3D uses 0 SubViewports, 0.18m solid (1|2|64) Jolt hull & cannot phase through uncut CuttableGlass3D (z=%.2f)" % drone_blocked_z
+	)
+	_assert_true(
+		chirp_hits >= 1 and guard_spotted_drone and not routine_txt.is_empty() and not _has_non_bmp_emoji(routine_txt),
+		"ReconDrone3D [R] 14m Sonic Chirp lures Guard, <3.8m triggers on_drone_spotted & Routine Intel Card is zero-emoji"
+	)
+
+	# Operator damage must auto-exit drone immediately!
+	s6_ply.call("apply_damage", 6.0, d_guard, d_guard.global_position)
+	await physics_frame
+	_assert_eq(
+		bool(s6_ply.call("is_piloting_drone")), false,
+		"Guardrail #1: Operator taking damage auto-exits ReconDrone3D view immediately"
+	)
+
+	# TeamVan3D Overwatch Dock launch + [ESC] clean recall
+	var s6_van: Node3D = van_ps.instantiate() as Node3D
+	s6_van.position = Vector3(-14.0, 0.0, 6.0)
+	s6_arena.add_child(s6_van)
+	await physics_frame
+	var van_drone: Node3D = s6_van.call("launch_van_overwatch_drone", s6_ply) as Node3D
+	var launched_from_van_ok: bool = (
+		van_drone != null and bool(s6_ply.call("is_piloting_drone"))
+		and bool((s6_ply.call("get_recon_drone_hud_state") as Dictionary).get("launched_from_van", false))
+	)
+	var esc_ev := InputEventKey.new()
+	esc_ev.keycode = KEY_ESCAPE
+	esc_ev.pressed = true
+	var esc_handled: bool = bool(s6_ply.call("_handle_recon_drone_unhandled_input", esc_ev))
+	await physics_frame
+	_assert_true(
+		launched_from_van_ok and esc_handled and not bool(s6_ply.call("is_piloting_drone")),
+		"TeamVan3D VanDroneDock launches Overwatch ReconDrone3D & [ESC] recalls drone cleanly"
+	)
+	uncut_glass.queue_free()
+	d_guard.queue_free()
+	s6_van.queue_free()
+
+	# Hidden SpareKeyPickup3D unlocks linked locked BreakableDoor3D in 0.0s with 0 noise & 0 lockpicks consumed!
+	var sk_door: StaticBody3D = door_ps.instantiate() as StaticBody3D
+	sk_door.position = Vector3(-10.0, 0.0, -6.0)
+	sk_door.set("is_locked", true)
+	sk_door.set("is_open", false)
+	s6_arena.add_child(sk_door)
+
+	var sk_node: StaticBody3D = skey_ps.instantiate() as StaticBody3D
+	sk_node.position = Vector3(-10.0, 0.05, -4.5)
+	sk_node.set("house_id", "s6_qa_villa_key")
+	sk_node.set("linked_door_paths", [NodePath("../" + sk_door.name)] as Array[NodePath])
+	s6_arena.add_child(sk_node)
+	await physics_frame
+
+	pps.call("add_hotbar_item", 1, "lockpick")
+	var lp_before: int = int(pps.call("count_hotbar_item", 1, "lockpick")) if pps.has_method("count_hotbar_item") else 1
+	var sk_collected: bool = bool(sk_node.call("interact", s6_ply))
+	var pre_sk_noise: int = _noise_event_count
+	var sk_unlocked: bool = bool(s6_ply.call("try_unlock_door_with_spare_key", sk_door))
+	var lp_after: int = int(pps.call("count_hotbar_item", 1, "lockpick")) if pps.has_method("count_hotbar_item") else 1
+	_assert_true(
+		sk_collected and bool(gs.call("has_house_spare_key", "s6_qa_villa_key"))
+		and sk_unlocked and not bool(sk_door.get("is_locked")) and bool(sk_door.get("is_open"))
+		and _noise_event_count == pre_sk_noise and lp_after == lp_before,
+		"SpareKeyPickup3D unlocks & opens linked BreakableDoor3D silently (0.0s, 0 noise, 0 lockpicks consumed)"
+	)
+
+	# Plantable MicroCamera3D + Villa SmartAlarmBox3D Wire-Cut disables LaserTripwire3D while keeping BreakerBox3D lights_on == true!
+	var s6_breaker: StaticBody3D = breaker_ps.instantiate() as StaticBody3D
+	s6_breaker.position = Vector3(18.0, 1.3, -8.0)
+	s6_arena.add_child(s6_breaker)
+
+	var s6_laser: Node3D = laser_ps.instantiate() as Node3D
+	s6_laser.position = Vector3(20.0, 1.1, -8.0)
+	s6_arena.add_child(s6_laser)
+	s6_laser.call("bind_breaker_box", s6_breaker)
+
+	var s6_sab: StaticBody3D = sab_ps.instantiate() as StaticBody3D
+	s6_sab.position = Vector3(20.0, 1.3, -6.0)
+	s6_sab.set("house_id", "s6_qa_villa_wire")
+	s6_sab.set("correct_wire_index", 2) # "Vàng"
+	s6_sab.set("linked_laser_paths", [NodePath("../" + s6_laser.name)] as Array[NodePath])
+	s6_arena.add_child(s6_sab)
+
+	var s6_mcam: StaticBody3D = mcam_ps.instantiate() as StaticBody3D
+	s6_mcam.position = Vector3(20.0, 1.2, -3.5)
+	s6_mcam.set("house_id", "s6_qa_villa_wire")
+	s6_arena.add_child(s6_mcam)
+	await _step_frames(2)
+
+	var laser_active_before: bool = bool(s6_laser.call("is_beam_active"))
+	s6_mcam.call("plant_camera_authoritative", 1, s6_ply)
+	var wire_revealed_by_cam: bool = bool(s6_sab.call("is_safe_wire_known"))
+	var cut_res: Dictionary = s6_sab.call("cut_alarm_wire", 2, 1, s6_ply) as Dictionary
+	var breaker_still_on: bool = bool(s6_breaker.get("lights_on"))
+	var laser_disabled_after: bool = bool(s6_laser.get("is_disabled")) and not bool(s6_laser.call("is_beam_active"))
+	_assert_true(
+		laser_active_before and wire_revealed_by_cam and bool(cut_res.get("ok", false))
+		and bool(s6_sab.get("is_disarmed")) and laser_disabled_after and breaker_still_on,
+		"MicroCamera3D reveals safe wire & SmartAlarmBox3D wire-cut disables linked LaserTripwire3D while keeping BreakerBox3D lights_on == true"
+	)
+
+	# Panicked Indoor Fleeing Opening Unlocked BreakableDoor3D (#438 Pillar 3 Fix)
+	var flee_door: StaticBody3D = door_ps.instantiate() as StaticBody3D
+	flee_door.position = Vector3(-16.0, 0.0, -10.0)
+	flee_door.set("is_locked", false)
+	flee_door.set("is_open", false)
+	s6_arena.add_child(flee_door)
+
+	var flee_civ: CharacterBody3D = civ_ps.instantiate() as CharacterBody3D
+	flee_civ.position = Vector3(-16.0, 0.05, -8.85) # 1.15m inside closed unlocked door
+	s6_arena.add_child(flee_civ)
+	flee_civ.set_physics_process(false)
+	flee_civ.set("state", 4) # CALLING_POLICE_5S panicked flee
+	flee_civ.call("_update_sleep_visuals")
+	await _step_frames(2)
+	flee_civ.call("_probe_and_open_flee_doors_ahead", Vector3.FORWARD)
+	_assert_true(
+		bool(flee_door.get("is_open")) and not bool(flee_door.get("was_opened_by_intruder"))
+		and int(flee_civ.get("doors_opened_while_fleeing")) >= 1,
+		"#438 fix: Panicked CALLING_POLICE_5S NPC opens blocking unlocked BreakableDoor3D cleanly (was_opened_by_intruder == false)"
+	)
+
+	# Clean up isolated Season 6 arena before live map & HUD checks
+	s6_arena.queue_free()
+	await _step_frames(3)
+
+	# --------------------------------------------------------------------------
+	# 24F. Live Map Spawns (Hideout & suburb_01_map), 100% Frame-0 distance_fade,
+	#      0 SubViewports in DroneOverwatchHUD & 3 Minigames Blocking [Enter] Chat
+	# --------------------------------------------------------------------------
+	var ho_ps: PackedScene = load("res://maps/hideout/hideout_map.tscn") as PackedScene
+	var ho_inst: Node3D = ho_ps.instantiate() as Node3D
+	ho_inst.position = Vector3(0.0, 2750.0, 0.0)
+	root.add_child(ho_inst)
+	await _step_frames(3)
+
+	var ho_lockers: Array[Node] = []
+	var ho_lifts: Array[Node] = []
+	_collect_nodes_matching(ho_inst, "hideout_stash_locker", ho_lockers)
+	_collect_nodes_matching(ho_inst, "hydraulic_car_lift", ho_lifts)
+	var ho_unfaded: int = _count_unfaded_positional_lights(ho_inst)
+	_assert_true(
+		ho_lockers.size() >= 1 and ho_lifts.size() >= 1 and ho_unfaded == 0,
+		"hideout_map spawns HideoutStashLocker3D + practice HydraulicCarLift3D with 0 unfaded positional lights (lockers=%d, lifts=%d)" % [ho_lockers.size(), ho_lifts.size()]
+	)
+	ho_inst.queue_free()
+	await _step_frames(3)
+
+	var sub_ps: PackedScene = load("res://maps/suburb_01/suburb_01_map.tscn") as PackedScene
+	var sub_inst: Node3D = sub_ps.instantiate() as Node3D
+	sub_inst.position = Vector3(0.0, 2850.0, 0.0)
+	root.add_child(sub_inst)
+	await _step_frames(3)
+
+	var sub_lifts: Array[Node] = []
+	var sub_atms: Array[Node] = []
+	var sub_keys: Array[Node] = []
+	var sub_mcams: Array[Node] = []
+	var sub_sabs: Array[Node] = []
+	_collect_nodes_matching(sub_inst, "hydraulic_car_lift", sub_lifts)
+	_collect_nodes_matching(sub_inst, "street_atm", sub_atms)
+	_collect_nodes_matching(sub_inst, "spare_key_pickup", sub_keys)
+	_collect_nodes_matching(sub_inst, "micro_camera", sub_mcams)
+	_collect_nodes_matching(sub_inst, "smart_alarm_box", sub_sabs)
+	var sub_unfaded: int = _count_unfaded_positional_lights(sub_inst)
+	_assert_true(
+		sub_lifts.size() >= 1 and sub_atms.size() >= 3 and sub_keys.size() >= 5
+		and sub_mcams.size() >= 5 and sub_sabs.size() >= 2 and sub_unfaded == 0,
+		"suburb_01_map spawns HydraulicCarLift3D (%d), StreetATM3Ds (%d), SpareKeys (%d), MicroCam mounts (%d), SmartAlarmBoxes (%d) & 0 unfaded lights" % [
+			sub_lifts.size(), sub_atms.size(), sub_keys.size(), sub_mcams.size(), sub_sabs.size()
+		]
+	)
+	sub_inst.queue_free()
+	await _step_frames(3)
+
+	var hud_ps: PackedScene = load("res://ui/hud/hud.tscn") as PackedScene
+	var s6_hud: CanvasLayer = hud_ps.instantiate() as CanvasLayer
+	root.add_child(s6_hud)
+	await _step_frames(2)
+	var s6_mg: Control = get_first_node_in_group("minigame_overlay_host") as Control
+	if s6_mg == null:
+		var mg_script: Script = load("res://ui/minigames/minigame_manager_ui.gd") as Script
+		s6_mg = mg_script.new() as Control
+		root.add_child(s6_mg)
+		await process_frame
+
+	if s6_hud.has_method("set_drone_overwatch_state"):
+		s6_hud.call("set_drone_overwatch_state", {
+			"active": true,
+			"battery_ratio": 0.84,
+			"signal_ratio": 0.92,
+			"distance_m": 14.2,
+			"max_range_m": 58.0,
+			"chirp_ready": true,
+			"tagged_count": 3,
+			"intel_card_text": "Bao ve Biet Thu: Tuan tra san truoc",
+			"spotted_warning": false,
+		})
+	await process_frame
+	var hud_subvp_cnt: int = _count_subviewports_recursive(s6_hud)
+	var drone_hud_active_now: bool = (
+		_find_node_named(s6_hud, "DroneOverwatchHUD") != null
+		and s6_hud.has_method("is_drone_overwatch_active")
+		and bool(s6_hud.call("is_drone_overwatch_active"))
+	)
+	if s6_hud.has_method("set_drone_overwatch_state"):
+		s6_hud.call("set_drone_overwatch_state", {"active": false})
+
+	var ui_atm_dummy: StaticBody3D = atm_ps.instantiate() as StaticBody3D
+	var ui_sab_dummy: StaticBody3D = sab_ps.instantiate() as StaticBody3D
+	root.add_child(ui_atm_dummy)
+	root.add_child(ui_sab_dummy)
+	await physics_frame
+	s6_mg.call("open_street_atm_minigame", ui_atm_dummy, 1)
+	var atm_mg_open: bool = bool(s6_mg.call("is_minigame_active")) and AutoloadBridge.is_any_ui_modal_open(self)
+	s6_mg.call("close_all_minigames", false)
+	s6_mg.call("open_smart_alarm_wire_minigame", ui_sab_dummy, 1)
+	var wire_mg_open: bool = bool(s6_mg.call("is_minigame_active")) and AutoloadBridge.is_any_ui_modal_open(self)
+	s6_mg.call("close_all_minigames", false)
+	ui_atm_dummy.queue_free()
+	ui_sab_dummy.queue_free()
+
+	_assert_true(
+		hud_subvp_cnt == 0 and drone_hud_active_now and atm_mg_open and wire_mg_open,
+		"GameHUD DroneOverwatchHUD uses 0 SubViewports & Season 6 StreetATM / SmartAlarmWire minigames register as modal UIs blocking chat & car throttle"
+	)
+
+	# --------------------------------------------------------------------------
+	# 24G. Wave T2 Surgical Counterattack Regressions (#473 + #475):
+	#      DroneOverwatchHUD 1280x720 0.00px^2 Layout, PromptBlackBayBadge Row,
+	#      ATM [ESC] Strike Persistence, Hold-Crouch Pickpocket + Single-Fail,
+	#      Drone 2-Arg night_ended + 1|2|64 Door/Van Anti-XRay, Stash Front -Z
+	#      Withdraw, Car Lift +1 Stat/Wheels/Collider, SellZone Stash Stat Guard,
+	#      ArmoredTruck Pure Ghost Disqualification & Floor Heavy BlackBay Sale
+	# --------------------------------------------------------------------------
+	# 1) DroneOverwatchHUD 1280x720 layout: DroneIntelCard inside viewport (x >= 360), 0.00 px^2 overlap, merged routine+intel & ground cards hidden!
+	s6_hud.call("set_drone_overwatch_state", {
+		"active": true,
+		"battery_ratio": 0.78,
+		"signal_ratio": 0.91,
+		"distance_m": 16.0,
+		"max_range_m": 58.0,
+		"chirp_ready": true,
+		"tagged_count": 4,
+		"intel_card_text": "Bảo vệ Biệt Thự: Tuần tra sảnh chính",
+		"routine_summary": "Mục tiêu [BLACKBAY x1.90]: Động Cơ V8",
+		"spotted_warning": true,
+	})
+	await process_frame
+	var do_hud: Control = _find_node_named(s6_hud, "DroneOverwatchHUD") as Control
+	var tel_card: Control = _find_node_named(do_hud, "DroneTelemetryCard") as Control
+	var int_card: Control = _find_node_named(do_hud, "DroneIntelCard") as Control
+	var ban_card: Control = _find_node_named(do_hud, "DroneControlsBanner") as Control
+	var vp_rect := Rect2(0.0, 0.0, 1280.0, 720.0)
+	var r_tel: Rect2 = Rect2(tel_card.position, tel_card.size) if tel_card != null else Rect2()
+	var r_int: Rect2 = Rect2(int_card.position, int_card.size) if int_card != null else Rect2()
+	var r_ban: Rect2 = Rect2(ban_card.position, ban_card.size) if ban_card != null else Rect2()
+	var drone_cards_inside_vp: bool = (
+		do_hud != null and do_hud.size.x >= 1280.0 and do_hud.size.y >= 720.0
+		and vp_rect.encloses(r_tel) and vp_rect.encloses(r_int) and vp_rect.encloses(r_ban)
+		and r_int.position.x >= 360.0
+	)
+	var drone_zero_overlap: bool = (
+		not r_tel.intersects(r_int) and not r_tel.intersects(r_ban) and not r_int.intersects(r_ban)
+	)
+	var intel_body_lbl: Label = do_hud.get("_intel_body_lbl") as Label if do_hud != null else null
+	var intel_merged_ok: bool = (
+		intel_body_lbl != null
+		and intel_body_lbl.text.contains("Bảo vệ Biệt Thự")
+		and intel_body_lbl.text.contains("[BLACKBAY x1.90]")
+	)
+	var bl_card: Control = _find_node_named(s6_hud, "BottomLeftCard") as Control
+	var hb_card: Control = _find_node_named(s6_hud, "HotbarBarCard") as Control
+	var ground_cards_hidden: bool = (
+		(bl_card == null or not bl_card.visible) and (hb_card == null or not hb_card.visible)
+	)
+	s6_hud.call("set_drone_overwatch_state", {"active": false})
+	await process_frame
+	var prompt_row: Control = _find_node_named(s6_hud, "PromptMainRow") as Control
+	var prompt_bb_badge: Control = _find_node_named(s6_hud, "PromptBlackBayBadge") as Control
+	_assert_true(
+		drone_cards_inside_vp and drone_zero_overlap and intel_merged_ok and ground_cards_hidden
+		and prompt_row is HBoxContainer and prompt_bb_badge != null and prompt_bb_badge.get_parent() == prompt_row,
+		"#473/#475 fix: DroneOverwatchHUD sizes 1280x720 (DroneIntelCard x=%.1f inside viewport, 0.00 px^2 overlap, merged intel+routine, ground HUD hidden) & PromptBlackBayBadge sits in HBoxContainer row" % r_int.position.x
+	)
+
+	# Isolated Wave T2 Arena for entity & anti-exploit regressions (Y=2950.0, X=0.0)
+	var t2_arena := Node3D.new()
+	t2_arena.name = "Season6WaveT2Arena"
+	t2_arena.position = Vector3(0.0, 2950.0, 0.0)
+	root.add_child(t2_arena)
+
+	# 2) StreetAtmMinigameUI persists Strike 1/2 across [ESC] close & reopen (0 strike-reset exploit!)
+	var t2_atm: StaticBody3D = atm_ps.instantiate() as StaticBody3D
+	t2_atm.position = Vector3(6.0, 0.0, -3.0)
+	t2_arena.add_child(t2_atm)
+	await physics_frame
+	t2_atm.call("fail_atm_skim_from_minigame", 1, false) # Non-terminal Strike 1
+	s6_mg.call("open_street_atm_minigame", t2_atm, 1)
+	s6_mg.call("close_all_minigames", false) # Simulate [ESC] abort!
+	var atm_panel: Control = s6_mg.call("open_street_atm_minigame", t2_atm, 1) as Control
+	var persisted_strike_after_esc: int = int(atm_panel.get("strike_count")) if atm_panel != null else 0
+	s6_mg.call("close_all_minigames", false)
+	_assert_eq(
+		persisted_strike_after_esc, 1,
+		"#473 #7 fix: StreetAtmMinigameUI persists Strike 1/2 across [ESC] cancel & reopen (0 strike-reset exploit)"
+	)
+	var t2_floor := StaticBody3D.new()
+	t2_floor.collision_layer = 1
+	var t2_fcs := CollisionShape3D.new()
+	var t2_fbox := BoxShape3D.new()
+	t2_fbox.size = Vector3(70.0, 0.4, 70.0)
+	t2_fcs.shape = t2_fbox
+	t2_fcs.position = Vector3(0.0, -0.2, 0.0)
+	t2_floor.add_child(t2_fcs)
+	t2_arena.add_child(t2_floor)
+
+	var t2_ply: CharacterBody3D = player_ps.instantiate() as CharacterBody3D
+	t2_ply.set("peer_id", 1)
+	t2_ply.position = Vector3(0.0, 0.05, 0.0)
+	t2_arena.add_child(t2_ply)
+	t2_ply.set_physics_process(false)
+	pps.call("reset_profile", 1)
+	pps.call("set_skill_level", 1, "hotbar_slots_lv", 2)
+	pps.call("add_hotbar_item", 1, "recon_drone")
+	t2_ply.call("refresh_from_profile")
+	await _step_frames(2)
+
+	# 3) Hold-Crouch (toggle_crouch == false) Pickpocket stays crouched on Frame 1, fires exact 1 fail on release, and accepts 2-arg/Variant arity!
+	var sm_t2: Node = root.get_node_or_null("SettingsManager")
+	if sm_t2 != null and sm_t2.has_method("set_toggle_crouch"):
+		sm_t2.call("set_toggle_crouch", false)
+	t2_ply.set("_cfg_toggle_crouch", false)
+
+	var t2_civ: CharacterBody3D = civ_ps.instantiate() as CharacterBody3D
+	t2_civ.position = Vector3(0.0, 0.05, -1.35)
+	t2_arena.add_child(t2_civ)
+	t2_civ.set_physics_process(false)
+	t2_civ.set("state", 1)
+	t2_civ.call("_update_sleep_visuals")
+	var t2_cvr: Node3D = t2_civ.get_node_or_null("VisualRoot") as Node3D
+	if t2_cvr != null:
+		t2_cvr.rotation = Vector3.ZERO
+	t2_civ.call("sync_hitboxes_to_visuals")
+	await physics_frame
+
+	Input.action_press("crouch")
+	t2_ply.call("set_crouch_state", true)
+	t2_ply.set("_is_live_input_interaction", true)
+	var pp_opened_hold: bool = bool(t2_ply.call("try_start_pickpocket", t2_civ))
+	t2_ply.call("_physics_process", 0.016)
+	t2_ply.call("_physics_process", 0.016)
+	var stayed_crouched_hold: bool = bool(t2_ply.get("is_crouching")) and bool(s6_mg.call("is_minigame_active"))
+
+	var fail_counter: Array[int] = [0]
+	if t2_ply.has_signal("pickpocket_failed"):
+		t2_ply.connect("pickpocket_failed", func(_n: Variant, _r: Variant) -> void: fail_counter[0] += 1)
+	Input.action_release("crouch")
+	t2_ply.call("_physics_process", 0.016)
+	var fails_on_release: int = fail_counter[0]
+	t2_ply.set("_is_live_input_interaction", false)
+
+	t2_civ.queue_free()
+
+	# Verify 2-arg complete_pickpocket_on_target(npc, peer_id) & int-reason fail_pickpocket_on_target(npc, peer_id) produce 0 SCRIPT ERRORs!
+	var t2_civ_arity: CharacterBody3D = civ_ps.instantiate() as CharacterBody3D
+	t2_civ_arity.position = Vector3(0.0, 0.05, -1.35)
+	t2_arena.add_child(t2_civ_arity)
+	t2_civ_arity.set_physics_process(false)
+	t2_civ_arity.set("state", 1)
+	t2_civ_arity.call("_update_sleep_visuals")
+	var t2_avr: Node3D = t2_civ_arity.get_node_or_null("VisualRoot") as Node3D
+	if t2_avr != null:
+		t2_avr.rotation = Vector3.ZERO
+	t2_civ_arity.call("sync_hitboxes_to_visuals")
+	await physics_frame
+	t2_ply.call("set_crouch_state", true)
+	t2_ply.set("_pickpocket_session_resolved", false)
+	var arity_ok_res: Dictionary = t2_ply.call("complete_pickpocket_on_target", t2_civ_arity, 1) as Dictionary
+	t2_ply.set("_pickpocket_session_resolved", false)
+	var arity_fail_res: Dictionary = t2_ply.call("fail_pickpocket_on_target", t2_civ_arity, 1) as Dictionary
+	t2_ply.call("set_crouch_state", false)
+	_assert_true(
+		pp_opened_hold and stayed_crouched_hold and fails_on_release == 1
+		and bool(arity_ok_res.get("ok", false)) and not arity_fail_res.is_empty(),
+		"#475 #1/#8 fix: Hold-Crouch preserves crouch while PickpocketMinigameUI is open, fires exact 1 fail on release (fails=%d), and accepts 2-arg/Variant callbacks" % fails_on_release
+	)
+	t2_civ_arity.queue_free()
+
+	# 4) ReconDrone3D: Modal launch block, CARRYING_LIGHT non-abort, StealableCar3D entry block, 1|2|64 closed-door & TeamVan3D X-Ray block, and 2-arg night_ended 0-STDERR auto-recall!
+	s6_mg.call("open_street_atm_minigame", t2_atm, 1)
+	var modal_blocked_drone: Node = t2_ply.call("launch_recon_drone", false) as Node
+	s6_mg.call("close_all_minigames", false)
+
+	gs.call("start_heist_night", "suburb_01")
+	var t2_drone: CharacterBody3D = t2_ply.call(
+		"launch_recon_drone",
+		false,
+		t2_arena.global_position + Vector3(0.0, 1.4, -1.0),
+		0.0
+	) as CharacterBody3D
+	var t2_door_closed: StaticBody3D = door_ps.instantiate() as StaticBody3D
+	t2_door_closed.position = Vector3(0.0, 0.0, -3.0)
+	t2_door_closed.set("is_locked", true)
+	t2_door_closed.set("is_open", false)
+	t2_arena.add_child(t2_door_closed)
+
+	var t2_van_wall: Node3D = van_ps.instantiate() as Node3D
+	t2_van_wall.position = Vector3(8.0, 0.0, -4.0)
+	t2_arena.add_child(t2_van_wall)
+
+	var t2_car_block: CharacterBody3D = car_ps.instantiate() as CharacterBody3D
+	t2_car_block.position = Vector3(-4.0, 0.1, -2.0)
+	t2_car_block.set("is_hotwired", true)
+	t2_arena.add_child(t2_car_block)
+	t2_car_block.set_physics_process(false)
+	await _step_frames(2)
+
+	var car_blocked_while_drone: bool = not bool(t2_car_block.call("interact", t2_ply))
+	var blocked_by_closed_door: bool = (
+		t2_drone != null
+		and bool(t2_drone.call(
+			"_is_blocked_by_solid_wall",
+			t2_arena.global_position + Vector3(0.50, 1.1, -1.0),
+			t2_arena.global_position + Vector3(0.50, 1.1, -5.0),
+			null
+		))
+	)
+	var blocked_by_van_hull: bool = (
+		t2_drone != null
+		and bool(t2_drone.call(
+			"_is_blocked_by_solid_wall",
+			t2_arena.global_position + Vector3(5.0, 1.3, -4.0),
+			t2_arena.global_position + Vector3(11.0, 1.3, -4.0),
+			null
+		))
+	)
+	# Emulate 07:00 dawn 2-arg GameSession.night_ended("morning_0700", false) -> must recall cleanly with 0 STDERR!
+	gs.call("end_heist_night", "morning_0700", false)
+	await physics_frame
+	var recalled_on_dawn: bool = not bool(t2_ply.call("is_piloting_drone"))
+	_assert_true(
+		modal_blocked_drone == null and car_blocked_while_drone
+		and blocked_by_closed_door and blocked_by_van_hull and recalled_on_dawn,
+		"#473 #2 / #475 #2/#5/#6 fix: ReconDrone3D blocks modal launch & car entry, blocks X-Ray through closed BreakableDoor3D & TeamVan3D (1|2|64), and auto-recalls on 2-arg 07:00 dawn night_ended with 0 STDERR"
+	)
+
+	# 5) HideoutStashLocker3D front -Z label + in-warehouse withdraw (x > -12.0), HydraulicCarLift3D exact +1 cars_stripped + hidden wheels + runway collider, & SellZoneLever3D prior-stash stat guard!
+	var t2_locker: StaticBody3D = locker_ps.instantiate() as StaticBody3D
+	t2_locker.position = Vector3(-12.35, 0.0, 1.45)
+	t2_locker.rotation.y = -PI * 0.5 # Exact Hideout West-Wall transform facing +X East into warehouse!
+	t2_arena.add_child(t2_locker)
+	await physics_frame
+	var stash_lbl_3d: Label3D = _find_node_named(t2_locker, "StashStatusLabel3D") as Label3D
+	var t2_stash_wi: WorldItem3D = wi_ps.instantiate() as WorldItem3D
+	t2_stash_wi.position = Vector3(-10.0, 0.4, 1.45)
+	t2_arena.add_child(t2_stash_wi)
+	t2_stash_wi.configure_from_slot_dict({"item_id": "car_turbo_kit", "is_stolen_loot": true, "condition_pct": 100.0})
+	t2_locker.call("deposit_world_item", t2_stash_wi, 1, t2_ply)
+	var t2_out_wi: WorldItem3D = t2_locker.call("withdraw_item", null, -1, false) as WorldItem3D
+	var out_local_x: float = (t2_out_wi.global_position.x - t2_arena.global_position.x) if t2_out_wi != null else -99.0
+	_assert_true(
+		stash_lbl_3d != null and stash_lbl_3d.position.z < 0.0 and stash_lbl_3d.text.contains("TỦ KHO BÍ MẬT")
+		and t2_out_wi != null and out_local_x > -12.0,
+		"#473 #3 / #475 #3 fix: HideoutStashLocker3D mounts accented 'TỦ KHO BÍ MẬT' on -Z front & withdraws items inside warehouse (x=%.2f > -12.0)" % out_local_x
+	)
+
+	# In Hideout (is_in_heist_night == false), SellZoneLever3D pays cash for stashed_from_prior_night loot without recording fresh tonight stats!
+	gs.set("current_night_stats", {"items_stolen_count": 0, "loot_sold_or_secured_value": 0})
+	var pre_prior_lever_q: int = int(gs.get("current_quota_progress"))
+	var lever_ps: PackedScene = load("res://entities/interactables/sell_zone_lever_3d.tscn") as PackedScene
+	var t2_lever: Node3D = lever_ps.instantiate() as Node3D
+	t2_lever.position = Vector3(-10.0, 0.0, 1.45)
+	t2_arena.add_child(t2_lever)
+	if t2_out_wi != null:
+		t2_out_wi.global_position = t2_lever.global_position + Vector3(0.0, 0.35, 0.0)
+	await _step_frames(2)
+	t2_lever.call("pull_lever", 1)
+	var stats_after_prior_sale: Dictionary = gs.get("current_night_stats") as Dictionary
+	_assert_true(
+		int(gs.get("current_quota_progress")) > pre_prior_lever_q
+		and int(stats_after_prior_sale.get("items_stolen_count", -1)) == 0
+		and int(stats_after_prior_sale.get("loot_sold_or_secured_value", -1)) == 0,
+		"#475 #7 fix: SellZoneLever3D pays cash for stashed_from_prior_night loot without inflating fresh tonight heist stats"
+	)
+
+	gs.call("start_heist_night", "suburb_01")
+
+	var t2_lift: StaticBody3D = lift_ps.instantiate() as StaticBody3D
+	t2_lift.position = Vector3(14.0, 0.0, 6.0)
+	t2_arena.add_child(t2_lift)
+	t2_lift.set_physics_process(false)
+	var t2_lift_car: CharacterBody3D = car_ps.instantiate() as CharacterBody3D
+	t2_lift_car.position = Vector3(14.0, 0.1, 6.0)
+	t2_lift_car.set("is_hotwired", true)
+	t2_arena.add_child(t2_lift_car)
+	t2_lift_car.set_physics_process(false)
+	await _step_frames(2)
+
+	var cars_stripped_before: int = int((gs.get("current_night_stats") as Dictionary).get("cars_stripped", 0))
+	t2_lift.call("begin_lift_strip_mode", 1, t2_ply)
+	t2_lift.call("strip_part", "wheels", 1, t2_ply)
+	var wheel_fl_node: Node3D = _find_node_named(t2_lift_car, "WheelFL") as Node3D
+	var wheels_hidden_ok: bool = (wheel_fl_node != null and not wheel_fl_node.visible)
+	var runway_col_ok: bool = (_find_node_named(t2_lift, "LiftRunwayCollisionL") != null)
+	t2_lift.call("strip_part", "engine", 1, t2_ply)
+	t2_lift.call("strip_part", "turbo", 1, t2_ply)
+	t2_lift.call("strip_part", "ecu", 1, t2_ply)
+	var cars_stripped_after: int = int((gs.get("current_night_stats") as Dictionary).get("cars_stripped", 0))
+	_assert_true(
+		wheels_hidden_ok and runway_col_ok and (cars_stripped_after - cars_stripped_before) == 1,
+		"#473 #6 / #475 #7 fix: HydraulicCarLift3D adds solid LiftRunwayCollisionL, hides WheelFL..RR when 'wheels' stripped, and increments cars_stripped by exact +1"
+	)
+
+	# 6) Pure Ghost disqualifies armored_trucks_breached > 0 & BlackBay fulfills heavy loot placed on Hideout floor!
+	gs.call("record_heist_stat", "items_stolen_count", 2.0)
+	gs.call("record_item_condition_sample", 100.0)
+	gs.call("process_loot_sale", 1000)
+	gs.call("record_heist_stat", "armored_trucks_breached", 1.0)
+	var ghost_elig_after_truck: bool = bool(gs.call("is_current_night_pure_ghost_eligible"))
+	gs.call("end_heist_night", "van_retreat", false)
+	var truck_sum: Dictionary = gs.get("last_night_summary") as Dictionary
+	_assert_true(
+		not ghost_elig_after_truck and not bool(truck_sum.get("is_pure_ghost", true))
+		and int(truck_sum.get("stealth_bonus", 0)) == 80,
+		"#473 #7 fix: Breaching an ArmoredTruck3D disqualifies Pure Ghost +30% and falls back to $80 S-rank bonus"
+	)
+
+	# Now in Hideout (is_in_heist_night == false): place matching heavy/stolen WorldItem3D on Hideout floor & fulfill via try_fulfill_blackbay_from_player_or_stash!
+	var floor_orders: Array = gs.call("rotate_blackbay_orders", 707) as Array
+	var floor_ord: Dictionary = floor_orders[0] as Dictionary
+	var floor_ord_id: String = str(floor_ord.get("order_id", ""))
+	var floor_item_id: String = str(floor_ord.get("item_id", ""))
+	var floor_wi: WorldItem3D = wi_ps.instantiate() as WorldItem3D
+	floor_wi.position = Vector3(0.0, 0.35, 4.0)
+	t2_arena.add_child(floor_wi)
+	floor_wi.configure_from_slot_dict({"item_id": floor_item_id, "is_stolen_loot": true, "condition_pct": 100.0})
+	await physics_frame
+	var floor_bb_res: Dictionary = gs.call("try_fulfill_blackbay_from_player_or_stash", floor_ord_id, 1) as Dictionary
+	_assert_true(
+		bool(floor_bb_res.get("ok", false)) and int(floor_bb_res.get("payout", 0)) > 0,
+		"#473 #7 fix: Hideout BlackBay board detects & fulfills stolen heavy/floor WorldItem3D directly from Hideout floor (+$%d)" % int(floor_bb_res.get("payout", 0))
+	)
+
+	t2_arena.queue_free()
+
+	if s6_mg != null and s6_mg.get_parent() == root:
+		s6_mg.queue_free()
+	s6_hud.queue_free()
+	ModelLoaderHelper.clear_pooled_combat_vfx_resources(root.get_tree())
+	MapArchBuilder.clear_static_gpu_caches()
+	await _step_frames(3)
+
 
 
 

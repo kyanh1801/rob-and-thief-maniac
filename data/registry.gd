@@ -717,6 +717,57 @@ func _register_items() -> void:
 		"drop_noise_radius": 3.0,
 		"model_path": "res://assets/models/tools/spike_strip.glb",
 	})
+	_add_item({
+		"id": "recon_drone",
+		"display_name_vi": "Flycam Trinh Sát (Recon Drone)",
+		"description_vi": "Triển khai từ tay hoặc Bàn Chỉ Huy Xe Tải để bay trinh sát, đánh dấu NPC/Camera/Đồ BlackBay và phát sóng âm dụ địch [R].",
+		"category": "gear",
+		"weight_class": ItemDef.WeightClass.LIGHT_SLOT,
+		"base_value": 0,
+		"shop_price": 195,
+		"can_buy_in_shop": true,
+		"shop_stack_amount": 1,
+		"is_stolen_loot": false,
+		"is_heavy_two_hand": false,
+		"occupies_hotbar": true,
+		"mass_kg": 1.1,
+		"drop_noise_radius": 2.4,
+		"model_path": "res://assets/models/tools/recon_drone.glb",
+	})
+	_add_item({
+		"id": "signal_cloner",
+		"display_name_vi": "Máy Sao Chép Sóng Xe (Signal Cloner)",
+		"description_vi": "Đứng trong bán kính 5m quanh Chủ Nhà VIP để sao chép chìa khóa thông minh, mở khóa xe sang trong 0.5s không hú còi.",
+		"category": "gear",
+		"weight_class": ItemDef.WeightClass.LIGHT_SLOT,
+		"base_value": 0,
+		"shop_price": 160,
+		"can_buy_in_shop": true,
+		"shop_stack_amount": 1,
+		"is_stolen_loot": false,
+		"is_heavy_two_hand": false,
+		"occupies_hotbar": true,
+		"mass_kg": 0.65,
+		"drop_noise_radius": 2.0,
+		"model_path": "res://assets/models/tools/signal_cloner.glb",
+	})
+	_add_item({
+		"id": "micro_camera",
+		"display_name_vi": "Camera Siêu Nhỏ (Micro-Camera)",
+		"description_vi": "Gắn lên Hộp Thư hoặc Hiên Nhà để tự động theo dõi lịch sinh hoạt chủ nhà và lộ màu dây Hộp Báo Động Thông Minh.",
+		"category": "gear",
+		"weight_class": ItemDef.WeightClass.LIGHT_SLOT,
+		"base_value": 0,
+		"shop_price": 90,
+		"can_buy_in_shop": true,
+		"shop_stack_amount": 1,
+		"is_stolen_loot": false,
+		"is_heavy_two_hand": false,
+		"occupies_hotbar": true,
+		"mass_kg": 0.35,
+		"drop_noise_radius": 1.5,
+		"model_path": "res://assets/models/tools/micro_camera.glb",
+	})
 
 	# 5. Stolen Light Loot (is_stolen_loot = true)
 	_add_item({
@@ -907,6 +958,60 @@ func _register_items() -> void:
 		"drop_noise_radius": 2.0,
 		"model_path": "res://assets/models/loot/secret_dossier.glb",
 	})
+	_add_item({
+		"id": "car_turbo_kit",
+		"display_name_vi": "Bộ Tăng Áp Kép (Twin-Turbo Kit)",
+		"description_vi": "Phụ tùng độ công suất tháo từ Cầu Nâng Xe Thủy Lực; khách hàng chợ đen BlackBay săn lùng giá cao.",
+		"category": "loot_light",
+		"weight_class": ItemDef.WeightClass.LIGHT_SLOT,
+		"base_value": 240,
+		"is_stolen_loot": true,
+		"occupies_hotbar": true,
+		"mass_kg": 4.2,
+		"drop_noise_radius": 3.4,
+		"model_path": "res://assets/models/loot/car_turbo_kit.glb",
+	})
+	_add_item({
+		"id": "car_ecu_module",
+		"display_name_vi": "Hộp Đen ECU Xe Sang Mã Hóa",
+		"description_vi": "Bộ điều khiển điện tử dễ móp vỡ tháo từ xe sang; giải mã tại Trạm Hacker Căn Cứ tăng x1.35 giá trị.",
+		"category": "loot_light",
+		"weight_class": ItemDef.WeightClass.LIGHT_SLOT,
+		"base_value": 210,
+		"is_fragile": true,
+		"is_stolen_loot": true,
+		"occupies_hotbar": true,
+		"required_hacker_lv": 1,
+		"mass_kg": 1.4,
+		"drop_noise_radius": 2.6,
+		"model_path": "res://assets/models/loot/car_ecu_module.glb",
+	})
+	_add_item({
+		"id": "car_alloy_wheels",
+		"display_name_vi": "Bộ Mâm Đúc Hợp Kim Thể Thao",
+		"description_vi": "Bộ mâm hợp kim cao cấp tháo từ xe hơi trên Cầu Nâng Thủy Lực.",
+		"category": "loot_light",
+		"weight_class": ItemDef.WeightClass.LIGHT_SLOT,
+		"base_value": 180,
+		"is_stolen_loot": true,
+		"occupies_hotbar": true,
+		"mass_kg": 5.5,
+		"drop_noise_radius": 3.8,
+		"model_path": "res://assets/models/loot/car_turbo_kit.glb",
+	})
+	_add_item({
+		"id": "atm_cash_cassette",
+		"display_name_vi": "Hộc Tiền Mặt Cây ATM",
+		"description_vi": "Khay đựng tiền niêm phong cạy nóng từ Cây ATM Đường Phố.",
+		"category": "loot_light",
+		"weight_class": ItemDef.WeightClass.LIGHT_SLOT,
+		"base_value": 280,
+		"is_stolen_loot": true,
+		"occupies_hotbar": true,
+		"mass_kg": 2.8,
+		"drop_noise_radius": 3.5,
+		"model_path": "res://assets/models/loot/cash_bundle.glb",
+	})
 
 	# 6. Heavy 2-Hand Stolen Loot (is_stolen_loot = true, requires heavy_lift_lv >= 1)
 	_add_item({
@@ -981,6 +1086,20 @@ func _register_items() -> void:
 		"drop_noise_radius": 16.0,
 		"model_path": "res://assets/models/loot/bullion_crate.glb",
 	})
+	_add_item({
+		"id": "car_v8_engine",
+		"display_name_vi": "Khối Động Cơ V8 Siêu Xe",
+		"description_vi": "Động cơ V8 hạng nặng tháo từ Cầu Nâng Thủy Lực (cần Khuân Nặng Cấp 1 bê 2 tay); món hời lớn trên BlackBay.",
+		"category": "loot_heavy",
+		"weight_class": ItemDef.WeightClass.HEAVY_TWO_HAND,
+		"base_value": 380,
+		"is_stolen_loot": true,
+		"is_heavy_two_hand": true,
+		"occupies_hotbar": false,
+		"mass_kg": 46.0,
+		"drop_noise_radius": 16.5,
+		"model_path": "res://assets/models/loot/car_v8_engine.glb",
+	})
 
 
 func _add_item(d: Dictionary) -> void:
@@ -1049,6 +1168,10 @@ func _infer_material_physics_class(
 		"black_card",
 		"glass_cutter",
 		"decoy_lure",
+		"recon_drone",
+		"signal_cloner",
+		"micro_camera",
+		"car_ecu_module",
 	]:
 		return "glass_electronics"
 	if is_heavy_flag or category == "weapon":
@@ -1195,10 +1318,17 @@ func _register_skills_and_armor() -> void:
 	}
 
 
+func _resolve_item_alias(item_id: String) -> String:
+	if item_id == "signal_hijacker":
+		return "signal_cloner"
+	return item_id
+
+
 func get_item(item_id: String) -> ItemDef:
 	_ensure_initialized()
-	if items.has(item_id):
-		return items[item_id] as ItemDef
+	var resolved_id: String = _resolve_item_alias(item_id)
+	if items.has(resolved_id):
+		return items[resolved_id] as ItemDef
 	return null
 
 
@@ -1218,7 +1348,7 @@ func get_map(map_id: String) -> MapDef:
 
 func has_item(item_id: String) -> bool:
 	_ensure_initialized()
-	return items.has(item_id)
+	return items.has(_resolve_item_alias(item_id))
 
 
 func has_weapon(weapon_id: String) -> bool:
@@ -1266,7 +1396,18 @@ const DECODABLE_ELECTRONICS_IDS: Array[String] = [
 	"crypto_wallet",
 	"luxury_laptop",
 	"classified_dossier",
+	"car_ecu_module",
 ]
+const CAR_PART_ITEM_IDS: Array[String] = [
+	"car_v8_engine",
+	"car_turbo_kit",
+	"car_ecu_module",
+	"car_alloy_wheels",
+]
+
+
+func is_car_part_item(item_id: String) -> bool:
+	return _resolve_item_alias(item_id) in CAR_PART_ITEM_IDS
 
 
 func is_bank_card_item(item_id: String) -> bool:

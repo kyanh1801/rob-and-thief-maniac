@@ -29,6 +29,8 @@ signal dog_eliminated(dog: GuardDog3D, weapon_id: String)
 signal vehicle_impact_received(dog: GuardDog3D, impulse: Vector3, damage: float, by_peer_id: int)
 signal combat_stagger_applied(dog: GuardDog3D, duration: float, slow_ratio: float)
 signal shove_impact_received(dog: GuardDog3D, shove_dir: Vector3, attacker_peer_id: int, from_behind: bool)
+signal drone_spotted(dog: GuardDog3D, drone_pos: Vector3)
+signal drone_sonic_chirp_heard(dog: GuardDog3D, chirp_pos: Vector3)
 
 @export var npc_display_name_vi: String = "Chó Nghiệp Vụ Biệt Thự"
 @export var model_glb_path: String = "res://assets/models/characters/guard_dog.glb"
@@ -140,6 +142,7 @@ var _combat_stagger_duration: float = 0.85
 var _combat_stagger_slow_ratio: float = 0.0
 var _stumble_lean_roll: float = 1.0
 var _last_stagger_kb_msec: int = -9999
+var _drone_spot_cooldown: float = 0.0
 var _ko_stars_root: Node3D = null
 var _ko_stars_phase: float = 0.0
 
@@ -725,6 +728,8 @@ func hear_noise(noise_pos: Vector3, radius: float, source_type: String = "", _pe
 	if is_incapacitated() or radius <= 0.0:
 		return false
 	var src_low: String = source_type.to_lower()
+	if src_low.contains("drone_chirp") or src_low.contains("sonic_chirp"):
+		return on_drone_sonic_chirp(noise_pos, radius, _peer_id)
 	if src_low in ["npc_footstep", "ambient", "dog_bark_alert"]:
 		return false
 	if state in [State.BAIT_APPROACH, State.BARK_CHASE, State.SNIFFING_BUSH]:
@@ -756,6 +761,8 @@ func _physics_process(delta: float) -> void:
 		_vehicle_impact_cooldown = maxf(0.0, _vehicle_impact_cooldown - delta)
 	if _growl_sfx_cooldown > 0.0:
 		_growl_sfx_cooldown = maxf(0.0, _growl_sfx_cooldown - delta)
+	if _drone_spot_cooldown > 0.0:
+		_drone_spot_cooldown = maxf(0.0, _drone_spot_cooldown - delta)
 	if _rebark_cooldown > 0.0:
 		_rebark_cooldown = maxf(0.0, _rebark_cooldown - delta)
 	if _jaw_snap_timer > 0.0:
@@ -905,6 +912,12 @@ func _process_dog_senses(delta: float) -> void:
 	var open_player: Node3D = null
 	if refresh_senses:
 		_dog_sense_timer = 0.13 + _get_stagger_phase(0.04)
+		for dr_node: Node in NPCBrain3D.get_cached_group_nodes(get_tree(), "recon_drone"):
+			if dr_node is Node3D and is_instance_valid(dr_node) and (dr_node as Node3D).visible:
+				if "is_active" in dr_node and not bool(dr_node.get("is_active")):
+					continue
+				if on_drone_spotted(dr_node as Node3D, 3.8):
+					break
 		# 1. Anti-Bush Sniff Counterplay: sniff out any player hiding in a YardBush within 3.8m!
 		var bush_player: Node3D = _find_bush_hidden_player_in_sniff_range()
 		if bush_player != null:
@@ -1790,6 +1803,7 @@ func knockout_dog(
 	_update_ko_dizzy_stars(0.0)
 	_apply_impulse(impulse)
 	_trigger_dog_downed_settle_bounce()
+	_record_dog_violence("npc_ko", "npcs_knocked_out")
 	_sync_major_dog_state(weapon_id)
 	dog_knocked_out.emit(self, ko_recovery_timer)
 
@@ -1820,8 +1834,21 @@ func eliminate_dog(
 	_set_state(State.ELIMINATED)
 	_apply_impulse(impulse)
 	_trigger_dog_downed_settle_bounce()
+	_record_dog_violence("npc_killed", "npcs_eliminated")
 	_sync_major_dog_state(weapon_id)
 	dog_eliminated.emit(self, weapon_id)
+
+
+func _record_dog_violence(violence_kind: String, fallback_stat: String) -> void:
+	if not is_inside_tree() or get_tree() == null or not is_network_authority():
+		return
+	var gs: Node = get_tree().root.get_node_or_null("GameSession")
+	if gs == null:
+		return
+	if gs.has_method("record_violence_or_destruction"):
+		gs.call("record_violence_or_destruction", violence_kind, 1)
+	elif gs.has_method("record_heist_stat"):
+		gs.call("record_heist_stat", fallback_stat, 1.0)
 
 
 func _recover_from_knockout() -> void:
@@ -2021,6 +2048,110 @@ func apply_shove_impact(
 	from_behind: bool = false
 ) -> Dictionary:
 	return receive_shove_impact(shove_dir, attacker_peer_id, from_behind)
+
+
+func can_be_pickpocketed_by(_player: Node = null, _max_distance: float = 1.90) -> bool:
+	return false
+
+
+func can_be_pickpocketed(_player: Node = null) -> bool:
+	return false
+
+
+func on_drone_spotted(drone_or_pos: Variant = null, max_spot_range: float = 3.8) -> bool:
+	if is_incapacitated() or _drone_spot_cooldown > 0.0:
+		return false
+	var drone_pos: Vector3 = Vector3.INF
+	if drone_or_pos is Vector3:
+		drone_pos = drone_or_pos as Vector3
+	elif drone_or_pos is Node3D and is_instance_valid(drone_or_pos):
+		var d3d: Node3D = drone_or_pos as Node3D
+		drone_pos = d3d.global_position if d3d.is_inside_tree() else d3d.position
+	if drone_pos == Vector3.INF:
+		return false
+	var eye_pos: Vector3 = _safe_world_pos() + Vector3(0.0, 0.62, 0.0)
+	var to_d: Vector3 = drone_pos - eye_pos
+	var dist: float = to_d.length()
+	if dist > maxf(max_spot_range, 0.5):
+		return false
+	if dist >= 0.85 and visual_root != null:
+		var b: Basis = visual_root.global_transform.basis if visual_root.is_inside_tree() else (transform.basis * visual_root.transform.basis)
+		var flat_fwd := Vector3(-b.z.x, 0.0, -b.z.z)
+		var flat_to := Vector3(to_d.x, 0.0, to_d.z)
+		if flat_fwd.length_squared() > 0.0004 and flat_to.length_squared() > 0.0004:
+			if flat_fwd.normalized().dot(flat_to.normalized()) < cos(deg_to_rad(vision_fov_deg * 0.5)):
+				return false
+	if _is_ray_blocked_by_cover(eye_pos, drone_pos):
+		return false
+	_drone_spot_cooldown = 3.5
+	sniff_suspicion = maxf(sniff_suspicion, 0.72)
+	_play_growl_warning()
+	if state == State.PATROL:
+		_investigate_pos = Vector3(drone_pos.x, _safe_world_pos().y, drone_pos.z)
+		_investigate_timer = 6.0
+		_face_world_point(drone_pos, 14.0, 0.16)
+	_update_suspicion_billboard()
+	drone_spotted.emit(self, drone_pos)
+	return true
+
+
+func on_drone_sonic_chirp(chirp_pos: Vector3, radius: float = 14.0, _drone_owner_peer_id: int = 1) -> bool:
+	if state in [State.KNOCKED_OUT, State.ELIMINATED, State.BARK_CHASE] or radius <= 0.0:
+		return false
+	var self_pos: Vector3 = _safe_world_pos()
+	var dist: float = self_pos.distance_to(chirp_pos)
+	var eff_rad: float = radius * (0.60 if _is_vertical_wall_between(self_pos + Vector3(0.0, 0.55, 0.0), chirp_pos + Vector3(0.0, 0.55, 0.0)) else 1.0)
+	if dist > eff_rad or _spawn_origin.distance_to(chirp_pos) > yard_leash_distance + 4.0:
+		return false
+	if state == State.ASLEEP_BAITED:
+		sleep_timer = 0.0
+		_set_state(State.PATROL)
+	_investigate_pos = Vector3(chirp_pos.x, self_pos.y, chirp_pos.z)
+	_investigate_timer = 6.5
+	sniff_suspicion = maxf(sniff_suspicion, 0.42)
+	_play_growl_warning()
+	_face_world_point(chirp_pos, 12.0, 0.16)
+	_update_suspicion_billboard()
+	drone_sonic_chirp_heard.emit(self, chirp_pos)
+	return true
+
+
+func get_routine_intel_summary() -> Dictionary:
+	var st_label: String = "Tuần sân cảnh giới"
+	match state:
+		State.SNIFFING_BUSH:
+			st_label = "Đang đánh hơi bụi cây"
+		State.BAIT_APPROACH:
+			st_label = "Đang tiến tới bả thịt"
+		State.ASLEEP_BAITED:
+			st_label = "Đang ngủ mê bả thịt"
+		State.BARK_CHASE:
+			st_label = "Đang sủa báo động & truy đuổi!"
+		State.KNOCKED_OUT:
+			st_label = "Đã bị đánh ngất"
+		State.ELIMINATED:
+			st_label = "Đã bị hạ gục"
+	var sched: String = "Tuần sân 21:00-07:00 | Đánh hơi bụi cây 3.8m | Mê bả thịt 75s"
+	var line: String = "%s [Chó Nghiệp Vụ] — %s | %s" % [npc_display_name_vi, st_label, sched]
+	return {
+		"npc_name_vi": npc_display_name_vi,
+		"role_id": "guard_dog",
+		"role_label_vi": "Chó Nghiệp Vụ",
+		"state_id": int(state),
+		"state_label_vi": st_label,
+		"schedule_vi": sched,
+		"pocket_intel_vi": "Không có túi đồ (Khắc chế bằng Bả Thịt Gây Mê)",
+		"can_pickpocket": false,
+		"has_been_pickpocketed": false,
+		"has_riot_armor": false,
+		"summary_line_vi": line,
+		"intel_card_text": line,
+		"routine_summary": line,
+	}
+
+
+func get_routine_intel_text() -> String:
+	return String(get_routine_intel_summary().get("intel_card_text", ""))
 
 
 func are_ko_dizzy_stars_visible() -> bool:

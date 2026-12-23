@@ -13,6 +13,27 @@ const SPAWN_POSITIONS: Array[Vector3] = [
 	Vector3(0.0, 0.2, 7.4),
 ]
 
+
+class _HideoutInspectionLift3D extends HydraulicCarLift3D:
+	func get_interaction_prompt(_player: Node = null) -> String:
+		if get_parked_car() != null:
+			return super.get_interaction_prompt(_player)
+		return "Cầu Nâng Kiểm Tra Xe (Chỉ rã xe ăn trộm tại Bãi Rã Xe trên bản đồ đêm)"
+
+	func interact(player: Node = null) -> bool:
+		if get_parked_car() != null:
+			return super.interact(player)
+		if player != null and player.has_method("notify_message"):
+			player.call("notify_message", "Cầu Nâng Kiểm Tra Xe Căn Cứ — Chỉ rã xe ăn trộm tại Bãi Rã Xe trên bản đồ đêm!")
+		return false
+
+	func use_utility(player: Node = null) -> bool:
+		if get_parked_car() != null:
+			return super.use_utility(player)
+		if player != null and player.has_method("notify_message"):
+			player.call("notify_message", "Cầu Nâng Kiểm Tra Xe Căn Cứ — Chỉ rã xe ăn trộm tại Bãi Rã Xe trên bản đồ đêm!")
+		return false
+
 @onready var team_van: TeamVan3D = $TeamVan3D as TeamVan3D
 @onready var sell_zone_lever: SellZoneLever3D = $SellZoneLever3D as SellZoneLever3D
 @onready var terminals_ui: HideoutTerminalsUI = $HideoutTerminalsUI as HideoutTerminalsUI
@@ -55,7 +76,16 @@ func _ready() -> void:
 
 
 func _exit_tree() -> void:
-	var sm: Node = AutoloadBridge.get_autoload(get_tree(), "SettingsManager") if get_tree() != null else null
+	var tree: SceneTree = get_tree()
+	var nm: Node = AutoloadBridge.get_autoload(tree, "NetworkManager") if tree != null else null
+	if nm != null:
+		var pcb: Callable = Callable(self, "_on_peers_changed")
+		if nm.has_signal("peer_list_changed") and nm.is_connected("peer_list_changed", pcb):
+			nm.disconnect("peer_list_changed", pcb)
+		var icb: Callable = Callable(self, "_on_player_info_updated")
+		if nm.has_signal("player_info_updated") and nm.is_connected("player_info_updated", icb):
+			nm.disconnect("player_info_updated", icb)
+	var sm: Node = AutoloadBridge.get_autoload(tree, "SettingsManager") if tree != null else null
 	if sm != null and sm.has_signal("settings_changed"):
 		var scb: Callable = Callable(self, "_on_settings_changed")
 		if sm.is_connected("settings_changed", scb):
@@ -170,6 +200,9 @@ func _build_hideout_architecture() -> void:
 	)
 	MapArchBuilder.add_architectural_wall_plaque(
 		arch_root, "PlaqueRepairBench", Vector3(-13.71, 2.55, -3.4), 90.0, Vector2(2.75, 0.42), "BÀN HÀN PHỤC HỒI ĐỒ", Color(1.0, 0.80, 0.28)
+	)
+	MapArchBuilder.add_architectural_wall_plaque(
+		arch_root, "PlaqueHideoutStash", Vector3(-13.71, 2.55, 1.45), 90.0, Vector2(2.16, 0.42), "TỦ KHO BLACKBAY (8 Ô)", Color(0.24, 0.96, 0.68)
 	)
 	MapArchBuilder.add_architectural_wall_plaque(
 		arch_root, "PlaqueVoucherArcade", Vector3(-13.71, 2.55, 3.2), 90.0, Vector2(2.85, 0.42), "MÁY QUAY VÉ ĐẶC QUYỀN", Color(0.36, 0.96, 0.68)
@@ -517,6 +550,26 @@ func _spawn_hideout_meta_stations() -> void:
 		Vector3(1.45, 0.95, 0.85),
 		Color(0.14, 0.32, 0.36)
 	)
+	_spawn_single_hideout_station(
+		"HideoutStashLocker3D",
+		"res://entities/world/hideout_stash_locker_3d.tscn",
+		"res://entities/world/hideout_stash_locker_3d.gd",
+		"res://assets/models/props/hideout_stash_locker.glb",
+		Vector3(-12.35, 0.0, 1.45),
+		-90.0,
+		{},
+		Vector3(1.36, 1.96, 0.58),
+		Color(0.16, 0.26, 0.24)
+	)
+	var existing_lift: Node3D = get_node_or_null("HydraulicCarLift3D") as Node3D
+	if existing_lift == null:
+		var ho_lift: _HideoutInspectionLift3D = _HideoutInspectionLift3D.new()
+		ho_lift.name = "HydraulicCarLift3D"
+		ho_lift.is_practice_bay = true
+		ho_lift.position = Vector3(19.2, 0.0, -1.4)
+		ho_lift.rotation_degrees.y = 0.0
+		add_child(ho_lift)
+		_enforce_light_fade_recursive(ho_lift, 26.0, 9.0)
 
 
 func _spawn_single_hideout_station(
@@ -555,9 +608,17 @@ func _spawn_single_hideout_station(
 			if pk in inst:
 				inst.set(pk, props[k])
 		add_child(inst)
+		_enforce_light_fade_recursive(inst, 26.0, 9.0)
 		return inst
 
 	return MapArchBuilder.add_scenic_prop(self, node_name, pos, rot_y_deg, fallback_glb, fallback_size, fallback_col, true, false)
+
+
+func _enforce_light_fade_recursive(node: Node, fade_begin: float, fade_len: float) -> void:
+	if node is Light3D:
+		MapArchBuilder.configure_light_distance_fade(node as Light3D, fade_begin, fade_len)
+	for ch: Node in node.get_children():
+		_enforce_light_fade_recursive(ch, fade_begin, fade_len)
 
 
 func _build_corrugated_shipping_container(

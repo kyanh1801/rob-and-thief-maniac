@@ -18,6 +18,7 @@ enum State {
 signal state_changed(old_state: int, new_state: int)
 signal hp_changed(current_hp: float, max_hp: float)
 signal damage_taken(amount: float, remaining_hp: float)
+signal player_damaged(final_dmg: float, current_hp: float, max_hp: float)
 signal player_damaged_directional(final_dmg: float, current_hp: float, max_hp: float, hit_angle_rad: float, has_direction: bool)
 signal low_hp_heartbeat_pulsed(current_hp: float, max_hp: float)
 signal light_item_carried(item: Node3D)
@@ -34,6 +35,11 @@ signal player_released_from_jail(peer_id: int)
 signal notification_requested(message: String)
 signal camera_mode_changed(is_third_person: bool)
 signal footstep_stepped(surface_type: String, is_sprinting: bool, pitch_scale: float)
+signal recon_drone_state_changed(is_piloting_now: bool, drone: Node3D)
+signal pickpocket_started(target_npc: Node)
+signal pickpocket_completed(target_npc: Node, reward: Dictionary)
+signal pickpocket_failed(target_npc: Node, reason: String)
+signal spare_key_door_unlocked(door: Node, house_id: String)
 
 const LAYER_WORLD_WALL: int = 1 << 0
 const LAYER_DOOR_BREAKABLE: int = 1 << 1
@@ -121,6 +127,12 @@ var _slot_item_metadata: Dictionary = {}
 
 # Synced heavy/light/body carry references (aliases for HidingSpot3D, HidingCoverZone3D, & HUD)
 var carried_heavy_node: Node3D = null
+var carried_heavy_item: Node3D:
+	get:
+		return carried_heavy_node
+var selected_hotbar_index: int:
+	get:
+		return selected_slot
 var carried_light_item: Node3D = null
 var carried_light_node: Node3D = null
 var carried_object: Node3D = null
@@ -253,6 +265,15 @@ var _reticle_probe_dir_cache: Vector3 = Vector3.ZERO
 var _reticle_probe_weapon_cache: String = ""
 var _cached_reticle_probe: Dictionary = {}
 
+# Season 6: Zero-SubViewport Recon Drone Piloting, Crouch Pickpocketing & Spare Keys
+var is_piloting_recon_drone: bool = false
+var active_recon_drone: Node3D = null
+var is_pickpocketing: bool = false
+var active_pickpocket_target: Node = null
+var _pickpocket_session_resolved: bool = false
+var _pickpocket_crouch_action_was_held: bool = false
+var _collected_local_spare_keys: Dictionary = {}
+
 static var _drop_seq_counter: int = 0
 
 @onready var body_collision: CollisionShape3D = get_node_or_null("BodyCollision") as CollisionShape3D
@@ -314,6 +335,8 @@ func _ready() -> void:
 
 
 func _exit_tree() -> void:
+	if is_piloting_drone():
+		exit_recon_drone("player_exit_tree")
 	if _surface_footstep_player != null and is_instance_valid(_surface_footstep_player):
 		_surface_footstep_player.stop()
 		_surface_footstep_player.stream = null
@@ -346,6 +369,11 @@ func _unhandled_input(event: InputEvent) -> void:
 				get_viewport().set_input_as_handled()
 		return
 	if _is_ui_blocking_gameplay_input():
+		return
+
+	if is_piloting_drone():
+		if _handle_recon_drone_unhandled_input(event):
+			return
 		return
 
 	if (
@@ -488,6 +516,11 @@ func _physics_process(delta: float) -> void:
 	if is_local_player_authority():
 		var ui_blocking_now: bool = _is_ui_blocking_gameplay_input()
 		_update_ui_focus_and_mouse_capture_guard(ui_blocking_now)
+		_step_active_pickpocket_guard()
+		if is_piloting_drone():
+			_step_recon_drone_piloting_physics(delta, ui_blocking_now)
+			_update_visceral_camera_trauma_and_low_hp(delta)
+			return
 		if (
 			state == State.CARRYING_LIGHT
 			and not ui_blocking_now
@@ -559,7 +592,19 @@ func _physics_move_local(delta: float) -> void:
 			sprint_input = Input.is_action_pressed("sprint")
 	else:
 		_sprint_toggle_latched = false
-		crouch_input = _crouch_toggle_latched if _cfg_toggle_crouch else false
+		if is_pickpocketing and _is_minigame_overlay_active():
+			if _cfg_toggle_crouch:
+				if Input.is_action_just_pressed("crouch"):
+					_crouch_toggle_latched = not (is_crouching or _crouch_toggle_latched)
+				crouch_input = _crouch_toggle_latched
+			else:
+				# Preserve Hold-Crouch during PickpocketMinigameUI unless player releases [Ctrl]!
+				if _pickpocket_crouch_action_was_held:
+					crouch_input = Input.is_action_pressed("crouch")
+				else:
+					crouch_input = is_crouching
+		else:
+			crouch_input = _crouch_toggle_latched if _cfg_toggle_crouch else false
 		if _melee_lunge_timer > 0.0 or _melee_lunge_pending_sweep:
 			_melee_lunge_timer = 0.0
 			_melee_lunge_vel = Vector3.ZERO
@@ -2787,6 +2832,10 @@ func drop_or_throw_active(throw_forward: bool = true) -> bool:
 		if bool(pre_pps_slot_meta.get("prior_night_extracted", false)):
 			saved_meta["prior_night_extracted"] = true
 			saved_meta["brought_before_heist"] = true
+		if bool(pre_pps_slot_meta.get("stashed_from_prior_night", false)):
+			saved_meta["stashed_from_prior_night"] = true
+			saved_meta["prior_night_extracted"] = true
+			saved_meta["brought_before_heist"] = true
 		if pre_pps_slot_meta.has("hidden_balance") and int(pre_pps_slot_meta["hidden_balance"]) > 0:
 			saved_meta["card_hidden_balance"] = int(pre_pps_slot_meta["hidden_balance"])
 
@@ -2842,6 +2891,10 @@ func _rpc_request_spawn_dropped_item(
 					if bool(host_sm.get("brought_before_heist", false)):
 						slot_meta["brought_before_heist"] = true
 					if bool(host_sm.get("prior_night_extracted", false)):
+						slot_meta["prior_night_extracted"] = true
+						slot_meta["brought_before_heist"] = true
+					if bool(host_sm.get("stashed_from_prior_night", false)):
+						slot_meta["stashed_from_prior_night"] = true
 						slot_meta["prior_night_extracted"] = true
 						slot_meta["brought_before_heist"] = true
 				pps.call("remove_hotbar_item_at", by_peer_id, explicit_slot_idx)
@@ -3267,8 +3320,15 @@ func _apply_damage_local(raw_dmg: float, attacker_pos: Vector3 = Vector3.INF) ->
 		if was_above_low_hp and hp > 0.0 and hp <= LOW_HP_THRESHOLD:
 			_low_hp_heartbeat_timer = 0.08
 
+	if is_piloting_drone():
+		exit_recon_drone("operator_damaged")
+	if is_pickpocketing and active_pickpocket_target != null:
+		_close_active_minigame_overlay()
+		fail_pickpocket_on_target(active_pickpocket_target, "operator_damaged")
+
 	hp_changed.emit(hp, max_hp)
 	damage_taken.emit(final_dmg, hp)
+	player_damaged.emit(final_dmg, hp, max_hp)
 	player_damaged_directional.emit(final_dmg, hp, max_hp, hit_angle_rad, has_direction)
 
 	if is_inside_tree() and get_tree() != null and is_local_player_authority():
@@ -3702,6 +3762,11 @@ func take_damage(raw_dmg: float, attacker: Node = null, attacker_pos: Vector3 = 
 
 
 func _enter_downed_crawling() -> void:
+	if is_piloting_drone():
+		exit_recon_drone("operator_downed")
+	if is_pickpocketing and active_pickpocket_target != null:
+		_close_active_minigame_overlay()
+		fail_pickpocket_on_target(active_pickpocket_target, "operator_downed")
 	if is_hidden_in_spot:
 		exit_hiding_spot()
 	if state == State.CARRYING_HEAVY:
@@ -3816,6 +3881,11 @@ func _rpc_set_cuffed_in_jail(jail_pos: Vector3) -> void:
 
 
 func _apply_set_cuffed_in_jail_local(jail_pos: Vector3) -> void:
+	if is_piloting_drone():
+		exit_recon_drone("operator_jailed")
+	if is_pickpocketing and active_pickpocket_target != null:
+		_close_active_minigame_overlay()
+		fail_pickpocket_on_target(active_pickpocket_target, "operator_jailed")
 	if is_hidden_in_spot:
 		exit_hiding_spot()
 	if state == State.CARRYING_HEAVY:
@@ -4000,6 +4070,10 @@ func try_interact() -> bool:
 		if target.has_method("can_be_carried") and bool(target.call("can_be_carried")):
 			return try_start_heavy_carry(target as Node3D)
 
+	if target is BreakableDoor3D and has_spare_key_for_door(target):
+		if try_unlock_door_with_spare_key(target as BreakableDoor3D):
+			return true
+
 	if target.has_method("interact"):
 		return _call_target_interact_safe(target)
 	return false
@@ -4012,6 +4086,10 @@ func _call_target_interact_safe(target: Node) -> bool:
 func try_use_utility() -> bool:
 	if state not in [State.NORMAL, State.CARRYING_LIGHT] or is_sleep_gassed:
 		return false
+	if state == State.NORMAL and is_crouching:
+		var pp_npc: Node = _find_pickpocket_candidate_npc()
+		if pp_npc != null:
+			return try_start_pickpocket(pp_npc)
 	var target: Node = _get_raycast_interact_target()
 	if target != null and target.has_method("use_utility"):
 		return ModelLoaderHelper.call_target_bool_safe(target, "use_utility", self)
@@ -4105,7 +4183,7 @@ func _is_equipped_melee_combat_weapon() -> bool:
 	if _equipped_is_light_loot:
 		return false
 	var eq_id: String = get_equipped_item_id()
-	if eq_id in ["hacker_deck", "medkit", "decoy_lure", "sleep_meat", "spike_strip", "blowtorch"]:
+	if eq_id in ["hacker_deck", "medkit", "decoy_lure", "sleep_meat", "spike_strip", "blowtorch", "recon_drone", "signal_cloner", "signal_hijacker", "micro_camera"]:
 		return false
 	if ModelLoaderHelper.is_duffle_bag_item(eq_id):
 		return false
@@ -4642,6 +4720,18 @@ func _refresh_equipped_viewmodel() -> void:
 			inst.position = Vector3(0.02, -0.045, -0.02)
 			inst.rotation = Vector3.ZERO
 			inst.scale = Vector3.ONE * 0.72
+		elif eq_id == "recon_drone":
+			inst.position = Vector3(0.02, -0.055, -0.03)
+			inst.rotation = Vector3(deg_to_rad(8.0), deg_to_rad(-14.0), 0.0)
+			inst.scale = Vector3.ONE * 0.58
+		elif eq_id in ["signal_cloner", "signal_hijacker"]:
+			inst.position = Vector3(0.015, -0.035, -0.02)
+			inst.rotation = Vector3(0.0, deg_to_rad(-8.0), 0.0)
+			inst.scale = Vector3.ONE * 0.76
+		elif eq_id == "micro_camera":
+			inst.position = Vector3(0.02, -0.04, -0.02)
+			inst.rotation = Vector3(0.0, deg_to_rad(-12.0), 0.0)
+			inst.scale = Vector3.ONE * 0.72
 		elif ModelLoaderHelper.is_duffle_bag_item(eq_id):
 			inst.position = Vector3(0.015, -0.088, -0.045)
 			inst.rotation = Vector3(0.0, deg_to_rad(-16.0), 0.0)
@@ -5135,12 +5225,25 @@ func _update_interaction_prompt_scan() -> void:
 		return
 
 	var target: Node = _get_raycast_interact_target()
+	if state == State.NORMAL and is_crouching:
+		var pp_cand: Node = _find_pickpocket_candidate_npc()
+		if pp_cand != null and (target == null or target == pp_cand or target.is_in_group("npc")):
+			if pp_cand.has_method("get_pickpocket_prompt"):
+				var custom_pp: String = str(pp_cand.call("get_pickpocket_prompt", self)).strip_edges()
+				if not custom_pp.is_empty():
+					_set_localized_prompt(custom_pp)
+					return
+			_set_localized_prompt("[F] Móc túi êm (Giữ ngồi cúi <= 1.7m)")
+			return
 	if target == null:
 		var near_hs: Node3D = _find_nearby_hiding_spot(1.85)
 		if near_hs != null and near_hs.has_method("get_interaction_prompt"):
 			_set_localized_prompt(ModelLoaderHelper.call_target_prompt_safe(near_hs, self))
 			return
 		current_prompt_text = ""
+		return
+	if target is BreakableDoor3D and has_spare_key_for_door(target):
+		_set_localized_prompt("[E] Mở khóa êm bằng Chìa Khóa Dự Phòng (0 tiếng ồn)")
 		return
 	if target is PlayerController3D and target != self and (target as PlayerController3D).is_downed_crawling():
 		_set_localized_prompt("[E] Cứu đồng đội (Medkit) / Bê đồng đội (Khuân Nặng Cấp 1)")
@@ -5304,7 +5407,10 @@ func _on_settings_manager_changed(_a: Variant = null, _b: Variant = null, _c: Va
 	sync_from_settings_manager()
 	_prompt_scan_timer = 0.0
 	if is_inside_tree() and is_local_player_authority():
-		_update_interaction_prompt_scan()
+		if is_piloting_drone():
+			current_prompt_text = _format_drone_pilot_prompt()
+		else:
+			_update_interaction_prompt_scan()
 
 
 func sync_from_settings_manager() -> void:
@@ -5758,6 +5864,648 @@ func _update_3p_coop_character_pose(delta: float) -> void:
 
 		_tp_left_arm.rotation = _tp_left_arm.rotation.lerp(target_l_arm, minf(1.0, dt * 14.0))
 		_tp_right_arm.rotation = _tp_right_arm.rotation.lerp(target_r_arm, minf(1.0, dt * 14.0))
+
+
+## Season 6: Zero-SubViewport Recon Drone Piloting, Crouch Pickpocketing & Spare Key Helpers
+
+func get_selected_hotbar_item_id() -> String:
+	return get_equipped_item_id()
+
+
+func clear_carried_heavy_on_consume() -> void:
+	release_carried_heavy_node()
+
+
+func clear_carried_light_on_consume() -> void:
+	if carried_light_item != null:
+		_set_carried_light_refs(null)
+	var pps: Node = ModelLoaderHelper.get_autoload(self, "PlayerProfileStore")
+	if pps != null and pps.has_method("set_carried_item_meta"):
+		pps.call("set_carried_item_meta", peer_id, "")
+	if state == State.CARRYING_LIGHT:
+		_set_state_internal(State.NORMAL)
+
+
+func get_selected_hotbar_slot_data() -> Dictionary:
+	var eq_id: String = get_equipped_item_id()
+	if eq_id.is_empty() or eq_id == "fists":
+		return {}
+	var meta_def: Dictionary = ModelLoaderHelper.resolve_item_metadata(self, eq_id)
+	var out: Dictionary = {
+		"item_id": eq_id,
+		"display_name_vi": str(meta_def.get("display_name_vi", eq_id)),
+		"base_value": int(meta_def.get("base_value", 0)),
+		"is_stolen_loot": bool(meta_def.get("is_stolen_loot", false)),
+		"condition_pct": 100.0,
+		"count": 1,
+	}
+	if _slot_item_metadata.has(selected_slot) and (_slot_item_metadata[selected_slot] is Dictionary):
+		var local_m: Dictionary = _slot_item_metadata[selected_slot] as Dictionary
+		if str(local_m.get("item_id", eq_id)) == eq_id:
+			for k: Variant in local_m.keys():
+				out[k] = local_m[k]
+	var pps: Node = ModelLoaderHelper.get_autoload(self, "PlayerProfileStore")
+	if pps != null and pps.has_method("get_hotbar_slot_meta"):
+		var sm: Dictionary = pps.call("get_hotbar_slot_meta", peer_id, selected_slot) as Dictionary
+		for k2: Variant in sm.keys():
+			out[k2] = sm[k2]
+	return out
+
+
+func consume_selected_hotbar_slot() -> bool:
+	var pps: Node = ModelLoaderHelper.get_autoload(self, "PlayerProfileStore")
+	if pps != null and pps.has_method("remove_hotbar_item_at"):
+		var rem: String = str(pps.call("remove_hotbar_item_at", peer_id, selected_slot))
+		_slot_item_metadata.erase(selected_slot)
+		refresh_from_profile()
+		return not rem.is_empty()
+	if selected_slot >= 0 and selected_slot < hotbar_items.size() and not hotbar_items[selected_slot].is_empty():
+		hotbar_items[selected_slot] = ""
+		_slot_item_metadata.erase(selected_slot)
+		_refresh_equipped_viewmodel()
+		return true
+	return false
+
+
+func consume_hotbar_item_by_id(p_item_id: String) -> bool:
+	if p_item_id.is_empty():
+		return false
+	if get_equipped_item_id() == p_item_id:
+		return consume_selected_hotbar_slot()
+	var pps: Node = ModelLoaderHelper.get_autoload(self, "PlayerProfileStore")
+	if pps != null and pps.has_method("remove_hotbar_item"):
+		var ok: bool = bool(pps.call("remove_hotbar_item", peer_id, p_item_id))
+		if ok:
+			refresh_from_profile()
+		return ok
+	for i: int in range(hotbar_items.size()):
+		if hotbar_items[i] == p_item_id:
+			hotbar_items[i] = ""
+			_slot_item_metadata.erase(i)
+			_refresh_equipped_viewmodel()
+			return true
+	return false
+
+
+func try_add_item_id_to_hotbar(p_item_id: String, extra_meta: Dictionary = {}) -> bool:
+	if p_item_id.is_empty():
+		return false
+	var pps: Node = ModelLoaderHelper.get_autoload(self, "PlayerProfileStore")
+	if pps != null and pps.has_method("add_hotbar_item"):
+		var slot_idx: int = int(pps.call("add_hotbar_item", peer_id, p_item_id, extra_meta))
+		if slot_idx >= 0:
+			if not extra_meta.is_empty():
+				_slot_item_metadata[slot_idx] = extra_meta.duplicate(true)
+			refresh_from_profile()
+			return true
+		return false
+	for i: int in range(hotbar_items.size()):
+		if hotbar_items[i].is_empty():
+			hotbar_items[i] = p_item_id
+			if not extra_meta.is_empty():
+				_slot_item_metadata[i] = extra_meta.duplicate(true)
+			_refresh_equipped_viewmodel()
+			return true
+	return false
+
+
+func is_piloting_drone() -> bool:
+	if not is_piloting_recon_drone:
+		return false
+	if active_recon_drone == null or not is_instance_valid(active_recon_drone):
+		is_piloting_recon_drone = false
+		active_recon_drone = null
+		return false
+	if "is_active" in active_recon_drone and not bool(active_recon_drone.get("is_active")):
+		is_piloting_recon_drone = false
+		active_recon_drone = null
+		return false
+	return true
+
+
+func get_active_recon_drone() -> Node3D:
+	return active_recon_drone if is_piloting_drone() else null
+
+
+func get_recon_drone_hud_state() -> Dictionary:
+	if is_piloting_drone() and active_recon_drone.has_method("get_hud_state"):
+		return active_recon_drone.call("get_hud_state") as Dictionary
+	return {
+		"active": false,
+		"battery_ratio": 0.0,
+		"battery_sec": 0.0,
+		"signal_ratio": 0.0,
+		"distance_m": 0.0,
+		"max_range_m": 58.0,
+		"chirp_ready": false,
+		"chirp_cooldown": 0.0,
+		"tagged_count": 0,
+		"intel_card_text": "",
+		"routine_summary": "",
+		"spotted_warning": false,
+		"launched_from_van": false,
+	}
+
+
+func get_drone_hud_state() -> Dictionary:
+	return get_recon_drone_hud_state()
+
+
+func _format_drone_pilot_prompt() -> String:
+	var k_up: String = ModelLoaderHelper.get_action_key_badge(self, "jump", "SPACE").trim_prefix("[").trim_suffix("]")
+	var k_dn: String = ModelLoaderHelper.get_action_key_badge(self, "crouch", "CTRL").trim_prefix("[").trim_suffix("]")
+	var k_chirp: String = ModelLoaderHelper.get_action_key_badge(self, "reload_weapon", "R")
+	var k_exit: String = ModelLoaderHelper.get_action_key_badge(self, "interact", "E")
+	return "[WASD/%s/%s] Bay  |  %s Sonic Chirp 14m  |  %s/[ESC] Thu hồi Drone" % [k_up, k_dn, k_chirp, k_exit]
+
+
+func launch_recon_drone(from_van: bool = false, custom_origin: Vector3 = Vector3.INF, custom_yaw: float = NAN) -> Node3D:
+	if is_piloting_drone():
+		exit_recon_drone("manual_recall")
+		return null
+	if _is_ui_blocking_gameplay_input():
+		return null
+	if state != State.NORMAL or is_sleep_gassed or is_hidden_in_spot:
+		return null
+
+	if not from_van:
+		var has_drone_gear: bool = (get_equipped_item_id() == "recon_drone") or hotbar_items.has("recon_drone")
+		if not has_drone_gear:
+			var pps: Node = ModelLoaderHelper.get_autoload(self, "PlayerProfileStore")
+			if pps != null and pps.has_method("has_hotbar_item"):
+				has_drone_gear = bool(pps.call("has_hotbar_item", peer_id, "recon_drone"))
+		if not has_drone_gear:
+			notify_message("Cần mua Drone Trinh Sát ($195) hoặc phóng từ Bệ Drone trên Xe Tải Chỉ Huy!")
+			return null
+
+	var spawn_pos: Vector3 = custom_origin
+	var start_yaw: float = custom_yaw
+	if spawn_pos == Vector3.INF or not spawn_pos.is_finite():
+		var aim_orig: Vector3 = _get_aim_origin()
+		var aim_dir: Vector3 = _get_aim_direction().normalized()
+		if aim_dir.length_squared() < 0.001:
+			aim_dir = -global_transform.basis.z if is_inside_tree() else Vector3.FORWARD
+		var cl: Dictionary = _clamp_drop_spawn_against_walls(aim_orig, aim_orig + aim_dir * 0.68, 0.26)
+		spawn_pos = cl["pos"] as Vector3
+	if is_nan(start_yaw):
+		start_yaw = global_rotation.y if is_inside_tree() else rotation.y
+
+	var drone_ps: PackedScene = load("res://entities/security/recon_drone_3d.tscn") as PackedScene
+	var target_parent: Node = (
+		get_tree().current_scene
+		if (is_inside_tree() and get_tree() != null and get_tree().current_scene != null)
+		else get_parent()
+	)
+	if drone_ps == null or target_parent == null:
+		return null
+
+	var drone: Node3D = drone_ps.instantiate() as Node3D
+	drone.name = "ActiveReconDrone_%d_%d" % [peer_id, Time.get_ticks_msec()]
+	target_parent.add_child(drone)
+
+	_reset_combat_charge_and_ads_on_switch()
+	is_sprinting = false
+	velocity.x = 0.0
+	velocity.z = 0.0
+	active_recon_drone = drone
+	is_piloting_recon_drone = true
+
+	if fp_hands_root != null:
+		fp_hands_root.visible = false
+	if visual_root_3p != null:
+		visual_root_3p.visible = true
+
+	if drone.has_method("begin_piloting"):
+		drone.call("begin_piloting", self, spawn_pos, start_yaw, from_van, is_local_player_authority())
+
+	current_prompt_text = _format_drone_pilot_prompt()
+	recon_drone_state_changed.emit(true, drone)
+	return drone
+
+
+func exit_recon_drone(reason: String = "manual_recall") -> bool:
+	if active_recon_drone == null or not is_instance_valid(active_recon_drone):
+		is_piloting_recon_drone = false
+		active_recon_drone = null
+		_apply_camera_mode_visuals()
+		return false
+	var d_ref: Node3D = active_recon_drone
+	if d_ref.has_method("stop_piloting"):
+		d_ref.call("stop_piloting", reason)
+	else:
+		_on_active_recon_drone_stopped(d_ref, reason)
+		d_ref.queue_free()
+	return true
+
+
+func _on_active_recon_drone_stopped(_drone_node: Node, reason: String) -> void:
+	is_piloting_recon_drone = false
+	active_recon_drone = null
+	_prompt_scan_timer = 0.0
+	_apply_camera_mode_visuals()
+	if fp_camera != null and fp_camera.is_inside_tree() and is_local_player_authority() and not is_third_person:
+		fp_camera.make_current()
+	match reason:
+		"operator_damaged", "operator_interrupted", "operator_downed":
+			notify_message("Ngắt kết nối Drone khẩn cấp do nhân vật bị tấn công!")
+		"battery_depleted":
+			notify_message("Drone Trinh Sát hết pin — Đã tự động thu hồi!")
+		"out_of_range":
+			notify_message("Drone vượt quá tầm sóng 58m — Đã tự động thu hồi!")
+		"manual_recall":
+			notify_message("Đã thu hồi Drone Trinh Sát!")
+	recon_drone_state_changed.emit(false, null)
+
+
+func _handle_recon_drone_unhandled_input(event: InputEvent) -> bool:
+	if not is_piloting_drone():
+		return false
+	if (
+		(InputMap.has_action("ui_cancel") and event.is_action_pressed("ui_cancel"))
+		or (InputMap.has_action("pause_menu") and event.is_action_pressed("pause_menu"))
+		or (event is InputEventKey and (event as InputEventKey).pressed and not (event as InputEventKey).echo and (event as InputEventKey).keycode == KEY_ESCAPE)
+		or event.is_action_pressed("interact")
+		or (InputMap.has_action("pocket_item") and event.is_action_pressed("pocket_item"))
+	):
+		exit_recon_drone("manual_recall")
+		if get_viewport() != null:
+			get_viewport().set_input_as_handled()
+		return true
+
+	if event is InputEventMouseMotion and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
+		var rel: Vector2 = (event as InputEventMouseMotion).relative
+		var eff_sens: float = MOUSE_SENSITIVITY * clampf(_cfg_mouse_sens_mult, 0.1, 4.0)
+		var y_sign: float = -1.0 if _cfg_invert_y else 1.0
+		if active_recon_drone.has_method("apply_look_delta"):
+			active_recon_drone.call("apply_look_delta", rel.x, rel.y * y_sign, eff_sens)
+		return true
+
+	if (
+		(InputMap.has_action("reload_weapon") and event.is_action_pressed("reload_weapon"))
+		or (InputMap.has_action("reload") and event.is_action_pressed("reload"))
+		or event.is_action_pressed("primary_attack")
+	):
+		if active_recon_drone.has_method("trigger_sonic_chirp"):
+			active_recon_drone.call("trigger_sonic_chirp")
+		return true
+
+	if event.is_action_pressed("aim_secondary") or event.is_action_pressed("ping_mark"):
+		if active_recon_drone.has_method("scan_and_tag_environment"):
+			active_recon_drone.call("scan_and_tag_environment")
+		return true
+
+	return false
+
+
+func _step_recon_drone_piloting_physics(delta: float, ui_blocking_now: bool) -> void:
+	if is_sleep_gassed or _slow_timer > 0.01 or state != State.NORMAL:
+		exit_recon_drone("operator_interrupted")
+		return
+	velocity.x = 0.0
+	velocity.z = 0.0
+	if not is_on_floor():
+		velocity.y -= _gravity * delta
+	else:
+		velocity.y = 0.0
+	move_and_slide()
+
+	if not is_piloting_drone():
+		return
+
+	var wish_2d := Vector2.ZERO
+	var vert_axis: float = 0.0
+	if not ui_blocking_now:
+		wish_2d = Input.get_vector("move_left", "move_right", "move_forward", "move_back")
+		if Input.is_action_pressed("jump"):
+			vert_axis += 1.0
+		if Input.is_action_pressed("crouch"):
+			vert_axis -= 1.0
+	if active_recon_drone.has_method("step_flight_input"):
+		active_recon_drone.call("step_flight_input", wish_2d, vert_axis, delta)
+
+
+## Spare Key Silent Door Unlock (0.0s, 0 noise, 0 lockpicks — without touching breakable_door_3d.gd!)
+
+func grant_spare_house_key(p_house_id: String) -> void:
+	if p_house_id.is_empty():
+		return
+	_collected_local_spare_keys[p_house_id] = true
+	var gs: Node = ModelLoaderHelper.get_autoload(self, "GameSession")
+	if gs != null:
+		if gs.has_method("collect_house_spare_key"):
+			gs.call("collect_house_spare_key", p_house_id, peer_id)
+		var keys_d: Dictionary = {}
+		if gs.has_meta("collected_spare_house_keys"):
+			var raw_v: Variant = gs.get_meta("collected_spare_house_keys")
+			if raw_v is Dictionary:
+				keys_d = (raw_v as Dictionary).duplicate(true)
+		keys_d[p_house_id] = true
+		gs.set_meta("collected_spare_house_keys", keys_d)
+
+
+func _session_has_spare_house_key(p_house_id: String) -> bool:
+	if p_house_id.is_empty():
+		return false
+	var gs: Node = ModelLoaderHelper.get_autoload(self, "GameSession")
+	if gs != null:
+		if gs.has_method("has_house_spare_key") and bool(gs.call("has_house_spare_key", p_house_id)):
+			return true
+		if gs.has_meta("collected_spare_house_keys"):
+			var raw_v: Variant = gs.get_meta("collected_spare_house_keys")
+			if raw_v is Dictionary and bool((raw_v as Dictionary).get(p_house_id, false)):
+				return true
+	return false
+
+
+func has_spare_house_key(p_house_id: String) -> bool:
+	if p_house_id.is_empty():
+		return false
+	if bool(_collected_local_spare_keys.get(p_house_id, false)) or bool(_collected_local_spare_keys.get("master_key", false)):
+		return true
+	if _session_has_spare_house_key(p_house_id) or _session_has_spare_house_key("master_key"):
+		return true
+	return false
+
+
+func resolve_spare_key_house_id_for_door(door_node: Node) -> String:
+	if door_node == null or not is_instance_valid(door_node):
+		return ""
+	if door_node.is_in_group("jail_cell_door"):
+		return ""
+	if door_node.has_meta("spare_key_house_id"):
+		var hid_meta: String = str(door_node.get_meta("spare_key_house_id"))
+		if has_spare_house_key(hid_meta):
+			return hid_meta
+	if "house_id" in door_node:
+		var hid_prop: String = str(door_node.get("house_id"))
+		if has_spare_house_key(hid_prop):
+			return hid_prop
+	if is_inside_tree() and get_tree() != null:
+		for sk_node: Node in get_tree().get_nodes_in_group("spare_key_pickup"):
+			if sk_node != null and is_instance_valid(sk_node) and ("house_id" in sk_node):
+				var sk_hid: String = str(sk_node.get("house_id"))
+				if has_spare_house_key(sk_hid) and sk_node.has_method("is_door_matched") and bool(sk_node.call("is_door_matched", door_node)):
+					return sk_hid
+	if has_spare_house_key("master_key"):
+		return "master_key"
+	return ""
+
+
+func has_spare_key_for_door(door_node: Node) -> bool:
+	if not (door_node is BreakableDoor3D):
+		return false
+	var bd: BreakableDoor3D = door_node as BreakableDoor3D
+	if bd.is_broken or not bd.is_locked or bd.is_in_group("jail_cell_door"):
+		return false
+	return not resolve_spare_key_house_id_for_door(bd).is_empty()
+
+
+func try_unlock_door_with_spare_key(door: BreakableDoor3D) -> bool:
+	if door == null or not is_instance_valid(door) or door.is_broken or not door.is_locked:
+		return false
+	var matched_hid: String = resolve_spare_key_house_id_for_door(door)
+	if matched_hid.is_empty():
+		return false
+
+	door.is_locked = false
+	door.is_open = true
+	door.was_opened_by_intruder = true
+	door.intruder_open_checked_by_npc = false
+	door.last_lockpick_duration_used = 0.0
+	door.last_lockpick_noise_emitted = 0.0
+	door._sync_door_state_visuals(true)
+	door._broadcast_door_state("spare_key", peer_id, "")
+	door.door_unlocked.emit(peer_id, "spare_key")
+	door.door_toggled.emit(door.is_open)
+
+	var d_pos: Vector3 = door.global_position if door.is_inside_tree() else global_position
+	ModelLoaderHelper.play_sfx_3d(self, "lockpick_tick", d_pos, -4.5, 0.04, false)
+	ModelLoaderHelper.play_sfx_3d(self, "door_open", d_pos, -2.5, 0.04, false)
+	notify_message("Đã mở khóa êm bằng Chìa Khóa Dự Phòng [%s] (0.0s, 0 tiếng ồn, không tốn kẹp khóa)!" % matched_hid)
+	spare_key_door_unlocked.emit(door, matched_hid)
+	return true
+
+
+## Crouch Pickpocketing (<= 1.75m..1.90m behind unalerted NPC — Guardrail #2 Anti-Exploit Enforced)
+
+func can_npc_be_pickpocketed(npc_node: Node, max_dist: float = 1.75) -> bool:
+	if npc_node == null or not is_instance_valid(npc_node) or not (npc_node is Node3D):
+		return false
+	if state != State.NORMAL or not is_crouching or is_hidden_in_spot or is_sleep_gassed:
+		return false
+	if npc_node.has_method("can_be_pickpocketed_by"):
+		return bool(npc_node.call("can_be_pickpocketed_by", self, max_dist))
+	if npc_node.has_method("can_be_pickpocketed"):
+		return bool(npc_node.call("can_be_pickpocketed", self))
+
+	if "has_been_pickpocketed" in npc_node and bool(npc_node.get("has_been_pickpocketed")):
+		return false
+	if npc_node.has_method("is_incapacitated") and bool(npc_node.call("is_incapacitated")):
+		return false
+	if "current_target_player" in npc_node and npc_node.get("current_target_player") != null:
+		return false
+	if "state" in npc_node:
+		var st_i: int = int(npc_node.get("state"))
+		if st_i >= 4:
+			return false
+	var n3d: Node3D = npc_node as Node3D
+	if not is_inside_tree() or not n3d.is_inside_tree():
+		return false
+	var dist: float = global_position.distance_to(n3d.global_position)
+	if dist > max_dist:
+		return false
+	var npc_fwd: Vector3 = -n3d.global_transform.basis.z
+	npc_fwd.y = 0.0
+	if npc_fwd.length_squared() > 0.001:
+		npc_fwd = npc_fwd.normalized()
+		var to_thief: Vector3 = (global_position - n3d.global_position)
+		to_thief.y = 0.0
+		if to_thief.length_squared() > 0.001 and npc_fwd.dot(to_thief.normalized()) > 0.25:
+			return false
+	return true
+
+
+func _find_pickpocket_candidate_npc(max_dist: float = 1.75) -> Node:
+	if state != State.NORMAL or not is_crouching or is_hidden_in_spot or is_sleep_gassed:
+		return null
+	var ray_tgt: Node = _get_raycast_interact_target()
+	if ray_tgt != null and ray_tgt.is_in_group("npc") and can_npc_be_pickpocketed(ray_tgt, max_dist):
+		return ray_tgt
+	if not is_inside_tree() or get_tree() == null:
+		return null
+	var aim_dir: Vector3 = _get_aim_direction()
+	var flat_aim := Vector3(aim_dir.x, 0.0, aim_dir.z)
+	if flat_aim.length_squared() > 0.001:
+		flat_aim = flat_aim.normalized()
+	var best_npc: Node = null
+	var best_d: float = max_dist
+	for n: Node in get_tree().get_nodes_in_group("npc"):
+		if not (n is Node3D) or not is_instance_valid(n) or not (n as Node3D).is_inside_tree():
+			continue
+		var n3d: Node3D = n as Node3D
+		var d: float = global_position.distance_to(n3d.global_position)
+		if d > best_d:
+			continue
+		var delta_xz := Vector3(n3d.global_position.x - global_position.x, 0.0, n3d.global_position.z - global_position.z)
+		if delta_xz.length_squared() > 0.001 and flat_aim.length_squared() > 0.001:
+			if flat_aim.dot(delta_xz.normalized()) < 0.42:
+				continue
+		if can_npc_be_pickpocketed(n, max_dist):
+			best_d = d
+			best_npc = n
+	return best_npc
+
+
+func try_start_pickpocket(target_npc: Node = null) -> bool:
+	var npc: Node = target_npc if (target_npc != null and is_instance_valid(target_npc)) else _find_pickpocket_candidate_npc(1.75)
+	if npc == null or not can_npc_be_pickpocketed(npc, 1.85):
+		return false
+
+	is_pickpocketing = true
+	_pickpocket_session_resolved = false
+	_pickpocket_crouch_action_was_held = InputMap.has_action("crouch") and Input.is_action_pressed("crouch")
+	if _cfg_toggle_crouch:
+		_crouch_toggle_latched = true
+	active_pickpocket_target = npc
+	pickpocket_started.emit(npc)
+
+	if _is_live_input_interaction and is_inside_tree() and get_tree() != null:
+		var mg: Node = get_tree().get_first_node_in_group("minigame_overlay_host")
+		if mg != null and _open_pickpocket_minigame_on_host(mg, npc):
+			return true
+
+	var res: Dictionary = complete_pickpocket_on_target(npc)
+	return bool(res.get("ok", false))
+
+
+func _open_pickpocket_minigame_on_host(mg: Node, npc: Node) -> bool:
+	var ok_cb := Callable(self, "_on_pickpocket_minigame_ok").bind(npc)
+	var fail_cb := Callable(self, "_on_pickpocket_minigame_fail").bind(npc)
+	for fn_name: String in ["open_pickpocket_minigame", "start_pickpocket_minigame", "open_pickpocket"]:
+		if mg.has_method(fn_name):
+			var argc: int = ModelLoaderHelper.get_cached_method_arg_count(mg, fn_name)
+			if argc >= 4:
+				mg.call(fn_name, npc, peer_id, ok_cb, fail_cb)
+			elif argc == 2:
+				mg.call(fn_name, npc, peer_id)
+			elif argc == 1:
+				mg.call(fn_name, npc)
+			else:
+				mg.call(fn_name)
+			return true
+	return false
+
+
+func _on_pickpocket_minigame_ok(npc: Node) -> void:
+	complete_pickpocket_on_target(npc)
+
+
+func _on_pickpocket_minigame_fail(npc: Node) -> void:
+	fail_pickpocket_on_target(npc, "missed_sweet_spot")
+
+
+func _step_active_pickpocket_guard() -> void:
+	if not is_pickpocketing:
+		return
+	if not _is_minigame_overlay_active():
+		is_pickpocketing = false
+		active_pickpocket_target = null
+		return
+	if active_pickpocket_target == null or not is_instance_valid(active_pickpocket_target):
+		is_pickpocketing = false
+		active_pickpocket_target = null
+		_close_active_minigame_overlay()
+		return
+	var broken_crouch: bool = not is_crouching
+	if not _cfg_toggle_crouch and _pickpocket_crouch_action_was_held and not Input.is_action_pressed("crouch"):
+		is_crouching = false
+		broken_crouch = true
+	if broken_crouch or not can_npc_be_pickpocketed(active_pickpocket_target, 1.92):
+		var broken_npc: Node = active_pickpocket_target
+		is_pickpocketing = false
+		active_pickpocket_target = null
+		_close_active_minigame_overlay()
+		if not _pickpocket_session_resolved:
+			fail_pickpocket_on_target(broken_npc, "player_broke_crouch_or_range")
+
+
+func complete_pickpocket_on_target(npc: Node, _from_peer_id: Variant = null) -> Dictionary:
+	if _pickpocket_session_resolved and not is_pickpocketing and active_pickpocket_target == null:
+		if npc != null and "has_been_pickpocketed" in npc and bool(npc.get("has_been_pickpocketed")):
+			return {"ok": false, "reason": "already_pickpocketed"}
+	_pickpocket_session_resolved = true
+	is_pickpocketing = false
+	active_pickpocket_target = null
+	if npc == null or not is_instance_valid(npc):
+		return {"ok": false}
+	if "has_been_pickpocketed" in npc and bool(npc.get("has_been_pickpocketed")):
+		return {"ok": false, "reason": "already_pickpocketed"}
+
+	var res: Dictionary = {}
+	if npc.has_method("complete_pickpocket"):
+		var argc: int = ModelLoaderHelper.get_cached_method_arg_count(npc, "complete_pickpocket")
+		var rv: Variant = npc.call("complete_pickpocket", peer_id, self) if argc >= 2 else npc.call("complete_pickpocket", peer_id)
+		if rv is Dictionary:
+			res = rv as Dictionary
+		else:
+			res = {"ok": bool(rv)}
+	elif npc.has_method("complete_pickpocket_from_minigame"):
+		var rv2: Variant = npc.call("complete_pickpocket_from_minigame", peer_id)
+		res = (rv2 as Dictionary) if (rv2 is Dictionary) else {"ok": bool(rv2)}
+	else:
+		npc.set("has_been_pickpocketed", true)
+		var fallback_cash: int = 85
+		ModelLoaderHelper.play_sfx_3d(self, "pickpocket_zip", (npc as Node3D).global_position if (npc is Node3D and (npc as Node3D).is_inside_tree()) else global_position, -1.5, 0.04, false)
+		ModelLoaderHelper.process_loot_sale(self, fallback_cash)
+		ModelLoaderHelper.record_heist_stat(self, "pickpockets_succeeded", 1.0)
+		grant_spare_house_key(str(npc.get("house_id")) if ("house_id" in npc and not str(npc.get("house_id")).is_empty()) else "house_1")
+		res = {"ok": true, "reward_kind": "spare_key", "cash_added": fallback_cash, "display_label_vi": "Chìa khóa dự phòng + $85"}
+
+	if bool(res.get("ok", false)):
+		var lbl: String = str(res.get("display_label_vi", ""))
+		if not lbl.is_empty():
+			notify_message("Móc túi êm thành công: %s!" % lbl)
+		if res.has("house_id") and not str(res["house_id"]).is_empty():
+			grant_spare_house_key(str(res["house_id"]))
+		pickpocket_completed.emit(npc, res)
+	return res
+
+
+func fail_pickpocket_on_target(npc: Node, reason_or_peer: Variant = "missed_sweet_spot") -> Dictionary:
+	if _pickpocket_session_resolved:
+		is_pickpocketing = false
+		active_pickpocket_target = null
+		return {"ok": false, "deduplicated": true}
+	_pickpocket_session_resolved = true
+	is_pickpocketing = false
+	active_pickpocket_target = null
+	if npc == null or not is_instance_valid(npc):
+		return {"ok": false}
+	var reason: String = "missed_sweet_spot"
+	if reason_or_peer is String and not (reason_or_peer as String).is_empty() and not (reason_or_peer as String).is_valid_int():
+		reason = reason_or_peer as String
+	var res: Dictionary = {"ok": false, "reason": reason}
+	if npc.has_method("on_pickpocket_failed"):
+		var argc: int = ModelLoaderHelper.get_cached_method_arg_count(npc, "on_pickpocket_failed")
+		var rv: Variant = null
+		if argc >= 3:
+			rv = npc.call("on_pickpocket_failed", peer_id, reason, self)
+		elif argc == 2:
+			rv = npc.call("on_pickpocket_failed", peer_id, reason)
+		else:
+			rv = npc.call("on_pickpocket_failed", peer_id)
+		if rv is Dictionary:
+			res = rv as Dictionary
+	elif npc.has_method("fail_pickpocket_from_minigame"):
+		var rv2: Variant = npc.call("fail_pickpocket_from_minigame", peer_id)
+		if rv2 is Dictionary:
+			res = rv2 as Dictionary
+	else:
+		var pos: Vector3 = (npc as Node3D).global_position if (npc is Node3D and (npc as Node3D).is_inside_tree()) else global_position
+		ModelLoaderHelper.emit_world_noise(self, pos, 10.5, "pickpocket_shout", peer_id)
+	notify_message("BỊ PHÁT HIỆN MÓC TÚI! Nạn nhân hô hoán cảnh sát!")
+	pickpocket_failed.emit(npc, reason)
+	return res
 
 
 func _build_procedural_burglar_fallback(parent_root: Node3D) -> void:

@@ -261,6 +261,45 @@ const DEFAULT_ITEM_CATALOG: Dictionary = {
 		"color": Color(0.90, 0.72, 0.14),
 		"size": Vector3(1.60, 0.08, 0.34),
 	},
+	"recon_drone": {
+		"display_name_vi": "Drone Trinh Sát Neon Bot",
+		"base_value": 0,
+		"is_stolen_loot": false,
+		"is_heavy": false,
+		"is_fragile": false,
+		"utility_type": "",
+		"special_clue_id": "",
+		"is_weapon": false,
+		"glb_paths": ["res://assets/models/tools/recon_drone.glb"],
+		"color": Color(0.18, 0.86, 0.96),
+		"size": Vector3(0.34, 0.11, 0.34),
+	},
+	"signal_cloner": {
+		"display_name_vi": "Máy Sao Chép Sóng Khóa Xe",
+		"base_value": 0,
+		"is_stolen_loot": false,
+		"is_heavy": false,
+		"is_fragile": false,
+		"utility_type": "",
+		"special_clue_id": "",
+		"is_weapon": false,
+		"glb_paths": ["res://assets/models/tools/signal_cloner.glb"],
+		"color": Color(0.22, 0.78, 0.92),
+		"size": Vector3(0.14, 0.07, 0.28),
+	},
+	"micro_camera": {
+		"display_name_vi": "Camera Siêu Nhỏ Gắn Hòm Thư",
+		"base_value": 0,
+		"is_stolen_loot": false,
+		"is_heavy": false,
+		"is_fragile": false,
+		"utility_type": "",
+		"special_clue_id": "",
+		"is_weapon": false,
+		"glb_paths": ["res://assets/models/tools/micro_camera.glb"],
+		"color": Color(0.16, 0.20, 0.24),
+		"size": Vector3(0.09, 0.07, 0.10),
+	},
 	"ammo_pistol": {
 		"display_name_vi": "Băng đạn súng lục",
 		"base_value": 0,
@@ -573,7 +612,108 @@ const DEFAULT_ITEM_CATALOG: Dictionary = {
 		"color": Color(0.98, 0.80, 0.18),
 		"size": Vector3(0.62, 0.36, 0.44),
 	},
+	# Season 6 Thief Simulator 2 x Crime Simulator Stolen Car Parts, ATM Cassette & Keys
+	"car_v8_engine": {
+		"display_name_vi": "Khối Động Cơ V8 Siêu Xe",
+		"base_value": 380,
+		"is_stolen_loot": true,
+		"is_heavy": true,
+		"is_fragile": false,
+		"utility_type": "",
+		"special_clue_id": "",
+		"is_weapon": false,
+		"glb_paths": ["res://assets/models/loot/car_v8_engine.glb"],
+		"color": Color(0.76, 0.14, 0.16),
+		"size": Vector3(0.56, 0.48, 0.58),
+	},
+	"car_turbo_kit": {
+		"display_name_vi": "Bộ Tăng Áp Kép Twin-Turbo",
+		"base_value": 240,
+		"is_stolen_loot": true,
+		"is_heavy": false,
+		"is_fragile": false,
+		"utility_type": "",
+		"special_clue_id": "",
+		"is_weapon": false,
+		"glb_paths": ["res://assets/models/loot/car_turbo_kit.glb"],
+		"color": Color(0.82, 0.86, 0.92),
+		"size": Vector3(0.30, 0.22, 0.26),
+	},
+	"car_ecu_module": {
+		"display_name_vi": "Bộ Vi Xử Lý ECU Độ",
+		"base_value": 210,
+		"is_stolen_loot": true,
+		"is_heavy": false,
+		"is_fragile": true,
+		"utility_type": "",
+		"special_clue_id": "",
+		"is_weapon": false,
+		"glb_paths": ["res://assets/models/loot/car_ecu_module.glb"],
+		"color": Color(0.22, 0.72, 0.88),
+		"size": Vector3(0.24, 0.07, 0.20),
+	},
+	"car_alloy_wheels": {
+		"display_name_vi": "Bộ Mâm Đúc Hợp Kim GT",
+		"base_value": 180,
+		"is_stolen_loot": true,
+		"is_heavy": false,
+		"is_fragile": false,
+		"utility_type": "",
+		"special_clue_id": "",
+		"is_weapon": false,
+		"glb_paths": ["res://assets/models/loot/car_turbo_kit.glb"],
+		"color": Color(0.95, 0.78, 0.22),
+		"size": Vector3(0.36, 0.24, 0.36),
+	},
+	"atm_cash_cassette": {
+		"display_name_vi": "Hộp Két Tiền Máy ATM",
+		"base_value": 280,
+		"is_stolen_loot": true,
+		"is_heavy": false,
+		"is_fragile": false,
+		"utility_type": "",
+		"special_clue_id": "",
+		"is_weapon": false,
+		"glb_paths": ["res://assets/models/loot/cash_bundle.glb"],
+		"color": Color(0.22, 0.74, 0.42),
+		"size": Vector3(0.30, 0.14, 0.22),
+	},
+	"spare_key": {
+		"display_name_vi": "Chìa Khóa Dự Phòng Biệt Thự",
+		"base_value": 45,
+		"is_stolen_loot": false,
+		"is_heavy": false,
+		"is_fragile": false,
+		"utility_type": "",
+		"special_clue_id": "",
+		"is_weapon": false,
+		"glb_paths": ["res://assets/models/loot/spare_key.glb"],
+		"color": Color(0.96, 0.78, 0.24),
+		"size": Vector3(0.14, 0.03, 0.19),
+	},
 }
+
+const SEASON6_WAVE_T1_GLB_PATHS: Array[String] = [
+	"res://assets/models/tools/recon_drone.glb",
+	"res://assets/models/tools/signal_cloner.glb",
+	"res://assets/models/tools/micro_camera.glb",
+	"res://assets/models/loot/car_v8_engine.glb",
+	"res://assets/models/loot/car_turbo_kit.glb",
+	"res://assets/models/loot/car_ecu_module.glb",
+	"res://assets/models/loot/spare_key.glb",
+	"res://assets/models/props/street_atm.glb",
+	"res://assets/models/props/hydraulic_car_lift.glb",
+	"res://assets/models/props/hideout_stash_locker.glb",
+]
+
+const SEASON6_WAVE_T1_SFX_IDS: Array[String] = [
+	"drone_hum",
+	"drone_chirp",
+	"pickpocket_zip",
+	"signal_clone",
+	"impact_wrench",
+	"wire_snip",
+]
 
 
 const COMBAT_WAVE_K1_SFX_IDS: Array[String] = [
@@ -590,6 +730,11 @@ const COMBAT_SFX_ALIASES: Dictionary = {
 	"melee_slash_whoosh": "melee_whoosh",
 	"ambush_backstab": "backstab_crit",
 	"call_interrupted": "phone_fumble",
+	"drone_rotor_hum": "drone_hum",
+	"drone_sonic_chirp": "drone_chirp",
+	"signal_hijack": "signal_clone",
+	"chop_lift_wrench": "impact_wrench",
+	"alarm_wire_cut": "wire_snip",
 }
 
 static var _cached_method_arity: Dictionary = {}
@@ -845,6 +990,38 @@ static func verify_combat_sfx_catalog(context: Node = null) -> Dictionary:
 		"loaded": loaded,
 		"expected": COMBAT_WAVE_K1_SFX_IDS.size(),
 		"missing": missing,
+	}
+
+
+static func verify_season6_assets_catalog(context: Node = null) -> Dictionary:
+	var sfx_node: Node = get_autoload(context, "SfxManager")
+	var missing_glbs: Array[String] = []
+	var loaded_glbs: int = 0
+	for gp: String in SEASON6_WAVE_T1_GLB_PATHS:
+		if FileAccess.file_exists(gp) or ResourceLoader.exists(gp):
+			loaded_glbs += 1
+		else:
+			missing_glbs.append(gp)
+	var missing_sfx: Array[String] = []
+	var loaded_sfx: int = 0
+	for sid: String in SEASON6_WAVE_T1_SFX_IDS:
+		var wp: String = "res://assets/audio/sfx/%s.wav" % sid
+		var file_ok: bool = FileAccess.file_exists(wp) or ResourceLoader.exists(wp)
+		var stream_ok: bool = true
+		if sfx_node != null and sfx_node.has_method("get_stream"):
+			stream_ok = sfx_node.call("get_stream", sid) != null
+		if file_ok and stream_ok:
+			loaded_sfx += 1
+		else:
+			missing_sfx.append(sid)
+	return {
+		"ok": missing_glbs.is_empty() and missing_sfx.is_empty(),
+		"loaded_glbs": loaded_glbs,
+		"expected_glbs": SEASON6_WAVE_T1_GLB_PATHS.size(),
+		"loaded_sfx": loaded_sfx,
+		"expected_sfx": SEASON6_WAVE_T1_SFX_IDS.size(),
+		"missing_glbs": missing_glbs,
+		"missing_sfx": missing_sfx,
 	}
 
 
@@ -1294,7 +1471,7 @@ static func resolve_item_metadata(context: Node, item_id: String) -> Dictionary:
 			"display_name_vi": item_id,
 			"base_value": 50,
 			"is_stolen_loot": not item_id.begins_with("ammo_"),
-			"is_heavy": item_id in ["flat_tv", "microwave", "heavy_safe", "gold_statue", "bullion_crate"],
+			"is_heavy": item_id in ["flat_tv", "microwave", "heavy_safe", "gold_statue", "bullion_crate", "car_v8_engine"],
 			"utility_type": item_id if item_id in ["lockpick", "ziptie", "glass_cutter"] else "",
 			"special_clue_id": inferred_clue,
 			"is_weapon": false,
@@ -1604,6 +1781,7 @@ static func is_decodable_electronics_item(context: Node, item_id: String) -> boo
 		"black_card",
 		"crypto_wallet",
 		"luxury_laptop",
+		"car_ecu_module",
 		"classified_dossier",
 		"secret_dossier_1",
 		"secret_dossier_2",

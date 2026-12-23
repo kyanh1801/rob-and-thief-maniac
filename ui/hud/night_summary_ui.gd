@@ -44,8 +44,18 @@ func _ready() -> void:
 	call_deferred("_refresh_hideout_context_cache")
 
 
+func _exit_tree() -> void:
+	var ml: MainLoop = Engine.get_main_loop()
+	if ml is SceneTree and (ml as SceneTree).root != null:
+		var gs: Node = (ml as SceneTree).root.get_node_or_null("GameSession")
+		if gs != null and gs.has_signal("night_summary_ready"):
+			var cb: Callable = Callable(self, "_on_night_summary_ready")
+			if gs.is_connected("night_summary_ready", cb):
+				gs.disconnect("night_summary_ready", cb)
+
+
 func _refresh_hideout_context_cache() -> bool:
-	if get_tree() == null:
+	if not is_inside_tree() or get_tree() == null:
 		_cached_in_hideout = false
 		return false
 	_cached_in_hideout = (get_tree().get_first_node_in_group("hideout_map") != null)
@@ -97,18 +107,18 @@ func _build_layout() -> void:
 
 	# Non-Container Control slot so HBoxContainer never overrides _stamp_panel.rotation_degrees!
 	var stamp_slot: Control = Control.new()
-	stamp_slot.custom_minimum_size = Vector2(264.0, 86.0)
+	stamp_slot.custom_minimum_size = Vector2(312.0, 86.0)
 	_stamp_panel = PanelContainer.new()
 	_stamp_panel.position = Vector2(8.0, 11.0)
-	_stamp_panel.size = Vector2(248.0, 64.0)
-	_stamp_panel.custom_minimum_size = Vector2(248.0, 64.0)
-	_stamp_panel.pivot_offset = Vector2(124.0, 32.0)
+	_stamp_panel.size = Vector2(296.0, 64.0)
+	_stamp_panel.custom_minimum_size = Vector2(296.0, 64.0)
+	_stamp_panel.pivot_offset = Vector2(148.0, 32.0)
 	_stamp_panel.rotation_degrees = -8.0
 	UIThemeBuilder.style_panel(_stamp_panel, Color(0.14, 0.11, 0.06, 0.96), Color(1.0, 0.82, 0.28, 0.95), 2, 6, 10)
 	_stamp_lbl = Label.new()
 	_stamp_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_stamp_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	_stamp_lbl.add_theme_font_size_override("font_size", 22)
+	_stamp_lbl.add_theme_font_size_override("font_size", 20)
 	_stamp_panel.add_child(_stamp_lbl)
 	stamp_slot.add_child(_stamp_panel)
 	crest_row.add_child(stamp_slot)
@@ -165,7 +175,7 @@ func _make_two_column_ledger_row(parent: VBoxContainer, key_text: String, val_co
 
 
 func _process(delta: float) -> void:
-	if is_open:
+	if is_open or not is_inside_tree() or is_queued_for_deletion():
 		return
 	_hideout_check_accum += delta
 	if _hideout_check_accum >= 0.50:
@@ -193,6 +203,8 @@ func _process(delta: float) -> void:
 
 
 func _on_night_summary_ready(summary: Dictionary) -> void:
+	if not is_inside_tree() or is_queued_for_deletion():
+		return
 	if _refresh_hideout_context_cache():
 		var gs: Node = AutoloadBridge.get_autoload(get_tree(), "GameSession")
 		if gs != null and "has_pending_night_summary" in gs:
@@ -201,6 +213,8 @@ func _on_night_summary_ready(summary: Dictionary) -> void:
 
 
 func open_with_summary(summary: Dictionary) -> void:
+	if not is_inside_tree() or is_queued_for_deletion():
+		return
 	current_summary = summary.duplicate(true)
 	is_open = true
 	visible = true
@@ -210,11 +224,17 @@ func open_with_summary(summary: Dictionary) -> void:
 
 	var rating: String = str(current_summary.get("star_rating", "B")).to_upper()
 	var wiped: bool = bool(current_summary.get("was_team_wipe", rating == "F"))
+	var is_pure_ghost: bool = bool(
+		current_summary.get("is_pure_ghost", current_summary.get("pure_ghost_achieved", false))
+	)
 	var stamp_col: Color = Color(1.0, 0.84, 0.26)
 	var stamp_txt: String = "HẠNG %s" % rating
 	if wiped or rating == "F":
 		stamp_txt = "THẤT BẠI"
 		stamp_col = Color(1.0, 0.28, 0.28)
+	elif rating == "S" and is_pure_ghost:
+		stamp_txt = "HẠNG S // BÓNG MA ĐÊM"
+		stamp_col = Color(0.28, 1.0, 0.72)
 	elif rating == "S":
 		stamp_txt = "HẠNG S // SIÊU TRỘM"
 		stamp_col = Color(0.32, 1.0, 0.62)
@@ -223,9 +243,15 @@ func open_with_summary(summary: Dictionary) -> void:
 		stamp_col = Color(0.38, 0.88, 1.0)
 
 	_stamp_lbl.text = stamp_txt
+	_stamp_lbl.add_theme_font_size_override("font_size", 18 if is_pure_ghost else 20)
 	_stamp_lbl.add_theme_color_override("font_color", stamp_col)
 	if _stamp_panel != null:
-		_stamp_panel.pivot_offset = _stamp_panel.size * 0.5
+		var eff_sz: Vector2 = _stamp_panel.size
+		var min_sz: Vector2 = _stamp_panel.get_combined_minimum_size()
+		eff_sz.x = maxf(eff_sz.x, min_sz.x)
+		eff_sz.y = maxf(eff_sz.y, min_sz.y)
+		_stamp_panel.size = eff_sz
+		_stamp_panel.pivot_offset = eff_sz * 0.5
 		_stamp_panel.rotation_degrees = -8.0
 		UIThemeBuilder.style_panel(_stamp_panel, Color(0.14, 0.11, 0.06, 0.96), stamp_col, 2, 6, 10)
 
@@ -252,12 +278,18 @@ func open_with_summary(summary: Dictionary) -> void:
 
 	_line_loot.text = "$%d  (%d món)" % [loot_val, items_cnt]
 	_line_cond.text = "%d%%" % clampi(avg_cond, 0, 100)
-	_line_stealth.text = "%d lần lộ  |  Đỉnh điểm %d Sao" % [spotted_cnt, max_stars]
+	if is_pure_ghost:
+		_line_stealth.text = "0 lần lộ  |  0 Sao  |  0 Bạo lực (BÓNG MA ĐÊM)"
+	else:
+		_line_stealth.text = "%d lần lộ  |  Đỉnh điểm %d Sao" % [spotted_cnt, max_stars]
 	_line_tools.text = "%d Két sắt  |  %d Ổ khóa" % [safes_cnt, locks_cnt]
+	var pure_ghost_bonus: int = int(current_summary.get("pure_ghost_bonus", 0))
 	var perk_bonus: int = int(current_summary.get("perk_bonus", 0))
 	var van_bonus: int = int(current_summary.get("van_upgrade_bonus", 0))
 	var total_bonus_disp: int = stealth_bonus + van_bonus
 	var detail_parts: Array[String] = []
+	if is_pure_ghost and pure_ghost_bonus > 0:
+		detail_parts.append("BÓNG MA ĐÊM +30%% (+$%d)" % pure_ghost_bonus)
 	if perk_bonus > 0:
 		detail_parts.append("+$%d Đặc Quyền" % perk_bonus)
 	if van_bonus > 0:
@@ -314,9 +346,10 @@ func close_summary() -> void:
 	is_open = false
 	visible = false
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
-	AutoloadBridge.play_ui_click(get_tree())
-	if DisplayServer.get_name() != "headless" and not _is_other_blocking_modal_open():
-		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+	if is_inside_tree():
+		AutoloadBridge.play_ui_click(get_tree())
+		if DisplayServer.get_name() != "headless" and not _is_other_blocking_modal_open():
+			Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 	summary_closed.emit()
 
 
